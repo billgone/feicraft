@@ -1,0 +1,317 @@
+package feishu
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/qiangyt/FeiCraft/internal/contacts"
+	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
+	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
+	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	goproto "google.golang.org/protobuf/proto"
+)
+
+const (
+	gatewayPullContacts                int32 = 37
+	gatewayPullDepartmentStructure     int32 = 80
+	gatewayUniversalSearch             int32 = 11021
+	gatewayPullVisibleDepartmentStruct int32 = 1104013
+	defaultContactsPageSize                  = 20
+)
+
+// PullContacts 使用 cmd 37 拉取联系人分页，并把生成实体映射为通讯录 DTO。
+func (c *Client) PullContacts(ctx context.Context, request contacts.ContactsPageRequest) (contacts.ContactsPage, error) {
+	count := request.Count
+	if count <= 0 {
+		count = defaultContactsPageSize
+	}
+	response := &pbcontacts.PullContactsResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullContacts, &pbcontacts.PullContactsRequest{
+		Count: goproto.Int32(count), UpdateTime: goproto.Int64(request.UpdateTime),
+	}, response); err != nil {
+		return contacts.ContactsPage{}, err
+	}
+
+	people := make(map[string]contacts.Person, len(response.GetUsers())+len(response.GetChatters()))
+	order := make([]string, 0, len(response.GetUsers())+len(response.GetChatters()))
+	nextUpdateTime := request.UpdateTime
+	for _, user := range response.GetUsers() {
+		if user == nil || strings.TrimSpace(user.GetId()) == "" {
+			continue
+		}
+		person := contactPersonFromUser(user)
+		if _, exists := people[person.ID]; !exists {
+			order = append(order, person.ID)
+		}
+		people[person.ID] = person
+		if person.UpdateTime > nextUpdateTime {
+			nextUpdateTime = person.UpdateTime
+		}
+	}
+	for _, chatter := range response.GetChatters() {
+		if chatter == nil || strings.TrimSpace(chatter.GetId()) == "" {
+			continue
+		}
+		person := contactPersonFromChatter(chatter)
+		if previous, exists := people[person.ID]; exists {
+			person = mergeContactPersons(person, previous)
+			if previous.UpdateTime > nextUpdateTime {
+				nextUpdateTime = previous.UpdateTime
+			}
+		} else {
+			order = append(order, person.ID)
+		}
+		people[person.ID] = person
+		if person.UpdateTime > nextUpdateTime {
+			nextUpdateTime = person.UpdateTime
+		}
+	}
+
+	page := contacts.ContactsPage{HasMore: response.GetHasMore(), NextUpdateTime: nextUpdateTime, People: make([]contacts.Person, 0, len(order))}
+	for _, id := range order {
+		page.People = append(page.People, people[id])
+	}
+	return page, nil
+}
+
+// PullDepartmentStructure 使用 cmd 80 拉取部门成员与子部门分页。
+func (c *Client) PullDepartmentStructure(ctx context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+	if request.ChatterOffset < 0 || request.Offset < 0 {
+		return contacts.DepartmentPage{}, errors.New("部门分页偏移不能为负数")
+	}
+	chatterCount := request.ChatterCount
+	if chatterCount <= 0 {
+		chatterCount = defaultContactsPageSize
+	}
+	count := request.Count
+	if count <= 0 {
+		count = defaultContactsPageSize
+	}
+	response := &pbdepartment.PullDepartmentStructureResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullDepartmentStructure, &pbdepartment.PullDepartmentStructureRequest{
+		DepartmentId: goproto.String(contactDepartmentID(request.DepartmentID)), ChatterCount: goproto.Int32(chatterCount),
+		ChatterOffset: goproto.Int32(request.ChatterOffset), Offset: goproto.Int32(request.Offset), Count: goproto.Int32(count),
+		SubDepartmentPaging: goproto.Bool(request.SubDepartmentPaging), NeedPath: goproto.Bool(request.NeedPath),
+	}, response); err != nil {
+		return contacts.DepartmentPage{}, err
+	}
+	page := contacts.DepartmentPage{
+		NextChatterOffset: request.ChatterOffset, NextDepartmentOffset: request.Offset,
+	}
+	if structure := response.GetDepartmentStructure(); structure != nil {
+		page = contactDepartmentPage(structure.GetDepartment(), structure.GetUsers(), structure.GetSubDepartments(), structure.GetHasMore(), structure.GetHasMoreDepartment(), request)
+	}
+	page.DepartmentPath = contactDepartments(response.GetDepartmentPath())
+	return page, nil
+}
+
+// PullVisibleDepartmentStructure 使用 cmd 1104013 拉取当前账号可见的部门结构。
+func (c *Client) PullVisibleDepartmentStructure(ctx context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+	if request.Offset < 0 {
+		return contacts.DepartmentPage{}, errors.New("部门分页偏移不能为负数")
+	}
+	count := request.Count
+	if count <= 0 {
+		count = defaultContactsPageSize
+	}
+	response := &pbcontact.PullVisibleDepartmentStructureResponse{}
+	requestMessage := &pbcontact.PullVisibleDepartmentStructureRequest{
+		DepartmentId: goproto.String(contactDepartmentID(request.DepartmentID)), Offset: goproto.Int32(request.Offset), Count: goproto.Int32(count),
+	}
+	if _, err := c.gatewayProto(ctx, gatewayPullVisibleDepartmentStruct, requestMessage, response); err != nil {
+		return contacts.DepartmentPage{}, err
+	}
+	if structure := response.GetDepartmentStructure(); structure != nil {
+		people := make([]contacts.Person, 0, len(structure.GetUsers()))
+		for _, user := range structure.GetUsers() {
+			if user != nil && user.GetChatter() != nil {
+				people = append(people, contactPersonFromChatter(user.GetChatter()))
+			}
+		}
+		return contacts.DepartmentPage{
+			Department: contactDepartment(structure.GetDepartment()), People: people,
+			SubDepartments: contactDepartments(structure.GetSubDepartments()), DepartmentPath: contactDepartments(structure.GetParentDepartments()),
+			HasMore: structure.GetHasMore(), NextDepartmentOffset: request.Offset + int32(len(structure.GetSubDepartments())),
+		}, nil
+	}
+	return contacts.DepartmentPage{NextDepartmentOffset: request.Offset}, nil
+}
+
+// UniversalSearch 使用 cmd 11021 搜索用户、机器人和群，并保留服务端分页令牌。
+func (c *Client) UniversalSearch(ctx context.Context, request contacts.SearchRequest) (contacts.SearchPage, error) {
+	query := strings.TrimSpace(request.Query)
+	if query == "" {
+		return contacts.SearchPage{}, errors.New("搜索关键词不能为空")
+	}
+	pageSize := request.PageSize
+	if pageSize <= 0 {
+		pageSize = defaultContactsPageSize
+	}
+	session := strings.TrimSpace(request.Session)
+	if session == "" {
+		var err error
+		session, err = randomID(32)
+		if err != nil {
+			return contacts.SearchPage{}, err
+		}
+	}
+	sequence := request.SessionSeqID
+	if sequence <= 0 {
+		sequence = 1
+	}
+	locale := strings.TrimSpace(request.Locale)
+	if locale == "" {
+		locale = "zh-CN"
+	}
+	response := &pbusearch.UniversalSearchResponse{}
+	requestMessage := &pbusearch.UniversalSearchRequest{Header: &pbusearch.SearchCommonRequestHeader{
+		SearchSession: goproto.String(session), SessionSeqId: goproto.Int32(sequence), Query: goproto.String(query),
+		PaginationToken: goproto.String(strings.TrimSpace(request.PaginationToken)), PageSize: goproto.Int32(pageSize), Locale: goproto.String(locale),
+		SearchContext: &pbusearch.BaseEntity_SearchContext{
+			TagName: goproto.String("SMART_SEARCH"), SourceKey: goproto.String("messenger"),
+			CommonFilter: &pbusearch.UniversalFilters_CommonFilter{IncludeOuterTenant: goproto.Bool(true)},
+			EntityItems: []*pbusearch.BaseEntity_EntityItem{
+				{Type: pbusearch.SearchEntityType_USER.Enum()},
+				{Type: pbusearch.SearchEntityType_BOT.Enum()},
+				{Type: pbusearch.SearchEntityType_GROUP_CHAT.Enum()},
+			},
+		},
+	}}
+	if _, err := c.gatewayProto(ctx, gatewayUniversalSearch, requestMessage, response); err != nil {
+		return contacts.SearchPage{}, err
+	}
+	header := response.GetHeader()
+	if header.GetErrorCode() != 0 {
+		return contacts.SearchPage{}, errors.New("飞书通用搜索返回错误")
+	}
+	page := contacts.SearchPage{
+		Total: header.GetTotal(), HasMore: header.GetHasMore(), NextPaginationToken: header.GetPaginationToken(),
+		SearchSession: header.GetSearchSession(), SessionSeqID: header.GetSessionSeqId(),
+		Results: make([]contacts.SearchResult, 0, len(response.GetResults())),
+	}
+	if page.SearchSession == "" {
+		page.SearchSession = session
+	}
+	if page.SessionSeqID == 0 {
+		page.SessionSeqID = sequence
+	}
+	for _, result := range response.GetResults() {
+		if result == nil || strings.TrimSpace(result.GetId()) == "" {
+			continue
+		}
+		page.Results = append(page.Results, contacts.SearchResult{
+			ID: result.GetId(), Type: int32(result.GetType()), Title: result.GetTitleHighlighted(),
+			Summary: result.GetSummaryHighlighted(), AvatarKey: result.GetAvatarKey(),
+		})
+	}
+	return page, nil
+}
+
+// PullProfiles 复用 cmd 46 的 PullChattersByIds，供通讯录详情服务调用。
+func (c *Client) PullProfiles(ctx context.Context, ids []string) ([]contacts.Person, error) {
+	profiles, err := c.PullChattersByIds(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	people := make([]contacts.Person, 0, len(profiles))
+	for _, profile := range profiles {
+		person := contacts.Person{
+			ID: profile.ID, Name: profile.Name, AvatarKey: profile.AvatarKey, AvatarURL: profile.AvatarURL,
+			Type: int32(profile.Type), Departments: contactDepartments(profile.Departments),
+		}
+		people = append(people, person)
+	}
+	return people, nil
+}
+
+func contactPersonFromUser(user *pbentities.User) contacts.Person {
+	return contacts.Person{
+		ID: user.GetId(), Name: user.GetName(), AvatarURL: user.GetAvatarUrl(), AvatarKey: user.GetAvatar().GetImageKey(),
+		Description: user.GetDescription(), TenantID: user.GetTenantId(), UpdateTime: user.GetUpdateTime(), Type: 1,
+	}
+}
+
+func contactPersonFromChatter(chatter *pbentities.Chatter) contacts.Person {
+	avatarKey := chatter.GetAvatar().GetImageKey()
+	if avatarKey == "" {
+		avatarKey = chatter.GetAvatar().GetKey()
+	}
+	if avatarKey == "" {
+		avatarKey = chatter.GetAvatarImage().GetKey()
+	}
+	return contacts.Person{
+		ID: chatter.GetId(), Name: chatter.GetName(), AvatarKey: avatarKey, AvatarURL: chatter.GetAvatarUrl(),
+		Type: int32(chatter.GetType()), Description: chatter.GetDescription(), TenantID: chatter.GetTenantId(),
+		UpdateTime: chatter.GetUpdateTime(), Departments: contactDepartments(chatter.GetDepartment()),
+	}
+}
+
+func contactDepartmentPage(department *pbentities.Department, users []*pbentities.Chatter, subDepartments []*pbentities.Department, hasMore, hasMoreDepartments bool, request contacts.DepartmentPageRequest) contacts.DepartmentPage {
+	people := make([]contacts.Person, 0, len(users))
+	for _, user := range users {
+		if user != nil && strings.TrimSpace(user.GetId()) != "" {
+			people = append(people, contactPersonFromChatter(user))
+		}
+	}
+	return contacts.DepartmentPage{
+		Department: contactDepartment(department), People: people, SubDepartments: contactDepartments(subDepartments),
+		HasMore: hasMore, HasMoreDepartments: hasMoreDepartments,
+		NextChatterOffset: request.ChatterOffset + int32(len(people)), NextDepartmentOffset: request.Offset + int32(len(subDepartments)),
+	}
+}
+
+func contactDepartment(department *pbentities.Department) *contacts.Department {
+	if department == nil {
+		return nil
+	}
+	return &contacts.Department{
+		ID: department.GetId(), Name: department.GetName(), ParentID: department.GetParentId(),
+		MemberCount: department.GetMemberCount(), ChatID: department.GetChatId(), HasChild: department.GetHasChild(),
+	}
+}
+
+func contactDepartments(departments []*pbentities.Department) []contacts.Department {
+	result := make([]contacts.Department, 0, len(departments))
+	for _, department := range departments {
+		if department != nil {
+			result = append(result, *contactDepartment(department))
+		}
+	}
+	return result
+}
+
+func contactDepartmentID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "0"
+	}
+	return id
+}
+
+func mergeContactPersons(primary, fallback contacts.Person) contacts.Person {
+	if primary.Name == "" {
+		primary.Name = fallback.Name
+	}
+	if primary.AvatarKey == "" {
+		primary.AvatarKey = fallback.AvatarKey
+	}
+	if primary.AvatarURL == "" {
+		primary.AvatarURL = fallback.AvatarURL
+	}
+	if primary.Description == "" {
+		primary.Description = fallback.Description
+	}
+	if primary.UpdateTime == 0 {
+		primary.UpdateTime = fallback.UpdateTime
+	}
+	if primary.TenantID == "" {
+		primary.TenantID = fallback.TenantID
+	}
+	if len(primary.Departments) == 0 {
+		primary.Departments = fallback.Departments
+	}
+	return primary
+}
