@@ -6,10 +6,69 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/qiangyt/FeiCraft/internal/model"
 )
+
+// scriptedQrHTTP 按脚本依次返回二维码 init/polling 响应，并补齐 ticket、
+// 用户信息与信使页面校验链路；令牌与状态码耗尽后复用最后一项。
+type scriptedQrHTTP struct {
+	mu       sync.Mutex
+	tokens   []string
+	statuses []int
+	inits    int
+	polls    int
+}
+
+func pick[T any](seq []T, i int) T {
+	if len(seq) == 0 {
+		var zero T
+		return zero
+	}
+	if i < len(seq) {
+		return seq[i]
+	}
+	return seq[len(seq)-1]
+}
+
+func (f *scriptedQrHTTP) Do(r *http.Request) (*http.Response, error) {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
+		f.mu.Lock()
+		i := f.inits
+		f.inits++
+		f.mu.Unlock()
+		token := pick(f.tokens, i)
+		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":%q}}}`, token))
+		resp.Header.Set("X-Flow-Key", "flow-"+token)
+		return resp, nil
+	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
+		f.mu.Lock()
+		i := f.polls
+		f.polls++
+		f.mu.Unlock()
+		st := pick(f.statuses, i)
+		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":%d}}}`, st))
+		if st == 0 {
+			resp.Header.Add("Set-Cookie", "session=qr-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
+			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device; Domain=.feishu.cn; Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "swp_csrf_token=qr-csrf; Domain=.feishu.cn; Path=/; Secure")
+		}
+		return resp, nil
+	case strings.Contains(r.URL.Path, "frontier_ticket"):
+		return response(200, `{"code":0,"ticket":"qr-ticket"}`), nil
+	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
+		return response(200, `{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`), nil
+	default:
+		return response(200, `<script>appKey: "qr-app"; teaAppId: "161471"</script>`), nil
+	}
+}
 
 // qrFlowHTTP 模拟完整的二维码登录与校验链路：init → polling（下发 session cookie）→
 // ticket → user-info → messenger 页面。记录关键请求供断言使用。
@@ -98,7 +157,7 @@ func TestLoginRunsQrFlowValidatesAndStores(t *testing.T) {
 	opts := Options{Vault: vault, HTTP: fake}
 	service, err := New(opts)
 	if err != nil {
-		t.Fatalf("不带 Browser 的服务构造应成功: %v", err)
+		t.Fatalf("仅凭凭据库构造服务应成功: %v", err)
 	}
 	data, err := service.Login(context.Background())
 	if err != nil {
@@ -201,6 +260,74 @@ func TestSignOutOnlyDeletesCredentials(t *testing.T) {
 	}
 	if vault.value != nil || !vault.deleted || vault.deleteKey != CredentialKey {
 		t.Fatal("退出登录未删除凭据")
+	}
+}
+
+// LoginWithHooks 必须回调 OnReady（携带可渲染二维码文本）与 OnStatus/OnRefresh，
+// 并支持按次注入轮询等待：门闩等待下流程只在显式放行后推进，不产生真实间隔。
+func TestLoginWithHooksReportsReadyRefreshAndHonorsPace(t *testing.T) {
+	vault := &memoryVault{}
+	svc := newQrService(t, &scriptedQrHTTP{tokens: []string{"qr-token", "qr-token-2"}, statuses: []int{1, 5, 0}}, func(o *Options) {
+		o.Vault = vault
+	})
+	var (
+		mu        sync.Mutex
+		readyQR   string
+		refreshQR []string
+		statuses  []QrPollStatus
+	)
+	hooks := &LoginHooks{
+		OnReady:   func(qr string) { mu.Lock(); readyQR = qr; mu.Unlock() },
+		OnStatus:  func(s QrPollStatus) { mu.Lock(); statuses = append(statuses, s); mu.Unlock() },
+		OnRefresh: func(qr string) { mu.Lock(); refreshQR = append(refreshQR, qr); mu.Unlock() },
+	}
+	gate := make(chan struct{})
+	paced := 0
+	pace := func(ctx context.Context) {
+		select {
+		case <-gate:
+			mu.Lock()
+			paced++
+			mu.Unlock()
+		case <-ctx.Done():
+		}
+	}
+	done := make(chan struct{})
+	var (
+		data model.SessionData
+		err  error
+	)
+	go func() {
+		defer close(done)
+		data, err = svc.LoginWithHooks(context.Background(), LoginRunOptions{Hooks: hooks, Pace: pace})
+	}()
+	// 三次轮询之间需要显式放行两次：1 → 5（过期刷新）→ 0。
+	gate <- struct{}{}
+	gate <- struct{}{}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("门闩放行后登录流程未结束")
+	}
+	if err != nil {
+		t.Fatalf("带钩子登录失败: %v", err)
+	}
+	if data.User.ID != "ou_qr" {
+		t.Fatalf("登录身份错误: %+v", data.User)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(readyQR, `"token":"qr-token"`) {
+		t.Fatalf("OnReady 二维码文本错误: %q", readyQR)
+	}
+	if len(refreshQR) != 1 || !strings.Contains(refreshQR[0], `"token":"qr-token-2"`) {
+		t.Fatalf("OnRefresh 二维码文本错误: %q", refreshQR)
+	}
+	if len(statuses) != 3 || statuses[0] != QrStatusWaiting || statuses[1] != QrStatusExpired || statuses[2] != QrStatusSuccess {
+		t.Fatalf("OnStatus 序列错误: %v", statuses)
+	}
+	if paced != 2 {
+		t.Fatalf("门闩放行次数 = %d，期望 2", paced)
 	}
 }
 

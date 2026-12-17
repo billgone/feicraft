@@ -164,7 +164,7 @@ func (c *Controller) Restore(ctx context.Context) error {
 	return c.install(data)
 }
 
-// Login completes the dedicated WebView login and persists the validated session.
+// Login runs the QR sign-in flow and persists the validated session.
 func (c *Controller) Login(ctx context.Context) error {
 	if c.auth == nil {
 		return errors.New("authentication is unavailable")
@@ -172,13 +172,13 @@ func (c *Controller) Login(ctx context.Context) error {
 	return c.LoginWith(ctx, c.auth.Login)
 }
 
-// LoginWith lets the desktop adapter supply a browser-backed auth service after
-// opening the dedicated login window.
+// LoginWith lets the desktop adapter supply the QR login flow while its
+// dedicated native login window shows the QR code and status transitions.
 func (c *Controller) LoginWith(ctx context.Context, login func(context.Context) (coremodel.SessionData, error)) error {
 	if login == nil {
 		return errors.New("login flow is unavailable")
 	}
-	c.update(func(s *State) { s.Busy = true; s.Status = "Complete Feishu sign-in in the dedicated login window…" })
+	c.update(func(s *State) { s.Busy = true; s.Status = "Scan the QR code in the login window to sign in." })
 	data, err := login(ctx)
 	if err != nil {
 		c.update(func(s *State) {

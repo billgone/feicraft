@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/qiangyt/FeiCraft/internal/app"
+	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/desktop"
 )
 
@@ -14,8 +16,8 @@ func main() {
 	os.Exit(runWithSmoke(os.Args[1:], os.Stdout, os.Stderr, start, smoke))
 }
 
-func start() error {
-	a, err := desktop.New(desktop.Options{})
+func start(region auth.Region) error {
+	a, err := desktop.New(desktop.Options{Region: region})
 	if err != nil {
 		return err
 	}
@@ -30,13 +32,18 @@ func smoke() error {
 	return a.SmokeTest()
 }
 
-func run(args []string, stdout, stderr io.Writer, startApp func() error) int {
+func run(args []string, stdout, stderr io.Writer, startApp func(auth.Region) error) int {
 	return runWithSmoke(args, stdout, stderr, startApp, nil)
 }
 
-func runWithSmoke(args []string, stdout, stderr io.Writer, startApp, smokeApp func() error) int {
-	if len(args) == 1 {
-		switch args[0] {
+func runWithSmoke(args []string, stdout, stderr io.Writer, startApp func(auth.Region) error, smokeApp func() error) int {
+	region, rest, err := parseRegion(args)
+	if err != nil {
+		fmt.Fprintf(stderr, "feicraft: %v\n", err)
+		return 2
+	}
+	if len(rest) == 1 {
+		switch rest[0] {
 		case "-version", "--version":
 			fmt.Fprintf(stdout, "%s %s\n", app.AppName, app.Version)
 			return 0
@@ -52,18 +59,50 @@ func runWithSmoke(args []string, stdout, stderr io.Writer, startApp, smokeApp fu
 			fmt.Fprintln(stdout, "smoke test passed")
 			return 0
 		case "-h", "--help", "help":
-			fmt.Fprintln(stdout, "Usage: feicraft [-version|--help|--smoke-test]")
-			fmt.Fprintln(stdout, "Starts the native UI; WebView is used only for Feishu sign-in.")
+			fmt.Fprintln(stdout, "Usage: feicraft [--region=feishu|lark] [-version|--help|--smoke-test]")
+			fmt.Fprintln(stdout, "启动原生界面，使用飞书 App 扫码登录。")
+			fmt.Fprintln(stdout, "--region=feishu|lark 选择区域（默认 feishu；lark 为国际版）。")
 			return 0
 		}
 	}
-	if len(args) != 0 {
-		fmt.Fprintf(stderr, "unknown option: %s\n", args[0])
+	if len(rest) != 0 {
+		fmt.Fprintf(stderr, "unknown option: %s\n", rest[0])
 		return 2
 	}
-	if err := startApp(); err != nil {
+	if err := startApp(region); err != nil {
 		fmt.Fprintf(stderr, "feicraft: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// parseRegion 解析 --region=feishu|lark（支持等号与空格两种写法），
+// 返回解析后的区域与其余参数；未指定时使用默认区域（feishu）。
+func parseRegion(args []string) (auth.Region, []string, error) {
+	region := auth.DefaultRegion()
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--region":
+			if i+1 >= len(args) {
+				return region, nil, fmt.Errorf("--region 需要取值，可选: feishu, lark")
+			}
+			i++
+			r, err := auth.RegionByName(args[i])
+			if err != nil {
+				return region, nil, err
+			}
+			region = r
+		case strings.HasPrefix(arg, "--region="):
+			r, err := auth.RegionByName(strings.TrimPrefix(arg, "--region="))
+			if err != nil {
+				return region, nil, err
+			}
+			region = r
+		default:
+			// 首个非 --region 参数交回调用方按原有规则处理。
+			return region, args[i:], nil
+		}
+	}
+	return region, nil, nil
 }

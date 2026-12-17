@@ -115,14 +115,14 @@ func TestNativeHeadlessRestoreWithExpiredSessionShowsSignedOut(t *testing.T) {
 	_ = g
 }
 
-// 登录失败（例如用户关闭登录窗口）时，视图保持未登录并提示重试。
-// 处理器与生产 desktop.login 形状一致：先进入控制器，再执行底层登录。
+// 登录失败（例如用户点击取消、手机上取消或轮询失败）时，视图保持未登录并提示重试。
+// 处理器与生产 desktop.login 形状一致：先进入控制器，再执行底层二维码登录。
 func TestNativeHeadlessLoginFailureShowsRetryStatus(t *testing.T) {
 	g, _, controller := buildScenarioController(t, gatewayConfig{}, false, nil)
 	tester, a := newScenarioTester(t, controller)
 	a.SetLoginHandler(func(ctx context.Context) error {
 		return controller.LoginWith(ctx, func(context.Context) (model.SessionData, error) {
-			return model.SessionData{}, errors.New("登录窗口被用户关闭")
+			return model.SessionData{}, errors.New("用户取消了扫码登录")
 		})
 	})
 	clickNativeUI(t, tester, "Sign in")

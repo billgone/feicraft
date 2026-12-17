@@ -63,10 +63,12 @@ func (gatewayHTTP) Do(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// 生产装配必须走二维码扫码登录：不创建任何 WebView，登录成功后凭据入库。
+// 生产装配必须走二维码扫码登录：登录窗口经注入的假工厂创建（无窗口环境），
+// 登录成功后凭据入库且窗口自动关闭。
 func TestDesktopLoginRunsQrFlowAndPersistsCredentials(t *testing.T) {
 	vault := &memoryVault{}
-	a, err := New(Options{Vault: vault, HTTP: gatewayHTTP{}})
+	factory, capture := captureFactory()
+	a, err := New(Options{Vault: vault, HTTP: gatewayHTTP{}, NewLoginWindow: factory})
 	if err != nil {
 		t.Fatalf("桌面装配失败: %v", err)
 	}
@@ -81,12 +83,16 @@ func TestDesktopLoginRunsQrFlowAndPersistsCredentials(t *testing.T) {
 	if vault.setKey != auth.CredentialKey || vault.value == nil {
 		t.Fatal("登录凭据未写入注入的凭据库")
 	}
+	if !capture.wasClosed() {
+		t.Fatal("登录成功后登录窗口未关闭")
+	}
 }
 
 // 退出登录走控制器路径并清除注入凭据库中的凭据。
 func TestDesktopSignOutClearsInjectedVault(t *testing.T) {
 	vault := &memoryVault{}
-	a, err := New(Options{Vault: vault, HTTP: gatewayHTTP{}})
+	factory, _ := captureFactory()
+	a, err := New(Options{Vault: vault, HTTP: gatewayHTTP{}, NewLoginWindow: factory})
 	if err != nil {
 		t.Fatal(err)
 	}

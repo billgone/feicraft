@@ -12,8 +12,9 @@ type User struct {
 	Name string `json:"name,omitempty"`
 }
 
-// StoredCookie is a cookie recovered from the dedicated browser session.
-// It deliberately has no String or GoString method: credentials must never be logged.
+// StoredCookie is one cookie of the signed-in web session (QR sign-in or
+// restored credentials). It deliberately has no String or GoString method:
+// credentials must never be logged.
 type StoredCookie struct {
 	Name     string    `json:"name"`
 	Value    string    `json:"value"`

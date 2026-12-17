@@ -107,8 +107,8 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	return a, nil
 }
 
-// SetLoginHandler lets the desktop adapter create its dedicated login WebView
-// before running the auth flow. Core UI remains native.
+// SetLoginHandler lets the desktop adapter supply its QR login flow, which
+// opens the dedicated native login window. Core UI remains native.
 func (a *App) SetLoginHandler(handler func(context.Context) error) {
 	if handler != nil {
 		a.login = handler

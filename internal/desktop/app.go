@@ -1,6 +1,6 @@
 // Package desktop adapts the decoupled auth and protocol packages to MyGo.
-// 登录已改为二维码扫码 + 轮询单一方案；应用界面保持 MyGo 原生 UI，
-// 不再创建任何 WebView 登录窗口。
+// 登录使用原生二维码窗口（扫码 + 轮询）；应用界面保持 MyGo 原生 UI，
+// 不创建任何 WebView 登录窗口。
 package desktop
 
 import (
@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
@@ -16,6 +17,7 @@ import (
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
 // Options 允许测试注入凭据库、HTTP 客户端与区域；零值使用生产实现。
@@ -23,12 +25,26 @@ type Options struct {
 	Region auth.Region
 	Vault  auth.Vault
 	HTTP   auth.HTTPDoer
+	// LoginManualPacing 为 true 时，登录轮询等待阻塞到会话 Poll() 显式放行；
+	// 生产保持 false 使用真实轮询间隔。ui.Tester 测试必须启用以消除真实等待。
+	LoginManualPacing bool
+	// NewLoginWindow 创建登录窗口；nil 使用原生窗口（生产）。测试注入以捕获展示器。
+	NewLoginWindow func(app.LoginPresenter) LoginWindow
+}
+
+// LoginWindow 是登录窗口的受控边界：展示状态变化时刷新，收尾时关闭。
+type LoginWindow interface {
+	// Close 关闭登录窗口；实现必须可重入。
+	Close()
+	// Invalidate 在展示状态变化后请求重绘。
+	Invalidate()
 }
 
 type App struct {
-	window  *app.App
-	service *auth.Service
-	loginFn func(context.Context) (coremodel.SessionData, error)
+	window         *app.App
+	service        *auth.Service
+	manualPacing   bool
+	newLoginWindow func(app.LoginPresenter) LoginWindow
 }
 
 // New constructs the production session/protocol controller and native shell.
@@ -63,7 +79,7 @@ func New(opts Options) (*App, error) {
 		_ = controller.Close()
 		return nil, err
 	}
-	a := &App{window: shell, service: service, loginFn: service.Login}
+	a := &App{window: shell, service: service, manualPacing: opts.LoginManualPacing, newLoginWindow: opts.NewLoginWindow}
 	shell.SetLoginHandler(a.login)
 	mygo.App.SetName(app.AppName)
 	mygo.App.SetVersion(app.Version)
@@ -77,13 +93,93 @@ func (a *App) Controller() *uimodel.Controller { return a.window.Controller() }
 func (a *App) Run() error { return a.window.Run() }
 
 // login 驱动二维码扫码登录：先进入控制器（保持与测试注入一致的形状），
-// 底层登录由认证服务的二维码流程完成，校验通过后写入凭据库。
+// 打开原生登录窗口展示二维码，校验通过后写入凭据库。
 func (a *App) login(ctx context.Context) error {
-	if a.loginFn == nil {
+	if a.service == nil {
 		return errors.New("desktop: authentication service is unavailable")
 	}
-	return a.Controller().LoginWith(ctx, a.loginFn)
+	return a.Controller().LoginWith(ctx, a.qrLogin)
 }
+
+// qrLogin 打开原生二维码登录窗口并阻塞至流程结束。
+// 成功后窗口自动关闭；失败保留窗口展示“登录失败，可重试”；
+// 取消（按钮或关闭窗口）立即结束流程并关闭窗口。
+func (a *App) qrLogin(ctx context.Context) (coremodel.SessionData, error) {
+	var (
+		mu      sync.Mutex
+		window  LoginWindow
+		session *app.QrLoginSession
+	)
+	closeWindow := func() {
+		mu.Lock()
+		w := window
+		mu.Unlock()
+		if w != nil {
+			w.Close()
+		}
+	}
+	session = app.NewQrLoginSession(app.LoginSessionOptions{
+		Login:        a.qrLoginFunc(),
+		ManualPacing: a.manualPacing,
+		OnFinish: func(err error) {
+			if err == nil {
+				closeWindow()
+			}
+		},
+		OnCancelRequested: closeWindow,
+		OnUpdate: func() {
+			mu.Lock()
+			w := window
+			mu.Unlock()
+			if w != nil {
+				w.Invalidate()
+			}
+		},
+	})
+	factory := a.newLoginWindow
+	if factory == nil {
+		factory = newNativeLoginWindow
+	}
+	mu.Lock()
+	window = factory(session)
+	mu.Unlock()
+	session.Start(ctx)
+	return session.Result()
+}
+
+// qrLoginFunc 把认证服务的二维码登录适配为会话所需的 LoginFunc。
+func (a *App) qrLoginFunc() app.LoginFunc {
+	service := a.service
+	return func(ctx context.Context, hooks *auth.LoginHooks, pace func(context.Context)) (coremodel.SessionData, error) {
+		return service.LoginWithHooks(ctx, auth.LoginRunOptions{Hooks: hooks, Pace: pace})
+	}
+}
+
+// 生产登录窗口的尺寸配置。
+var loginWindowWidth, loginWindowHeight = 380, 560
+
+// newNativeLoginWindow 创建生产登录窗口；窗口被用户关闭时取消登录流程。
+func newNativeLoginWindow(presenter app.LoginPresenter) LoginWindow {
+	w := mygo.NewWindow(mygo.WindowOptions{
+		Title:   "扫码登录 FeiCraft",
+		Width:   loginWindowWidth,
+		Height:  loginWindowHeight,
+		Content: ui.View(app.LoginView(presenter)),
+	})
+	w.OnClosed(func() { presenter.Cancel() })
+	return nativeLoginWindow{w}
+}
+
+// nativeLoginWindow 把 mygo.Window 适配为 LoginWindow；Close 幂等。
+type nativeLoginWindow struct{ w *mygo.Window }
+
+func (n nativeLoginWindow) Close() {
+	if !n.w.IsDestroyed() {
+		n.w.Close()
+	}
+}
+
+func (n nativeLoginWindow) Invalidate() { n.w.Invalidate() }
 
 // secretVault 是生产凭据库；测试通过 Options.Vault 注入替代实现。
 func newSecretVault() auth.Vault { return mygoSecretVault{} }

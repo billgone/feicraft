@@ -55,9 +55,22 @@ type HTTPDoer interface {
 }
 
 // LoginHooks 允许桌面适配器观察二维码登录进度（用于登录窗口状态迁移）。
+// 二维码文本不含凭据，可直接编码为二维码图像。
 type LoginHooks struct {
-	OnStatus  func(QrPollStatus)
-	OnRefresh func(flow *QrLogin)
+	// OnReady 在 Init 成功后回调一次，携带需要编码为二维码的文本。
+	OnReady func(qrText string)
+	// OnStatus 在每次轮询后回调当前状态。
+	OnStatus func(QrPollStatus)
+	// OnRefresh 在二维码过期重新 Init 成功后回调，携带新的二维码文本。
+	OnRefresh func(qrText string)
+}
+
+// LoginRunOptions 允许调用方为一次登录注入状态回调与轮询等待。
+type LoginRunOptions struct {
+	// Hooks 观察二维码登录进度；可为 nil。
+	Hooks *LoginHooks
+	// Pace 覆盖两次轮询之间的等待；nil 使用服务默认等待（真实间隔）。
+	Pace func(context.Context)
 }
 
 type Options struct {
@@ -115,23 +128,31 @@ func defaultLoginPacer(ctx context.Context) {
 // Login 执行二维码扫码登录：Init → 轮询（过期自动重新 Init，最多 2 次）→
 // 校验 ticket 与用户信息 → 写入凭据库。登录过程不依赖任何 WebView。
 func (s *Service) Login(ctx context.Context) (model.SessionData, error) {
-	return s.LoginWithHooks(ctx, nil)
+	return s.LoginWithHooks(ctx, LoginRunOptions{})
 }
 
-// LoginWithHooks 在 Login 的基础上向调用方（桌面登录窗口）暴露状态迁移。
-func (s *Service) LoginWithHooks(ctx context.Context, hooks *LoginHooks) (model.SessionData, error) {
+// LoginWithHooks 在 Login 的基础上向调用方（桌面登录窗口）暴露状态迁移，
+// 并允许按次注入轮询等待（测试必须注入以消除真实间隔）。
+func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (model.SessionData, error) {
 	flow, err := StartQrLogin(ctx, QrLoginOptions{Region: s.region, HTTP: s.http, Now: s.now})
 	if err != nil {
 		return model.SessionData{}, err
 	}
+	pacer := s.loginPacer
+	if opts.Pace != nil {
+		pacer = opts.Pace
+	}
 	runOpts := QrRunOptions{
 		Deadline: s.now().Add(s.loginTimeout),
-		Pacer:    s.loginPacer,
+		Pacer:    pacer,
 	}
-	if hooks != nil {
+	if hooks := opts.Hooks; hooks != nil {
+		if hooks.OnReady != nil {
+			hooks.OnReady(flow.QRText())
+		}
 		runOpts.OnStatus = hooks.OnStatus
 		if hooks.OnRefresh != nil {
-			runOpts.OnRefresh = func() { hooks.OnRefresh(flow) }
+			runOpts.OnRefresh = func() { hooks.OnRefresh(flow.QRText()) }
 		}
 	}
 	data, err := flow.Run(ctx, runOpts)
@@ -381,7 +402,7 @@ func (s *Service) Save(ctx context.Context, data model.SessionData) error {
 	return nil
 }
 
-// SignOut clears persisted credentials. The WebView login window no longer exists.
+// SignOut 只清理凭据库；二维码登录流程不存在任何浏览器会话或 WebView 窗口。
 func (s *Service) SignOut(ctx context.Context) error {
 	return s.vault.Delete(ctx, CredentialKey)
 }
