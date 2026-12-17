@@ -108,6 +108,7 @@ type actionChat struct {
 	*fakeChat
 	reads        chan readCall
 	history      chan historyCall
+	mu           sync.Mutex
 	readErr      error
 	historyErr   error
 	historyDupID string
@@ -126,19 +127,24 @@ type historyCall struct {
 
 func (f *actionChat) MarkReadPosition(_ context.Context, chatID string, position int32, ids []string) error {
 	f.reads <- readCall{chatID: chatID, position: position, id: strings.Join(ids, ",")}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.readErr
 }
 
 func (f *actionChat) PullHistoryMessages(_ context.Context, chatID string, positions []int32) ([]coremodel.Message, error) {
 	f.history <- historyCall{chatID: chatID, positions: append([]int32(nil), positions...)}
-	if f.historyErr != nil {
-		return nil, f.historyErr
+	f.mu.Lock()
+	historyErr, duplicateID := f.historyErr, f.historyDupID
+	f.mu.Unlock()
+	if historyErr != nil {
+		return nil, historyErr
 	}
 	var out []coremodel.Message
 	for _, position := range positions {
 		id := "om_hist_" + strconv.Itoa(int(position))
 		if position == positions[0] {
-			id = f.historyDupID
+			id = duplicateID
 		}
 		out = append(out, coremodel.Message{ID: id,
 			ChatID: chatID, SenderID: "ou_hist", Text: "历史 " + strconv.Itoa(int(position)), Position: position})
@@ -175,7 +181,9 @@ func TestSelectChatAndActiveMessageMarkReadWithoutBreakingReceive(t *testing.T) 
 	case <-time.After(3 * time.Second):
 		t.Fatal("切换活动会话未上报已读")
 	}
+	chat.mu.Lock()
 	chat.readErr = errors.New("已读失败")
+	chat.mu.Unlock()
 	chat.messages <- coremodel.Message{ID: "om_3", ChatID: "oc_b", SenderID: "ou_b", Text: "丙", Position: 8}
 	select {
 	case got := <-chat.reads:
@@ -214,7 +222,9 @@ func TestLoadEarlierMessagesMergesDeduplicatesAndPreservesSelection(t *testing.T
 		t.Fatalf("合并去重后消息数 = %d", len(log))
 	}
 	// 返回重复 ID 的历史记录必须合并去重。
+	chat.mu.Lock()
 	chat.historyDupID = "om_live_161"
+	chat.mu.Unlock()
 	if err := c.LoadEarlierMessages(context.Background()); err != nil {
 		t.Fatal(err)
 	}
