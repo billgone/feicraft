@@ -26,11 +26,32 @@ func NewWebViewShell(modules *webview.Manager, onClose func()) (*WebViewShell, e
 	if modules == nil {
 		return nil, fmt.Errorf("WebView 管理器未配置")
 	}
-	return &WebViewShell{modules: modules, onClose: onClose}, nil
+	return newWebViewShell(modules, onClose), nil
+}
+
+// newWebViewShell 支持原生壳按登录状态惰性创建管理器。
+func newWebViewShell(modules *webview.Manager, onClose func()) *WebViewShell {
+	return &WebViewShell{modules: modules, onClose: onClose}
+}
+
+func (s *WebViewShell) manager() *webview.Manager {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.modules
+}
+
+func (s *WebViewShell) setManager(manager *webview.Manager) {
+	s.mu.Lock()
+	s.modules = manager
+	s.mu.Unlock()
 }
 
 // Open 驱动用户点击的模块入口。
 func (s *WebViewShell) Open(module webview.Module) error {
+	manager := s.manager()
+	if manager == nil {
+		return webview.ErrWebViewUnavailable
+	}
 	s.mu.Lock()
 	previous := s.active
 	oldUnwatch := s.unwatch
@@ -39,12 +60,12 @@ func (s *WebViewShell) Open(module webview.Module) error {
 	s.errorText = ""
 	s.mu.Unlock()
 	if previous != "" && previous != module {
-		s.modules.Hide(previous)
+		manager.Hide(previous)
 	}
 	if oldUnwatch != nil {
 		oldUnwatch()
 	}
-	if err := s.modules.Open(module); err != nil {
+	if err := manager.Open(module); err != nil {
 		s.mu.Lock()
 		switch {
 		case errors.Is(err, webview.ErrWebViewUnavailable):
@@ -64,7 +85,7 @@ func (s *WebViewShell) Open(module webview.Module) error {
 }
 
 func (s *WebViewShell) watch(module webview.Module) {
-	if e := s.modules.Entry(module); e != nil {
+	if e := s.manager().Entry(module); e != nil {
 		s.mu.Lock()
 		s.unwatch = e.Subscribe(func(webview.State) { s.Refresh() })
 		s.mu.Unlock()
@@ -72,7 +93,13 @@ func (s *WebViewShell) watch(module webview.Module) {
 }
 
 // Entry 返回当前活动模块，由管理器统一保证来源与会话边界。
-func (s *WebViewShell) Entry(module webview.Module) *webview.Entry { return s.modules.Entry(module) }
+func (s *WebViewShell) Entry(module webview.Module) *webview.Entry {
+	manager := s.manager()
+	if manager == nil {
+		return nil
+	}
+	return manager.Entry(module)
+}
 
 // SetRefreshHandler 让窗口集成层在导航状态变化时调用 Invalidate。
 func (s *WebViewShell) SetRefreshHandler(fn func()) {
@@ -93,6 +120,7 @@ func (s *WebViewShell) Refresh() {
 
 // Close 关闭活动模块并通知集成层隐藏导航壳。
 func (s *WebViewShell) Close() {
+	manager := s.manager()
 	s.mu.Lock()
 	module := s.active
 	unwatch := s.unwatch
@@ -104,7 +132,7 @@ func (s *WebViewShell) Close() {
 		unwatch()
 	}
 	if module != "" {
-		s.modules.Close(module)
+		manager.Close(module)
 	}
 	if s.onClose != nil {
 		s.onClose()
@@ -114,15 +142,20 @@ func (s *WebViewShell) Close() {
 
 // View 是可直接交给 MyGo 或 ui.Tester 的生产原生导航壳。
 func (s *WebViewShell) View(c *ui.Context) {
+	manager := s.manager()
+	if manager == nil {
+		ui.Text(c, "请先登录后使用复杂模块。").Role(ui.RoleStatus)
+		return
+	}
 	s.mu.RLock()
 	active, errorText := s.active, s.errorText
 	s.mu.RUnlock()
 	if active != "" {
-		s.modules.Sync(active)
+		manager.Sync(active)
 	}
 	var state webview.State
 	var native ui.NativeWebView
-	if e := s.modules.Entry(active); e != nil {
+	if e := manager.Entry(active); e != nil {
 		state = e.State()
 		if p, ok := e.Page().(interface{ NativeWebView() ui.NativeWebView }); ok {
 			native = p.NativeWebView()
@@ -141,13 +174,13 @@ func (s *WebViewShell) View(c *ui.Context) {
 			ui.Spacer(c)
 			if active != "" {
 				if ui.Button(c, "返回").Disabled(!state.CanGoBack || errorText != "").Clicked() {
-					_ = s.modules.Back(active)
+					_ = manager.Back(active)
 				}
 				if ui.Button(c, "前进").Disabled(!state.CanGoForward || errorText != "").Clicked() {
-					_ = s.modules.Forward(active)
+					_ = manager.Forward(active)
 				}
 				if ui.Button(c, "重试").Disabled(errorText == "").Clicked() {
-					_ = s.modules.Retry(active)
+					_ = manager.Retry(active)
 				}
 				if ui.Button(c, "关闭").Clicked() {
 					s.Close()

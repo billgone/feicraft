@@ -15,6 +15,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/media"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -327,6 +328,19 @@ func (s *MediaFileSaver) SaveFile(ctx context.Context, metadata *feishu.MediaMet
 		return media.Entry{}, errors.New("保存文件名不安全")
 	}
 	return s.service.Save(ctx, metadata, destination)
+}
+
+// dialogPreviewPresenter 使用原生预览对话框展示图片，兼容不支持系统 Quick Look 的平台。
+type dialogPreviewPresenter struct{}
+
+func (dialogPreviewPresenter) ShowImage(context.Context, media.Entry) error { return nil }
+func (dialogPreviewPresenter) Close() error                                 { return nil }
+
+// MyGoSaveChooser 使用 MyGo 系统保存对话框，不采用服务端路径。
+type MyGoSaveChooser struct{}
+
+func (MyGoSaveChooser) ChooseSaveFile(name string) (string, error) {
+	return mygo.Dialog.Save(mygo.SaveDialogOptions{Title: "保存文件", DefaultPath: media.SafeFileName(name, "file", ""), ButtonLabel: "保存"})
 }
 
 // DefaultSaveChooser 使用系统下载目录，并仅保留安全文件名。

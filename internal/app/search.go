@@ -249,7 +249,8 @@ func (p *SearchPane) View(c *ui.Context) {
 				for i := range items {
 					labels[i] = items[i].label
 				}
-				p.list.Selected = &p.selected
+				// Selected 指向本帧副本，避免后台搜索重置选择时与 MyGo 列表读取竞争。
+				p.list.Selected = &selected
 				p.list.Key = func(i int) any {
 					return items[i].target.Kind + ":" + items[i].target.AccountID + ":" + items[i].target.ChatID + ":" + items[i].target.MessageID + ":" + items[i].target.UserID + ":" + items[i].target.Source
 				}
@@ -257,9 +258,12 @@ func (p *SearchPane) View(c *ui.Context) {
 				list := ui.List(c, &p.list, len(items), func(i int) {
 					ui.Text(c, labels[i]).Padding(8, 10).FillWidth()
 				}).Grow(1)
-				if list.Changed() && p.selected >= 0 && p.selected < len(items) {
+				if list.Changed() && selected >= 0 && selected < len(items) {
+					p.mu.Lock()
+					p.selected = selected
+					p.mu.Unlock()
 					// 仅更新选择，显式跳转按钮负责通知集成层。
-					ui.Text(c, items[p.selected].detail).Key("search-selection-detail")
+					ui.Text(c, items[selected].detail).Key("search-selection-detail")
 				}
 			})
 			ui.Column(c).Grow(1).Padding(12).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {

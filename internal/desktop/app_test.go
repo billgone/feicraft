@@ -25,6 +25,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	mygo.App.SetPath(mygo.PathUserData, dir)
+	mygo.App.SetPath(mygo.PathCache, filepath.Join(dir, "cache"))
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

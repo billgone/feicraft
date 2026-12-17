@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +18,10 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/notify"
+	"github.com/qiangyt/FeiCraft/internal/search"
 	"github.com/qiangyt/FeiCraft/internal/store"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/qiangyt/FeiCraft/internal/webview"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -38,6 +41,8 @@ type Options struct {
 	Store store.MessageStore
 	// NewNotifier 允许无画面测试替换原生通知 sink；nil 使用 MyGo 通知。
 	NewNotifier func() (notify.Notifier, error)
+	// MediaDir 限定测试缓存目录；nil 使用 MyGo 应用缓存目录。
+	MediaDir string
 }
 
 // LoginWindow 是登录窗口的受控边界：展示状态变化时刷新，收尾时关闭。
@@ -95,6 +100,7 @@ func New(opts Options) (*App, error) {
 		clientOptions.HTTP = authOptions.HTTP
 	}
 	gateway := &desktopContactsGateway{}
+	sessions := &desktopSessions{}
 	var shell *app.App
 	var controller *uimodel.Controller
 	controller = uimodel.NewController(uimodel.ControllerConfig{
@@ -109,6 +115,7 @@ func New(opts Options) (*App, error) {
 			client, err = feishu.New(options)
 			if err == nil {
 				gateway.set(client, session.User.ID)
+				sessions.set(session)
 			}
 			return client, err
 		},
@@ -152,6 +159,53 @@ func New(opts Options) (*App, error) {
 		return chatID, nil
 	})
 	shell.SetContactsService(contactService)
+	mediaDir := opts.MediaDir
+	if mediaDir == "" {
+		mediaDir, err = mygo.App.Path(mygo.PathCache)
+		if err != nil {
+			_ = controller.Close()
+			if ownsStore {
+				_ = messageStore.Close()
+			}
+			return nil, fmt.Errorf("locate media cache directory: %w", err)
+		}
+		mediaDir = filepath.Join(mediaDir, "media")
+	}
+	waveOptions := app.Wave3Options{
+		Media:   app.Wave3MediaOptions{Dir: mediaDir, Downloader: desktopMediaDownloader{gateway: gateway}},
+		Session: sessions.get,
+		Modules: func(session coremodel.SessionData) (*webview.Manager, error) {
+			return app.NewWebViewManager(shell.NativeWindow(), app.WebViewManagerOptions{
+				Roots: webview.DefaultRoots(opts.Region), Region: opts.Region, SessionData: &session,
+			})
+		},
+	}
+	if sqliteStore, ok := messageStore.(*store.SQLiteStore); ok {
+		index, err := store.NewSearchStore(sqliteStore)
+		if err != nil {
+			_ = controller.Close()
+			if ownsStore {
+				_ = messageStore.Close()
+			}
+			return nil, fmt.Errorf("initialize search index: %w", err)
+		}
+		service, err := search.NewService(index, index, index, gateway)
+		if err != nil {
+			_ = controller.Close()
+			if ownsStore {
+				_ = messageStore.Close()
+			}
+			return nil, fmt.Errorf("initialize search service: %w", err)
+		}
+		waveOptions.SearchService = service
+	}
+	if err := shell.ConfigureWave3(waveOptions); err != nil {
+		_ = controller.Close()
+		if ownsStore {
+			_ = messageStore.Close()
+		}
+		return nil, fmt.Errorf("initialize native modules: %w", err)
+	}
 	return a, nil
 }
 
@@ -386,4 +440,33 @@ func (c storeProfileCache) PutProfile(ctx context.Context, person contacts.Perso
 		departmentIDs = append(departmentIDs, department.ID)
 	}
 	return c.store.UpsertUser(ctx, store.UserCache{AccountID: c.account(), UserID: person.ID, DisplayName: person.Name, AvatarKey: person.AvatarKey, AvatarURL: person.AvatarURL, UserType: int(person.Type), DepartmentIDs: departmentIDs, FetchedAt: time.Now().UTC()})
+}
+
+// desktopSessions 保存当前账号的非秘密会话投影，供惰性 WebView 附加 cookie。
+type desktopSessions struct {
+	mu      sync.RWMutex
+	session coremodel.SessionData
+}
+
+func (s *desktopSessions) set(session coremodel.SessionData) {
+	s.mu.Lock()
+	s.session = session
+	s.mu.Unlock()
+}
+
+func (s *desktopSessions) get() coremodel.SessionData {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.session
+}
+
+// desktopMediaDownloader 始终委托当前账号客户端，避免账号切换后使用旧连接。
+type desktopMediaDownloader struct{ gateway *desktopContactsGateway }
+
+func (d desktopMediaDownloader) DownloadMedia(ctx context.Context, metadata *feishu.MediaMetadata, limit int64) (*feishu.MediaDownload, error) {
+	client, _, err := d.gateway.active()
+	if err != nil {
+		return nil, err
+	}
+	return client.DownloadMedia(ctx, metadata, limit)
 }

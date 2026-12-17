@@ -13,9 +13,11 @@ import (
 // messageListState 保存活动会话的虚拟列表位置。切换会话时重置，同一会话
 // 重新挂载或前插历史时保留 ListState，以稳定滚动锚点。
 type messageListState struct {
-	list   ui.ListState
-	chatID string
-	Media  *MediaUI
+	list     ui.ListState
+	chatID   string
+	revealID string
+	Media    *MediaUI
+	selected int
 }
 
 func (s *messageListState) reset(chatID string) {
@@ -23,7 +25,18 @@ func (s *messageListState) reset(chatID string) {
 		return
 	}
 	s.chatID = chatID
+	s.revealID = ""
 	s.list = ui.ListState{}
+	s.selected = -1
+}
+
+// revealMessage 在目标消息已加载时将其滚动到可见位置；未加载时由集成层继续补拉。
+func (s *messageListState) revealMessage(chatID, messageID string) {
+	if messageID == "" {
+		return
+	}
+	s.revealID = messageID
+	s.reset(chatID)
 }
 
 func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emptyText string) {
@@ -64,6 +77,17 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 			keys[i] = key
 		}
 		s.list.Key = func(i int) any { return keys[i] }
+		if s.revealID != "" {
+			for i := range messages {
+				if messages[i].ID == s.revealID {
+					s.list.Selected = &s.selected
+					s.selected = i
+					s.list.ScrollIntoView(i)
+					break
+				}
+			}
+			s.revealID = ""
+		}
 		s.list.FollowEnd = true
 		s.list.Label = func(i int) string { return labels[i] }
 		ui.List(c, &s.list, len(messages), func(i int) {

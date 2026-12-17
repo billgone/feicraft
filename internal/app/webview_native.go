@@ -20,7 +20,7 @@ type WebViewManagerOptions struct {
 	Available    func() bool
 }
 
-// NewWebViewManager 为指定原生窗口创建惰性管理器，不修改 app.go，也不自动启用模块。
+// NewWebViewManager 为指定原生窗口创建惰性管理器，不自动启用模块。
 func NewWebViewManager(window *mygo.Window, opts WebViewManagerOptions) (*webview.Manager, error) {
 	region := opts.Region
 	if region.Name == "" {

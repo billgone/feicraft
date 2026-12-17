@@ -9,10 +9,12 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/qiangyt/FeiCraft/internal/media"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/notify"
 	"github.com/qiangyt/FeiCraft/internal/tray"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/qiangyt/FeiCraft/internal/webview"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -125,6 +127,31 @@ func chatListLabel(chat uimodel.ChatEntry) string {
 	return label
 }
 
+type nativeSection int
+
+const (
+	sectionChats nativeSection = iota
+	sectionContacts
+	sectionSearch
+	sectionModules
+)
+
+// Wave3MediaOptions 显式限定媒体缓存与系统动作边界。
+type Wave3MediaOptions struct {
+	Dir        string
+	Downloader media.Downloader
+	Preview    PreviewPresenter
+	Chooser    SaveChooser
+}
+
+// Wave3Options 将 Wave 3 组件挂载到原生壳；每个边界均可由桌面或测试注入。
+type Wave3Options struct {
+	Media         Wave3MediaOptions
+	SearchService SearchService
+	Session       func() model.SessionData
+	Modules       func(model.SessionData) (*webview.Manager, error)
+}
+
 // App is the native application shell. Its controller can run headlessly in tests.
 type App struct {
 	config      Config
@@ -132,9 +159,16 @@ type App struct {
 	login       func(context.Context) error
 	messageList messageListState
 	contacts    *ContactsPane
+	searchPane  *SearchPane
+	modules     *WebViewShell
+
+	waveMu      sync.Mutex
+	waveOptions Wave3Options
+	waveAccount string
+	waveErr     error
 
 	stateMu          sync.RWMutex
-	contactsVisible  bool
+	section          nativeSection
 	notifications    NotificationService
 	notificationMu   sync.Mutex
 	notificationChat map[string]string
@@ -176,6 +210,13 @@ func (a *App) SetLoginHandler(handler func(context.Context) error) {
 }
 
 func (a *App) Controller() *uimodel.Controller { return a.controller }
+
+// NativeWindow 返回已创建的生产窗口；无窗口环境中为 nil。
+func (a *App) NativeWindow() *mygo.Window {
+	a.windowMu.RLock()
+	defer a.windowMu.RUnlock()
+	return a.window
+}
 
 // ConfigureNotifications 将实时新增事件接入通知策略；重复配置不会叠加处理器。
 func (a *App) ConfigureNotifications(service NotificationService) {
@@ -289,6 +330,7 @@ func (a *App) hideWindow() {
 
 func (a *App) shutdown() {
 	a.closeOnce.Do(func() {
+		_ = a.shutdownWave3()
 		if a.tray != nil {
 			_ = a.tray.Close(context.Background())
 		}
@@ -321,6 +363,9 @@ func (a *App) startTray() {
 func (a *App) NativeView() func(*ui.Context) { return a.view }
 
 func (a *App) refresh(state uimodel.State) {
+	a.waveMu.Lock()
+	a.syncWaveAccountLocked(a.controller.AccountID(), state.SignedIn)
+	a.waveMu.Unlock()
 	a.windowMu.RLock()
 	window := a.window
 	a.windowMu.RUnlock()
@@ -385,19 +430,168 @@ func (a *App) signOutNow() { go func() { _ = a.controller.SignOut(context.Backgr
 
 // selectChatNow 响应聊天列表点击，切换活动会话。
 func (a *App) selectChatNow(chatID string) {
-	go func() {
-		_ = a.controller.SelectChat(chatID)
-		a.closeChatNotifications(chatID)
-	}()
+	// 选择会话只提交本地投影；资料解析与已读上报由控制器异步完成。
+	// 在点击帧内同步提交，避免高负载下 goroutine 调度丢失随后打开的视图。
+	_ = a.controller.SelectChat(chatID)
+	a.closeChatNotifications(chatID)
 }
 
-func (a *App) toggleContacts() {
+// ConfigureWave3 挂载媒体、搜索与复杂模块；无配置的组件不显示导航入口。
+func (a *App) ConfigureWave3(options Wave3Options) error {
+	a.waveMu.Lock()
+	defer a.waveMu.Unlock()
+	if options.SearchService != nil {
+		pane, err := NewSearchPane(options.SearchService, a.jumpToSearchResult)
+		if err != nil {
+			return err
+		}
+		a.searchPane = pane
+	}
+	if options.Modules != nil {
+		shell := newWebViewShell(nil, func() { a.selectSection(sectionChats) })
+		shell.SetRefreshHandler(func() { a.invalidateWindow() })
+		a.modules = shell
+	}
+	if options.Media.Downloader != nil {
+		if options.Media.Dir == "" {
+			return fmt.Errorf("媒体缓存目录未配置")
+		}
+		preview := options.Media.Preview
+		if preview == nil {
+			preview = dialogPreviewPresenter{}
+		}
+		chooser := options.Media.Chooser
+		if chooser == nil {
+			chooser = MyGoSaveChooser{}
+		}
+		options.Media.Preview, options.Media.Chooser = preview, chooser
+	}
+	a.waveOptions = options
+	a.waveAccount = ""
+	a.syncWaveAccountLocked(a.controller.AccountID(), a.nativeState().signedIn)
+	return nil
+}
+
+func (a *App) syncWaveAccountLocked(accountID string, signedIn bool) {
+	if !signedIn {
+		accountID = ""
+	}
+	if a.waveAccount == accountID {
+		return
+	}
+	if a.messageList.Media != nil {
+		_ = a.messageList.Media.Close()
+		a.messageList.Media = nil
+		a.messageList.reset("")
+	}
+	if a.modules != nil {
+		if manager := a.modules.manager(); manager != nil {
+			manager.Teardown()
+		}
+		a.modules.setManager(nil)
+		a.modules.mu.Lock()
+		a.modules.active = ""
+		a.modules.errorText = ""
+		a.modules.mu.Unlock()
+	}
+	a.waveAccount = accountID
 	a.stateMu.Lock()
-	a.contactsVisible = !a.contactsVisible
+	a.section = sectionChats
 	a.stateMu.Unlock()
-	if window := a.windowOps; window != nil {
+	if a.searchPane != nil {
+		a.searchPane.SetAccountID(accountID)
+	}
+	if !signedIn || accountID == "" || a.waveOptions.Media.Downloader == nil {
+		return
+	}
+	service, err := media.New(media.Config{Dir: a.waveOptions.Media.Dir, AccountID: accountID}, a.waveOptions.Media.Downloader)
+	if err != nil {
+		a.waveErr = err
+		return
+	}
+	a.waveErr = nil
+	a.messageList.Media = NewMediaUI(service, a.waveOptions.Media.Preview, NewMediaFileSaver(service), a.waveOptions.Media.Chooser)
+}
+
+func (a *App) ensureModules() error {
+	a.waveMu.Lock()
+	defer a.waveMu.Unlock()
+	if a.modules == nil {
+		return nil
+	}
+	if a.modules.manager() != nil {
+		return nil
+	}
+	if a.waveOptions.Modules == nil || a.waveAccount == "" {
+		return fmt.Errorf("请先登录后使用复杂模块")
+	}
+	var session model.SessionData
+	if a.waveOptions.Session != nil {
+		session = a.waveOptions.Session()
+	}
+	if session.User.ID == "" {
+		session.User.ID = a.waveAccount
+	}
+	manager, err := a.waveOptions.Modules(session)
+	if err != nil {
+		return err
+	}
+	a.modules.setManager(manager)
+	return nil
+}
+
+func (a *App) jumpToSearchResult(target Target) {
+	if target.AccountID != "" && target.AccountID != a.controller.AccountID() {
+		return
+	}
+	switch target.Kind {
+	case TargetContact:
+		a.selectSection(sectionContacts)
+		return
+	case TargetMessage, TargetChat:
+		a.selectSection(sectionChats)
+		if err := a.controller.OpenChat(target.ChatID, ""); err != nil {
+			return
+		}
+		_ = a.controller.SelectChat(target.ChatID)
+		a.messageList.revealMessage(target.ChatID, target.MessageID)
+	}
+}
+
+func (a *App) invalidateWindow() {
+	a.windowMu.RLock()
+	window := a.windowOps
+	a.windowMu.RUnlock()
+	if window != nil && !window.IsDestroyed() {
 		window.Invalidate()
 	}
+}
+
+func (a *App) selectSection(section nativeSection) {
+	a.stateMu.Lock()
+	a.section = section
+	a.stateMu.Unlock()
+	if section == sectionModules {
+		_ = a.ensureModules()
+	}
+	a.invalidateWindow()
+}
+
+func (a *App) shutdownWave3() error {
+	a.waveMu.Lock()
+	defer a.waveMu.Unlock()
+	var err error
+	if a.messageList.Media != nil {
+		err = a.messageList.Media.Close()
+		a.messageList.Media = nil
+	}
+	if a.modules != nil {
+		if manager := a.modules.manager(); manager != nil {
+			manager.Teardown()
+		}
+		a.modules.setManager(nil)
+	}
+	return err
 }
 
 // Run starts MyGo's native event loop. It must be called by the main goroutine.
@@ -450,20 +644,44 @@ func (a *App) view(c *ui.Context) {
 					a.signOutNow()
 				}
 			}
-			if a.contacts != nil {
-				if ui.Button(c, "Contacts").Clicked() {
-					a.toggleContacts()
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			for _, item := range []struct {
+				section nativeSection
+				label   string
+				enabled bool
+			}{{sectionChats, "Chats", true}, {sectionContacts, "Contacts", a.contacts != nil}, {sectionSearch, "Search", a.searchPane != nil}, {sectionModules, "Modules", a.modules != nil}} {
+				if ui.Button(c, item.label).Disabled(!item.enabled).Clicked() {
+					a.selectSection(item.section)
 				}
 			}
+			ui.Spacer(c)
 		})
 		ui.Text(c, state.identity).FontSize(12).TextColor(theme.TextMuted)
 		ui.Text(c, state.status).FontSize(12).TextColor(theme.TextMuted)
+		if a.waveErr != nil {
+			ui.Text(c, "媒体缓存初始化失败，消息仍可查看。").FontSize(12).TextColor(theme.Danger).Role(ui.RoleAlert)
+		}
 		a.stateMu.RLock()
-		contactsVisible, contactsPane := a.contactsVisible, a.contacts
+		section, contactsPane, searchPane, modules := a.section, a.contacts, a.searchPane, a.modules
 		a.stateMu.RUnlock()
-		if contactsVisible && contactsPane != nil {
-			contactsPane.View(c)
-		} else {
+		if modules != nil && modules.manager() == nil {
+			_ = a.ensureModules()
+		}
+		switch section {
+		case sectionContacts:
+			if contactsPane != nil {
+				contactsPane.View(c)
+			}
+		case sectionSearch:
+			if searchPane != nil {
+				searchPane.View(c)
+			}
+		case sectionModules:
+			if modules != nil {
+				modules.View(c)
+			}
+		default:
 			ui.Row(c).Grow(1).Gap(12).Children(func() {
 				// 会话列表栏：点击切换活动会话。
 				ui.Column(c).Width(220).Padding(8).Gap(4).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
