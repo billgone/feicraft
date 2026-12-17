@@ -2,7 +2,6 @@ package proto
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 	"time"
 )
@@ -125,21 +124,6 @@ func mustFramePayload(t *testing.T, b []byte) []byte {
 		t.Fatal(err)
 	}
 	return frame.Payload
-}
-
-func TestBuildTextMessagePacket(t *testing.T) {
-	packet, err := ParsePacket(BuildPutMessagePacket("oc_synthetic", "hello", "request-synthetic", "element-synthetic"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if packet.Command != CommandPutMessage || packet.CID != "request-synthetic" {
-		t.Fatalf("packet = %+v", packet)
-	}
-	for _, want := range []string{"oc_synthetic", "hello", "request-synthetic", "element-synthetic"} {
-		if !strings.Contains(string(packet.Payload), want) {
-			t.Fatalf("request missing %q", want)
-		}
-	}
 }
 
 func TestMalformedWireFailsClosed(t *testing.T) {

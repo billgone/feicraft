@@ -355,39 +355,10 @@ func textProperty(b []byte) string {
 	return text
 }
 
-// BuildTextMessage creates a PutMessageRequest for one rich-text message. Field
-// numbers were independently derived from the documented web wire behavior.
-func BuildTextMessage(chatID, text, requestCID, elementID string) []byte {
-	var textProp []byte
-	textProp = appendStringField(textProp, 1, text)
-	var element []byte
-	element = appendInt32Field(element, 1, 1)
-	element = appendBytesField(element, 3, textProp)
-	var dictionaryEntry []byte
-	dictionaryEntry = appendStringField(dictionaryEntry, 1, elementID)
-	dictionaryEntry = appendBytesField(dictionaryEntry, 2, element)
-	var elements []byte
-	elements = appendBytesField(elements, 1, dictionaryEntry)
-	var rich []byte
-	rich = appendStringField(rich, 1, elementID)
-	rich = appendStringField(rich, 2, text)
-	rich = appendBytesField(rich, 3, elements)
-	var content []byte
-	content = appendBytesField(content, 3, rich)
-	var req []byte
-	req = appendInt32Field(req, 1, MessageText)
-	req = appendBytesField(req, 2, content)
-	req = appendStringField(req, 3, chatID)
-	req = appendStringField(req, 6, requestCID)
-	req = appendBoolField(req, 7, true)
-	req = appendInt32Field(req, 9, 1)
-	return req
-}
-
-func BuildPutMessagePacket(chatID, text, requestCID, elementID string) []byte {
-	return MarshalPacket(Packet{PayloadType: PayloadPB, Command: CommandPutMessage, CID: requestCID,
-		Payload: BuildTextMessage(chatID, text, requestCID, elementID)})
-}
+// BuildTextMessage 与 BuildPutMessagePacket 已删除：发送路径改由
+// internal/feishu 用生成的官方类型（internal/pb）编码 PutMessageRequest。
+// 历史教训：手写编码曾把富文本误插进 Content 字段 3（官方 schema 中那是
+// title 字符串槽位），官方 schema 的 rich_text 在字段 14。
 
 func ParsePutMessageResponse(b []byte) (string, error) {
 	p, err := ParsePacket(b)

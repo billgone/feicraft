@@ -22,7 +22,10 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	"github.com/qiangyt/FeiCraft/internal/proto"
+	goproto "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -404,6 +407,38 @@ func (c *Client) setState(state model.ConnectionState) {
 
 func (c *Client) Messages() <-chan model.TextMessage { return c.messages }
 
+// putMessagePayload 用生成的官方类型构造 PutMessageRequest 载荷（cmd 5 的
+// payload）：富文本在 Content.rich_text=14，title=3 是字符串槽位保持空置。
+// 此前的手写编码曾把富文本误插进字段 3（官方 schema 中那是 title），已废弃。
+func putMessagePayload(chatID, text, requestCID, elementID string) ([]byte, error) {
+	req := &pbmessages.PutMessageRequest{
+		Type: pbentities.Message_TEXT.Enum(),
+		Content: &pbmessages.PutMessageRequest_Content{
+			RichText: &pbentities.RichText{
+				ElementIds: []string{elementID},
+				InnerText:  goproto.String(text),
+				Elements: &pbentities.RichTextElements{
+					Dictionary: map[string]*pbentities.RichTextElement{
+						elementID: {
+							Tag:      pbentities.RichTextElement_TEXT.Enum(),
+							Property: []byte(text),
+						},
+					},
+				},
+			},
+		},
+		ChatId:     goproto.String(chatID),
+		Cid:        goproto.String(requestCID),
+		IsNotified: goproto.Bool(true),
+		Version:    goproto.Int32(1),
+	}
+	payload, err := goproto.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("marshal PutMessageRequest: %w", err)
+	}
+	return payload, nil
+}
+
 // SendText sends one rich-text message as the logged-in web user and returns
 // the server-confirmed message ID. A missing/negative ID is never success.
 func (c *Client) SendText(ctx context.Context, chatID, text string) (string, error) {
@@ -426,8 +461,12 @@ func (c *Client) SendText(ctx context.Context, chatID, text string) (string, err
 	if err != nil {
 		return "", err
 	}
+	payload, err := putMessagePayload(chatID, text, requestCID, elementID)
+	if err != nil {
+		return "", errors.New("encode Feishu message request failed")
+	}
 	body := proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPutMessage,
-		CID: requestID, Payload: proto.BuildTextMessage(chatID, text, requestCID, elementID)})
+		CID: requestID, Payload: payload})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.gatewayURL, bytes.NewReader(body))
 	if err != nil {
 		return "", err

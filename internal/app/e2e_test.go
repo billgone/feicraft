@@ -13,14 +13,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
-
-	"github.com/gorilla/websocket"
+	goproto "google.golang.org/protobuf/proto"
 )
 
 type memoryVault struct {
@@ -173,8 +175,29 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		}
 		body, _ := io.ReadAll(r.Body)
 		packet, err := proto.ParsePacket(body)
-		if err != nil || packet.Command != proto.CommandPutMessage || !bytes.Contains(packet.Payload, []byte("fake-reply")) || !bytes.Contains(packet.Payload, []byte("oc_chat")) {
-			t.Errorf("invalid outgoing packet: command=%d err=%v", packet.Command, err)
+		if err != nil {
+			t.Errorf("invalid outgoing packet: %v", err)
+		} else if packet.Command != proto.CommandPutMessage {
+			t.Errorf("unexpected command %d", packet.Command)
+		} else {
+			// 断言改为生成类型解码：富文本必须在官方 schema 的字段 14。
+			var req pbmessages.PutMessageRequest
+			if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+				t.Errorf("decode PutMessageRequest: %v", uerr)
+			} else {
+				rich := req.GetContent().GetRichText()
+				if rich == nil {
+					t.Errorf("PutMessageRequest 缺少 content.rich_text")
+				} else if rich.GetInnerText() != "fake-reply" {
+					t.Errorf("rich_text.inner_text = %q", rich.GetInnerText())
+				}
+				if req.GetContent().GetTitle() != "" {
+					t.Errorf("title 槽位应留空，实际 %q", req.GetContent().GetTitle())
+				}
+				if req.GetChatId() != "oc_chat" {
+					t.Errorf("chat_id = %q", req.GetChatId())
+				}
+			}
 		}
 		w.Header().Set("Content-Type", "application/x-protobuf")
 		_, _ = w.Write(putMessageResponse("om_confirmed"))
@@ -223,9 +246,15 @@ func writeJSON(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// putMessageResponse 用生成的官方类型构造 cmd 5 响应（fake 网关固定桩）。
 func putMessageResponse(id string) []byte {
-	inner := append([]byte{0x0a, byte(len(id))}, []byte(id)...)
-	payload := append([]byte{0x0a, byte(len(inner))}, inner...)
+	resp := &pbmessages.PutMessageResponse{
+		Message: &pbentities.Message{Id: goproto.String(id)},
+	}
+	payload, err := goproto.Marshal(resp)
+	if err != nil {
+		panic(err)
+	}
 	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPutMessage, Payload: payload})
 }
 
