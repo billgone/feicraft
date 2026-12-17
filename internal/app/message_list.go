@@ -15,6 +15,7 @@ import (
 type messageListState struct {
 	list   ui.ListState
 	chatID string
+	Media  *MediaUI
 }
 
 func (s *messageListState) reset(chatID string) {
@@ -26,6 +27,11 @@ func (s *messageListState) reset(chatID string) {
 }
 
 func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emptyText string) {
+	if s.Media != nil {
+		s.Media.mu.Lock()
+		s.Media.invalidate = c.Invalidate
+		s.Media.mu.Unlock()
+	}
 	theme := c.Theme()
 	labels := make([]string, len(messages))
 	for i, message := range messages {
@@ -61,6 +67,10 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 		s.list.FollowEnd = true
 		s.list.Label = func(i int) string { return labels[i] }
 		ui.List(c, &s.list, len(messages), func(i int) {
+			if s.Media != nil {
+				s.Media.messageRow(c, messages[i], i)
+				return
+			}
 			message := messages[i]
 			ui.Column(c).FillWidth().Padding(10, 12).Gap(2).Children(func() {
 				if sender := messageListSender(message); sender != "" {
@@ -69,6 +79,28 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 				ui.Text(c, messageListBody(message)).FontSize(14)
 			})
 		}).Grow(1).Padding(8).Gap(6)
+	})
+	if s.Media != nil {
+		s.Media.previewDialog(c)
+	}
+}
+
+func (m *MediaUI) messageRow(c *ui.Context, message coremodel.Message, index int) {
+	ui.Column(c).FillWidth().Padding(10, 12).Gap(4).Children(func() {
+		if sender := messageListSender(message); sender != "" {
+			ui.Text(c, sender).FontSize(11).FontWeight(600).TextColor(c.Theme().TextMuted)
+		}
+		ui.Text(c, messageListBody(message)).FontSize(14)
+		if message.ImageKey == "" {
+			return
+		}
+		row := m.row(message, index)
+		switch message.Kind {
+		case coremodel.MessageKindImage:
+			m.imageRow(c, message, index, row)
+		case coremodel.MessageKindFile:
+			m.fileRow(c, message, index, row)
+		}
 	})
 }
 
@@ -84,10 +116,12 @@ func messageListBody(message coremodel.Message) string {
 	case coremodel.MessageKindImage:
 		return "[图片]"
 	case coremodel.MessageKindFile:
+		body := "[文件]"
 		if name := strings.TrimSpace(message.FileName); name != "" {
-			return "[文件] " + name
+			body += " " + name
 		}
-		return "[文件]"
+		body += " (" + messageFileSize(message.FileSize) + ")"
+		return body
 	case coremodel.MessageKindAudio:
 		return messageListPlaceholder("语音", message.Duration)
 	case coremodel.MessageKindVideo:
@@ -95,7 +129,7 @@ func messageListBody(message coremodel.Message) string {
 	case coremodel.MessageKindMedia:
 		return messageListPlaceholder("媒体", message.Duration)
 	case coremodel.MessageKindCard:
-		if summary := strings.TrimSpace(message.CardSummary); summary != "" {
+		if summary := safeCardSummary(message.CardSummary); summary != "" {
 			return "[卡片] " + summary
 		}
 		return "[卡片]"
