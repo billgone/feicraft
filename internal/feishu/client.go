@@ -1,0 +1,519 @@
+// Package feishu is a minimal Feishu web protocol client. It supports P2P text
+// receive/send, heartbeats, ACKs and bounded reconnection. Richer message types
+// are intentionally out of scope.
+package feishu
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5" // Feishu uses MD5 as a non-cryptographic device checksum.
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/proto"
+)
+
+const (
+	defaultHeartbeatInterval = 30 * time.Second
+	defaultReconnectDelay    = time.Second
+	defaultMaxReconnectDelay = 30 * time.Second
+	maxFrameBytes            = 8 << 20
+	defaultGatewayURL        = "https://internal-api-lark-api.feishu.cn/im/gateway/"
+)
+
+// WebSocketConn is the small RFC 6455 surface used by the client. It is
+// implemented by github.com/gorilla/websocket.Conn and can be faked in tests.
+type WebSocketConn interface {
+	ReadMessage() (messageType int, p []byte, err error)
+	WriteMessage(messageType int, data []byte) error
+	SetReadLimit(int64)
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+	Close() error
+}
+
+type Dialer interface {
+	Dial(context.Context, string) (WebSocketConn, error)
+}
+
+type Options struct {
+	Session           model.SessionData
+	Tickets           auth.TicketProvider
+	HTTP              auth.HTTPDoer
+	Dial              Dialer
+	Now               func() time.Time
+	MessageBuffer     int
+	GatewayURL        string
+	HeartbeatInterval time.Duration
+	ReconnectDelay    time.Duration
+	MaxReconnectDelay time.Duration
+}
+
+type Client struct {
+	session  model.SessionData
+	tickets  auth.TicketProvider
+	http     auth.HTTPDoer
+	dial     Dialer
+	now      func() time.Time
+	messages chan model.TextMessage
+
+	gatewayURL        string
+	heartbeatInterval time.Duration
+	reconnectDelay    time.Duration
+	maxReconnectDelay time.Duration
+
+	mu      sync.Mutex
+	writeMu sync.Mutex
+	conn    WebSocketConn
+	state   model.ConnectionState
+	closed  bool
+	running bool
+}
+
+func New(opts Options) (*Client, error) {
+	if opts.Tickets == nil {
+		return nil, errors.New("feishu: ticket provider is required")
+	}
+	if opts.Session.User.ID == "" || opts.Session.AppKey == "" || opts.Session.DeviceID == "" {
+		return nil, errors.New("feishu: a validated session with user, app key and device ID is required")
+	}
+	if opts.HTTP == nil {
+		opts.HTTP = &http.Client{Timeout: 15 * time.Second}
+	}
+	if opts.Dial == nil {
+		opts.Dial = defaultDialer{}
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.MessageBuffer <= 0 {
+		opts.MessageBuffer = 64
+	}
+	if opts.GatewayURL == "" {
+		opts.GatewayURL = defaultGatewayURL
+	}
+	if err := validateGatewayURL(opts.GatewayURL); err != nil {
+		return nil, err
+	}
+	if opts.HeartbeatInterval <= 0 {
+		opts.HeartbeatInterval = defaultHeartbeatInterval
+	}
+	if opts.ReconnectDelay <= 0 {
+		opts.ReconnectDelay = defaultReconnectDelay
+	}
+	if opts.MaxReconnectDelay <= 0 {
+		opts.MaxReconnectDelay = defaultMaxReconnectDelay
+	}
+	if opts.MaxReconnectDelay < opts.ReconnectDelay {
+		opts.MaxReconnectDelay = opts.ReconnectDelay
+	}
+	return &Client{
+		session: opts.Session, tickets: opts.Tickets, http: opts.HTTP, dial: opts.Dial, now: opts.Now,
+		messages: make(chan model.TextMessage, opts.MessageBuffer), state: model.Disconnected,
+		gatewayURL: opts.GatewayURL, heartbeatInterval: opts.HeartbeatInterval,
+		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
+	}, nil
+}
+
+func validateGatewayURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("feishu: invalid message gateway URL")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	host := u.Hostname()
+	if u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		return nil // Only used by deterministic local fake-gateway tests.
+	}
+	return errors.New("feishu: message gateway must use HTTPS")
+}
+
+type defaultDialer struct{}
+
+func (defaultDialer) Dial(ctx context.Context, raw string) (WebSocketConn, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "wss" || u.Host == "" || u.User != nil {
+		return nil, errors.New("invalid gateway URL")
+	}
+	dialer := websocket.Dialer{
+		Proxy:            http.ProxyFromEnvironment,
+		HandshakeTimeout: 15 * time.Second,
+		NetDialContext:   (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	}
+	conn, resp, err := dialer.DialContext(ctx, raw, http.Header{"Origin": []string{"https://open-dev.feishu.cn"}})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		// Gateway query values contain tickets and must never enter errors/logs.
+		return nil, errors.New("connect to Feishu gateway failed")
+	}
+	return conn, nil
+}
+
+// BuildURL constructs the authenticated gateway URL. The returned value is secret-bearing.
+func BuildURL(session model.SessionData, ticket, requestID string) (string, error) {
+	if session.DeviceID == "" || session.AppKey == "" || ticket == "" || requestID == "" {
+		return "", errors.New("missing gateway connection parameters")
+	}
+	// This is the web SDK's device/app checksum, not a password hash.
+	sum := md5.Sum([]byte("2" + session.AppKey + session.DeviceID + "f8a69f1719916z"))
+	q := url.Values{
+		"accept_encoding": {"gzip"}, "sdk_version": {"7.72.8"}, "version_code": {"7.72.8"},
+		"type": {"sdk_main"}, "platform": {""}, "terminal_type": {"2"}, "device_model": {""},
+		"lark_version": {"7.72.0"}, "net_status": {"5"}, "lark_env": {"online"},
+		"request_id": {requestID}, "aid": {"1"}, "fpid": {"2"}, "device_id": {session.DeviceID},
+		"access_key": {hex.EncodeToString(sum[:])}, "ticket": {ticket},
+	}
+	return "wss://msg-frontier.feishu.cn/ws/v2?" + q.Encode(), nil
+}
+
+// Run connects and processes frames until ctx is canceled, Disconnect is called,
+// or a terminal authentication error occurs. Transient failures reconnect with
+// capped exponential backoff and obtain a fresh gateway ticket each time.
+func (c *Client) Run(ctx context.Context) error {
+	if ctx == nil {
+		return errors.New("feishu: nil context")
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	if c.running {
+		c.mu.Unlock()
+		return errors.New("feishu: client is already running")
+	}
+	c.running = true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.running = false
+		c.mu.Unlock()
+	}()
+
+	delay := c.reconnectDelay
+	for {
+		if err := ctx.Err(); err != nil {
+			c.setState(model.Disconnected)
+			return err
+		}
+		err := c.runOnce(ctx)
+		if ctx.Err() != nil {
+			c.setState(model.Disconnected)
+			return ctx.Err()
+		}
+		if c.isClosed() {
+			return context.Canceled
+		}
+		if errors.Is(err, auth.ErrInvalidSession) || errors.Is(err, auth.ErrNoCredentials) {
+			return err
+		}
+
+		c.setState(model.Disconnected)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if delay > c.maxReconnectDelay/2 {
+			delay = c.maxReconnectDelay
+		} else {
+			delay *= 2
+		}
+	}
+}
+
+func (c *Client) runOnce(ctx context.Context) error {
+	ticket, err := c.tickets.Ticket(ctx, c.session)
+	if err != nil {
+		return fmt.Errorf("get gateway ticket: %w", err)
+	}
+	requestID, err := randomID(10)
+	if err != nil {
+		return err
+	}
+	raw, err := BuildURL(c.session, ticket, requestID)
+	if err != nil {
+		return err
+	}
+	c.setState(model.Connecting)
+	conn, err := c.dial.Dial(ctx, raw)
+	if err != nil {
+		return errors.New("connect to Feishu gateway failed")
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		_ = conn.Close()
+		return context.Canceled
+	}
+	c.conn = conn
+	c.mu.Unlock()
+	defer c.closeConn()
+	c.setState(model.Connected)
+	conn.SetReadLimit(maxFrameBytes + 1)
+
+	writeCtx, cancel := context.WithCancel(ctx)
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		c.heartbeat(writeCtx, conn)
+	}()
+	defer func() {
+		cancel()
+		_ = conn.Close() // Unblock a heartbeat write before waiting for it.
+		<-heartbeatDone
+	}()
+
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(2 * c.heartbeatInterval))
+		kind, payload, err := conn.ReadMessage()
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if c.isClosed() {
+				return context.Canceled
+			}
+			return errors.New("gateway connection closed")
+		}
+		if kind != websocket.BinaryMessage || len(payload) > maxFrameBytes {
+			continue
+		}
+		frame, err := proto.ParseFrame(payload)
+		if err != nil {
+			continue
+		}
+		if frame.PayloadEncoding != "" && frame.PayloadEncoding != "pb" {
+			continue
+		}
+		if frame.PayloadType != "" && frame.PayloadType != "pb" {
+			continue
+		}
+		packet, err := proto.ParsePacket(frame.Payload)
+		if err != nil {
+			continue
+		}
+		if packet.SID != "" {
+			if err := c.write(conn, proto.ACK(packet.SID, c.now())); err != nil {
+				return errors.New("send gateway ACK failed")
+			}
+		}
+		if packet.Command != proto.CommandPush {
+			continue
+		}
+		texts, err := proto.ParseTextPushes(packet.Payload)
+		if err != nil {
+			continue
+		}
+		for _, text := range texts {
+			msg := model.TextMessage{ID: text.ID, ChatID: text.ChatID, SenderID: text.SenderID,
+				Text: text.Text, CreatedAt: text.CreatedAt, P2P: text.P2P}
+			select {
+			case c.messages <- msg:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+}
+
+func (c *Client) heartbeat(ctx context.Context, conn WebSocketConn) {
+	ticker := time.NewTicker(c.heartbeatInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := c.write(conn, proto.Heartbeat(c.now())); err != nil {
+				c.setState(model.Disconnected)
+				_ = conn.Close()
+				return
+			}
+		}
+	}
+}
+
+func (c *Client) write(conn WebSocketConn, b []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return conn.WriteMessage(websocket.BinaryMessage, b)
+}
+
+func (c *Client) Disconnect() error {
+	c.mu.Lock()
+	c.closed = true
+	conn := c.conn
+	c.state = model.Disconnected
+	c.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
+
+func (c *Client) closeConn() {
+	c.mu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	c.setState(model.Disconnected)
+}
+
+func (c *Client) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *Client) State() model.ConnectionState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+
+func (c *Client) setState(state model.ConnectionState) {
+	c.mu.Lock()
+	if !c.closed {
+		c.state = state
+	}
+	c.mu.Unlock()
+}
+
+func (c *Client) Messages() <-chan model.TextMessage { return c.messages }
+
+// SendText sends one rich-text message as the logged-in web user and returns
+// the server-confirmed message ID. A missing/negative ID is never success.
+func (c *Client) SendText(ctx context.Context, chatID, text string) (string, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" || text == "" {
+		return "", errors.New("chat ID and text are required")
+	}
+	if c.session.WebAppID == "" {
+		return "", errors.New("Feishu web app ID is required to send messages")
+	}
+	requestID, err := randomID(32)
+	if err != nil {
+		return "", err
+	}
+	requestCID, err := randomID(32)
+	if err != nil {
+		return "", err
+	}
+	elementID, err := randomID(10)
+	if err != nil {
+		return "", err
+	}
+	body := proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPutMessage,
+		CID: requestID, Payload: proto.BuildTextMessage(chatID, text, requestCID, elementID)})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.gatewayURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	req.Header.Set("Accept", "*/*")
+	req.Header.Set("Origin", "https://open-dev.feishu.cn")
+	req.Header.Set("Referer", "https://open-dev.feishu.cn/")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
+	req.Header.Set("X-Appid", c.session.WebAppID)
+	req.Header.Set("X-Command", fmt.Sprint(proto.CommandPutMessage))
+	req.Header.Set("X-Command-Version", "5.7.0")
+	req.Header.Set("X-Lgw-Os-Type", "1")
+	req.Header.Set("X-Lgw-Terminal-Type", "2")
+	req.Header.Set("X-Source", "web")
+	req.Header.Set("X-Web-Version", "3.9.32")
+	req.Header.Set("X-Request-Id", requestID)
+	for _, cookie := range c.session.Cookies {
+		if !cookieApplies(cookie, req, c.now()) {
+			continue
+		}
+		req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", errors.New("Feishu message request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("Feishu message request returned HTTP %d", resp.StatusCode)
+	}
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes+1))
+	if err != nil {
+		return "", errors.New("read Feishu message response failed")
+	}
+	if len(responseBody) > maxFrameBytes {
+		return "", errors.New("Feishu message response too large")
+	}
+	id, err := proto.ParsePutMessageResponse(responseBody)
+	if err != nil {
+		return "", errors.New("decode Feishu message response failed")
+	}
+	if strings.TrimSpace(id) == "" || strings.HasPrefix(id, "-") {
+		return "", errors.New("Feishu did not confirm message delivery")
+	}
+	return id, nil
+}
+
+func cookieApplies(cookie model.StoredCookie, req *http.Request, now time.Time) bool {
+	if cookie.Name == "" || cookie.Value == "" || !auth.CookieAppliesToHost(cookie.Domain, req.URL.Hostname()) {
+		return false
+	}
+	if cookie.Secure && req.URL.Scheme != "https" {
+		return false
+	}
+	if !cookie.Expires.IsZero() && !cookie.Expires.After(now) {
+		return false
+	}
+	path := cookie.Path
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") {
+		return false
+	}
+	if req.URL.Path == path {
+		return true
+	}
+	if !strings.HasPrefix(req.URL.Path, path) {
+		return false
+	}
+	return strings.HasSuffix(path, "/") || req.URL.Path[len(path)] == '/'
+}
+
+func randomID(length int) (string, error) {
+	if length <= 0 {
+		return "", errors.New("feishu: invalid random ID length")
+	}
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	raw := make([]byte, length)
+	if _, err := rand.Read(raw); err != nil {
+		return "", errors.New("generate Feishu request ID failed")
+	}
+	b := make([]byte, length)
+	for i := range raw {
+		b[i] = alphabet[int(raw[i])%len(alphabet)]
+	}
+	return string(b), nil
+}

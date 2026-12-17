@@ -1,0 +1,374 @@
+package app_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/qiangyt/FeiCraft/internal/app"
+	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/proto"
+	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+
+	"github.com/gorilla/websocket"
+)
+
+type memoryVault struct {
+	mu   sync.Mutex
+	data map[string][]byte
+}
+
+func newMemoryVault() *memoryVault { return &memoryVault{data: map[string][]byte{}} }
+func (v *memoryVault) Get(_ context.Context, key string) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	value, ok := v.data[key]
+	if !ok {
+		return nil, auth.ErrNoCredentials
+	}
+	return append([]byte(nil), value...), nil
+}
+func (v *memoryVault) Set(_ context.Context, key string, value []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.data[key] = append([]byte(nil), value...)
+	return nil
+}
+func (v *memoryVault) Delete(_ context.Context, key string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.data, key)
+	return nil
+}
+
+type loginBrowser struct {
+	events chan string
+	url    string
+}
+
+func newLoginBrowser() *loginBrowser {
+	b := &loginBrowser{events: make(chan string, 1), url: "about:blank"}
+	b.events <- "ready"
+	return b
+}
+func (b *loginBrowser) URL() string { return b.url }
+func (b *loginBrowser) Navigate(_ context.Context, raw string) error {
+	b.url = raw
+	return nil
+}
+func (b *loginBrowser) ListCookies() ([]model.StoredCookie, error) {
+	return []model.StoredCookie{
+		{Name: "session", Value: "fake-session", Domain: ".feishu.cn", Path: "/messenger/", Secure: true, HTTPOnly: true},
+		{Name: "passport_web_did", Value: "fake-device", Domain: ".feishu.cn", Path: "/messenger/", Secure: true, HTTPOnly: true},
+		{Name: "swp_csrf_token", Value: "fake-csrf", Domain: ".feishu.cn", Path: "/messenger/", Secure: true, HTTPOnly: true},
+	}, nil
+}
+func (b *loginBrowser) ReadLocalStorage(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
+func (b *loginBrowser) Events() <-chan string { return b.events }
+
+type routeHTTP struct {
+	base       *httptest.Server
+	sendMu     sync.Mutex
+	sendBodies [][]byte
+	upgrades   int
+}
+
+func (h *routeHTTP) Do(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	u := *req.URL
+	u.Scheme = "http"
+	u.Host = strings.TrimPrefix(h.base.URL, "http://")
+	clone.URL = &u
+	if req.Method == http.MethodPost {
+		body, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		clone.Body = io.NopCloser(bytes.NewReader(body))
+		clone.ContentLength = int64(len(body))
+		h.sendMu.Lock()
+		h.sendBodies = append(h.sendBodies, body)
+		h.sendMu.Unlock()
+	}
+	return h.base.Client().Do(clone)
+}
+
+type localDialer struct{ url string }
+
+func (d localDialer) Dial(ctx context.Context, raw string) (feishu.WebSocketConn, error) {
+	source, err := url.Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	target, err := url.Parse(d.url)
+	if err != nil {
+		return nil, err
+	}
+	target.RawQuery = source.RawQuery
+	dialer := websocket.Dialer{HandshakeTimeout: 2 * time.Second}
+	conn, _, err := dialer.DialContext(ctx, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+type fakeGateway struct {
+	server    *httptest.Server
+	http      *routeHTTP
+	connected chan struct{}
+	closed    chan struct{}
+	once      sync.Once
+	closeOnce sync.Once
+}
+
+func newFakeGateway(t *testing.T) *fakeGateway {
+	t.Helper()
+	g := &fakeGateway{connected: make(chan struct{}), closed: make(chan struct{})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/suite/passport/frontier_ticket/", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("local_device_id"); got != "fake-device" {
+			t.Errorf("ticket device ID = %q", got)
+		}
+		writeJSON(w, map[string]any{"code": 0, "ticket": "fake-ticket"})
+	})
+	mux.HandleFunc("/accounts/web/user", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user": map[string]string{"id": "ou_self", "name": "Test User"}}})
+	})
+	mux.HandleFunc("/messenger/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<script>var config = {appKey:"fake-app", teaAppId:"161471"};</script>`)
+	})
+	mux.HandleFunc("/im/gateway/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("X-Command") != "5" {
+			t.Errorf("unexpected send request: %s command=%q", r.Method, r.Header.Get("X-Command"))
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		packet, err := proto.ParsePacket(body)
+		if err != nil || packet.Command != proto.CommandPutMessage || !bytes.Contains(packet.Payload, []byte("fake-reply")) || !bytes.Contains(packet.Payload, []byte("oc_chat")) {
+			t.Errorf("invalid outgoing packet: command=%d err=%v", packet.Command, err)
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(putMessageResponse("om_confirmed"))
+	})
+	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("ticket"); got != "fake-ticket" {
+			t.Errorf("websocket ticket = %q query=%q", got, r.URL.RawQuery)
+		}
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade websocket: %v", err)
+			return
+		}
+		g.http.sendMu.Lock()
+		g.http.upgrades++
+		g.http.sendMu.Unlock()
+		g.once.Do(func() { close(g.connected) })
+		defer conn.Close()
+		defer g.closeOnce.Do(func() { close(g.closed) })
+		if err := conn.WriteMessage(websocket.BinaryMessage, incomingMessage()); err != nil {
+			return
+		}
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	})
+	g.server = httptest.NewServer(mux)
+	g.http = &routeHTTP{base: g.server}
+	t.Cleanup(g.server.Close)
+	return g
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func putMessageResponse(id string) []byte {
+	inner := append([]byte{0x0a, byte(len(id))}, []byte(id)...)
+	payload := append([]byte{0x0a, byte(len(inner))}, inner...)
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPutMessage, Payload: payload})
+}
+
+func incomingMessage() []byte {
+	return proto.WrapFrame(proto.Packet{SID: "sid-1", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: buildIncomingPush()}, time.Unix(1, 0))
+}
+
+func buildIncomingPush() []byte {
+	content := wireBytes(1, []byte("fake-hello"))
+	message := wireBytes(1, []byte("om_1"))
+	message = append(message, wireVarint(2, proto.MessageText)...)
+	message = append(message, wireBytes(3, []byte("ou_peer"))...)
+	message = append(message, wireVarint(4, 1)...)
+	message = append(message, wireBytes(5, content)...)
+	message = append(message, wireBytes(10, []byte("oc_chat"))...)
+	message = append(message, wireVarint(46, proto.ChatP2P)...)
+	entry := wireBytes(1, []byte("om_1"))
+	entry = append(entry, wireBytes(2, message)...)
+	return wireBytes(1, entry)
+}
+
+func wireVarint(field int, value uint64) []byte {
+	var out []byte
+	key := uint64(field << 3)
+	for key >= 0x80 {
+		out = append(out, byte(key)|0x80)
+		key >>= 7
+	}
+	out = append(out, byte(key))
+	for value >= 0x80 {
+		out = append(out, byte(value)|0x80)
+		value >>= 7
+	}
+	return append(out, byte(value))
+}
+
+func wireBytes(field int, value []byte) []byte {
+	out := wireVarint(field, uint64(len(value)))
+	out[0] |= 2
+	return append(out, value...)
+}
+
+func TestMissingVaultSessionRestoresSignedOut(t *testing.T) {
+	g := newFakeGateway(t)
+	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: newMemoryVault(), HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{Authenticator: service})
+	defer controller.Close()
+	if err := controller.Restore(context.Background()); err == nil {
+		t.Fatal("Restore succeeded with an empty vault")
+	}
+	state := controller.State()
+	if state.SignedIn || state.Busy || state.Identity != "Not signed in" || state.Connection != model.Disconnected {
+		t.Fatalf("missing-vault state = %+v", state)
+	}
+}
+
+func TestRestoreStateWithFakeVaultAndHTTPGateway(t *testing.T) {
+	g := newFakeGateway(t)
+	vault := newMemoryVault()
+	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: vault, HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := service.Login(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session model.SessionData) (uimodel.Client, error) {
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"})
+		},
+	})
+	defer controller.Close()
+	if err := controller.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool { return s.SignedIn && s.Identity == "Test User" })
+	_ = data
+}
+
+func TestLoginReceiveSendDisconnectAndCloseE2E(t *testing.T) {
+	g := newFakeGateway(t)
+	vault := newMemoryVault()
+	browser := newLoginBrowser()
+	service, err := auth.New(auth.Options{Browser: browser, Vault: vault, HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session model.SessionData) (uimodel.Client, error) {
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"})
+		},
+	})
+	defer controller.Close()
+	a, err := app.NewWithController(app.Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Controller().Login(context.Background()); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if _, err := vault.Get(context.Background(), auth.CredentialKey); err != nil {
+		t.Fatalf("login did not persist session: %v", err)
+	}
+	if err := a.Controller().Connect(context.Background()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" && !s.Busy
+	})
+	if err := a.Controller().SetDraft("fake-reply"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Controller().Send(context.Background()); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	state := controller.State()
+	if state.Draft != "" || state.Transcript != "ou_peer: fake-hello\nYou: fake-reply" || state.Status != "Message sent." {
+		t.Fatalf("state after send = %+v", state)
+	}
+	select {
+	case <-g.connected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fake websocket gateway was not reached")
+	}
+	g.http.sendMu.Lock()
+	defer g.http.sendMu.Unlock()
+	if len(g.http.sendBodies) != 1 || g.http.upgrades != 1 {
+		t.Fatalf("gateway requests: sends=%d upgrades=%d", len(g.http.sendBodies), g.http.upgrades)
+	}
+	if err := a.Controller().Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-g.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fake websocket was not closed")
+	}
+	if err := a.Controller().SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vault.Get(context.Background(), auth.CredentialKey); err == nil {
+		t.Fatal("sign out retained credentials")
+	}
+	if state := controller.State(); state.SignedIn || state.Identity != "Not signed in" || state.Connection != model.Disconnected {
+		t.Fatalf("state after sign out = %+v", state)
+	}
+	if err := a.SmokeTest(); err != nil {
+		t.Fatalf("smoke exit: %v", err)
+	}
+}
+
+func waitState(t *testing.T, c *uimodel.Controller, predicate func(uimodel.State) bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if predicate(c.State()) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("state condition not reached: %+v", c.State())
+}

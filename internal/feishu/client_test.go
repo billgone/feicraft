@@ -1,0 +1,390 @@
+package feishu
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/proto"
+)
+
+type ticketFunc func(context.Context, model.SessionData) (string, error)
+
+func (f ticketFunc) Ticket(ctx context.Context, session model.SessionData) (string, error) {
+	return f(ctx, session)
+}
+
+func testSession() model.SessionData {
+	return model.SessionData{
+		User: model.User{ID: "ou_synthetic"}, AppKey: "app", WebAppID: "161471", DeviceID: "device",
+		Cookies: []model.StoredCookie{
+			{Name: "session", Value: "synthetic-session", Domain: ".feishu.cn", Path: "/", Secure: true, HTTPOnly: true},
+			{Name: "foreign", Value: "excluded", Domain: "example.com", Path: "/"},
+			{Name: "wrongpath", Value: "excluded", Domain: ".feishu.cn", Path: "/messenger/", Secure: true},
+			{Name: "prefix", Value: "excluded", Domain: ".feishu.cn", Path: "/im/gat", Secure: true},
+			{Name: "expired", Value: "excluded", Domain: ".feishu.cn", Path: "/", Secure: true, Expires: time.Unix(1, 0)},
+		},
+	}
+}
+
+func TestNewValidatesRequiredOptions(t *testing.T) {
+	if _, err := New(Options{}); err == nil {
+		t.Fatal("accepted missing ticket provider")
+	}
+	if _, err := New(Options{Tickets: ticketFunc(func(context.Context, model.SessionData) (string, error) { return "ticket", nil })}); err == nil {
+		t.Fatal("accepted incomplete session")
+	}
+}
+
+func TestGatewayURLValidation(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{raw: "https://example.com/im/gateway/", want: true},
+		{raw: "http://127.0.0.1:1234/im/gateway/", want: true},
+		{raw: "http://example.com/im/gateway/", want: false},
+		{raw: "https://user:pass@example.com/im/gateway/", want: false},
+		{raw: "https://example.com/im/gateway/?ticket=secret", want: false},
+	} {
+		_, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, GatewayURL: tc.raw})
+		if (err == nil) != tc.want {
+			t.Errorf("New(GatewayURL=%q) error = %v, want accepted=%v", tc.raw, err, tc.want)
+		}
+	}
+}
+
+func TestBuildURLUsesDeviceAndTicket(t *testing.T) {
+	raw, err := BuildURL(testSession(), "synthetic-ticket", "request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Host != "msg-frontier.feishu.cn" || u.Query().Get("ticket") != "synthetic-ticket" || u.Query().Get("device_id") != "device" || len(u.Query().Get("access_key")) != 32 {
+		t.Fatal("gateway URL is incomplete")
+	}
+	for _, tc := range []struct{ ticket, request string }{{"", "request"}, {"ticket", ""}} {
+		if _, err := BuildURL(testSession(), tc.ticket, tc.request); err == nil {
+			t.Fatal("accepted missing gateway parameter")
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+func syntheticPutResponse(t *testing.T, command int32, id string) []byte {
+	t.Helper()
+	var message []byte
+	message = appendStringForTest(message, 1, id)
+	var payload []byte
+	payload = appendBytesForTest(payload, 1, message)
+	return proto.MarshalPacket(proto.Packet{Command: command, Payload: payload})
+}
+
+func TestSendTextUsesScopedCookiesAndConfirmedResponse(t *testing.T) {
+	var got *http.Request
+	var body []byte
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		got = r
+		body, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(syntheticPutResponse(t, proto.CommandPutMessage, "om_confirmed")))}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := client.SendText(context.Background(), "oc_synthetic", "hello")
+	if err != nil || id != "om_confirmed" {
+		t.Fatalf("id = %q, err = %v", id, err)
+	}
+	if got.Header.Get("X-Command") != "5" || got.Header.Get("Content-Type") != "application/x-protobuf" {
+		t.Fatal("gateway headers missing")
+	}
+	for _, name := range []string{"session"} {
+		cookie, err := got.Cookie(name)
+		if err != nil || cookie.Value != "synthetic-session" {
+			t.Fatalf("cookie %q was not sent", name)
+		}
+	}
+	for _, name := range []string{"foreign", "wrongpath", "prefix", "expired"} {
+		if _, err := got.Cookie(name); err == nil {
+			t.Fatalf("cookie %q leaked to gateway", name)
+		}
+	}
+	packet, err := proto.ParsePacket(body)
+	if err != nil || packet.Command != proto.CommandPutMessage || !bytes.Contains(packet.Payload, []byte("hello")) {
+		t.Fatal("text request was not encoded")
+	}
+}
+
+func TestSendTextRejectsUnconfirmedOrWrongResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command int32
+		id      string
+		status  int
+	}{
+		{name: "wrong command", command: proto.CommandPush, id: "om_fake", status: 200},
+		{name: "negative id", command: proto.CommandPutMessage, id: "-1", status: 200},
+		{name: "http error", command: proto.CommandPutMessage, id: "om_fake", status: 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(syntheticPutResponse(t, tc.command, tc.id)))}, nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, err := client.SendText(context.Background(), "oc_synthetic", "hello"); err == nil || id != "" {
+				t.Fatalf("id = %q, err = %v; want unconfirmed send", id, err)
+			}
+		})
+	}
+}
+
+func TestRunStopsOnInvalidSession(t *testing.T) {
+	var calls atomic.Int32
+	client, err := New(Options{Session: testSession(), Tickets: ticketFunc(func(context.Context, model.SessionData) (string, error) {
+		calls.Add(1)
+		return "", auth.ErrInvalidSession
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Run(context.Background()); !errors.Is(err, auth.ErrInvalidSession) {
+		t.Fatalf("Run error = %v, want ErrInvalidSession", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("ticket calls = %d, want one terminal authentication failure", calls.Load())
+	}
+}
+
+func TestClientSyntheticPushParses(t *testing.T) {
+	messages, err := proto.ParseTextPushes(syntheticPush())
+	if err != nil || len(messages) != 1 || messages[0].Text != "synthetic message" || !messages[0].P2P {
+		t.Fatalf("messages = %+v, err = %v", messages, err)
+	}
+}
+
+func TestRunReconnectsAndUsesFreshTicket(t *testing.T) {
+	push := proto.WrapFrame(proto.Packet{SID: "sid_synthetic", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: syntheticPush()}, time.Unix(1700000000, 0))
+	var connections atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		n := connections.Add(1)
+		if err := ws.WriteMessage(websocket.BinaryMessage, push); err != nil {
+			return
+		}
+		if n == 1 {
+			return // Force a reconnect after the first push/ACK.
+		}
+		_, _, _ = ws.ReadMessage()
+	}))
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	dial := dialFunc(func(ctx context.Context, _ string) (WebSocketConn, error) {
+		d := websocket.Dialer{}
+		conn, _, err := d.DialContext(ctx, wsURL, nil)
+		return conn, err
+	})
+	var tickets atomic.Int32
+	client, err := New(Options{Session: testSession(), Tickets: ticketFunc(func(context.Context, model.SessionData) (string, error) {
+		tickets.Add(1)
+		return "synthetic-ticket", nil
+	}), Dial: dial, ReconnectDelay: 20 * time.Millisecond, MaxReconnectDelay: 20 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	for i := 0; i < 2; i++ {
+		select {
+		case msg := <-client.Messages():
+			if msg.Text != "synthetic message" || !msg.P2P {
+				t.Fatalf("message = %+v", msg)
+			}
+		case err := <-done:
+			t.Fatalf("Run stopped before reconnect push: %v", err)
+		case <-ctx.Done():
+			t.Fatal("synthetic push was not received after reconnect")
+		}
+	}
+	if connections.Load() != 2 || tickets.Load() != 2 {
+		t.Fatalf("connections = %d, tickets = %d; want two of each", connections.Load(), tickets.Load())
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+}
+
+// TestLocalFakeGatewayE2E exercises the full protobuf WebSocket receive/ACK/
+// heartbeat path and the logged-in-user HTTP send path without external network.
+func TestLocalFakeGatewayE2E(t *testing.T) {
+	push := proto.WrapFrame(proto.Packet{SID: "sid_e2e", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: syntheticPush()}, time.Unix(1700000000, 0))
+	ackSeen := make(chan string, 1)
+	heartbeatSeen := make(chan struct{}, 1)
+	sendSeen := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws":
+			up := websocket.Upgrader{}
+			ws, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.Close()
+			if err := ws.WriteMessage(websocket.BinaryMessage, push); err != nil {
+				return
+			}
+			for {
+				kind, raw, err := ws.ReadMessage()
+				if err != nil {
+					return
+				}
+				if kind != websocket.BinaryMessage {
+					continue
+				}
+				frame, err := proto.ParseFrame(raw)
+				if err != nil {
+					continue
+				}
+				packet, err := proto.ParsePacket(frame.Payload)
+				if err != nil {
+					continue
+				}
+				if packet.Command == proto.CommandACK {
+					select {
+					case ackSeen <- packet.SID:
+					default:
+					}
+				}
+				if packet.Command == proto.CommandPing {
+					select {
+					case heartbeatSeen <- struct{}{}:
+					default:
+					}
+				}
+			}
+		case "/im/gateway/":
+			body, _ := io.ReadAll(r.Body)
+			sendSeen <- body
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(syntheticPutResponse(t, proto.CommandPutMessage, "om_e2e_sent"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	client, err := New(Options{
+		Session: testSession(), Tickets: fakeTickets{}, GatewayURL: server.URL + "/im/gateway/",
+		HeartbeatInterval: 20 * time.Millisecond,
+		Dial: dialFunc(func(ctx context.Context, _ string) (WebSocketConn, error) {
+			d := websocket.Dialer{}
+			conn, _, err := d.DialContext(ctx, wsURL, nil)
+			return conn, err
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	select {
+	case msg := <-client.Messages():
+		if msg.ID != "om_synthetic" || msg.Text != "synthetic message" || !msg.P2P {
+			t.Fatalf("message = %+v", msg)
+		}
+	case <-ctx.Done():
+		t.Fatal("E2E push was not received")
+	}
+	select {
+	case sid := <-ackSeen:
+		if sid != "sid_e2e" {
+			t.Fatalf("ACK sid = %q", sid)
+		}
+	case <-ctx.Done():
+		t.Fatal("E2E ACK was not sent")
+	}
+	select {
+	case <-heartbeatSeen:
+	case <-ctx.Done():
+		t.Fatal("E2E heartbeat was not sent")
+	}
+	id, err := client.SendText(ctx, "oc_synthetic", "hello over fake gateway")
+	if err != nil || id != "om_e2e_sent" {
+		t.Fatalf("SendText id = %q, err = %v", id, err)
+	}
+	packet, err := proto.ParsePacket(<-sendSeen)
+	if err != nil || packet.Command != proto.CommandPutMessage || !bytes.Contains(packet.Payload, []byte("hello over fake gateway")) {
+		t.Fatalf("E2E send packet = %+v, err = %v", packet, err)
+	}
+	if err := client.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+}
+
+type fakeTickets struct{}
+
+func (fakeTickets) Ticket(context.Context, model.SessionData) (string, error) {
+	return "synthetic-ticket", nil
+}
+
+type dialFunc func(context.Context, string) (WebSocketConn, error)
+
+func (f dialFunc) Dial(ctx context.Context, raw string) (WebSocketConn, error) { return f(ctx, raw) }
+
+func appendStringForTest(b []byte, field int, v string) []byte {
+	b = append(b, byte(field<<3|2), byte(len(v)))
+	return append(b, v...)
+}
+
+func appendBytesForTest(b []byte, field int, v []byte) []byte {
+	b = append(b, byte(field<<3|2), byte(len(v)))
+	return append(b, v...)
+}
+
+func syntheticPush() []byte {
+	// Synthetic P2P text push: map entry -> Message -> TextContent.
+	var content []byte
+	content = appendStringForTest(content, 1, "synthetic message")
+	var message []byte
+	message = appendStringForTest(message, 1, "om_synthetic")
+	message = append(message, 0x10, 0x04)
+	message = appendStringForTest(message, 3, "ou_synthetic")
+	message = appendBytesForTest(message, 5, content)
+	message = appendStringForTest(message, 10, "oc_synthetic")
+	message = append(message, 0xf0, 0x02, 0x01)
+	var entry []byte
+	entry = appendStringForTest(entry, 1, "om_synthetic")
+	entry = appendBytesForTest(entry, 2, message)
+	return appendBytesForTest(nil, 1, entry)
+}
