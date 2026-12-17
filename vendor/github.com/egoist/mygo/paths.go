@@ -80,10 +80,10 @@ func (a *Application) SetPath(name PathName, path string) {
 }
 
 func defaultPath(name PathName) (path string, create bool, err error) {
+	home, _ := os.UserHomeDir()
 	switch name {
 	case PathHome:
-		home, err := os.UserHomeDir()
-		return home, false, err
+		return home, false, nil
 	case PathAppData:
 		dir, err := os.UserConfigDir()
 		return dir, false, err
@@ -95,10 +95,6 @@ func defaultPath(name PathName) (path string, create bool, err error) {
 		return filepath.Join(dir, App.Name()), true, err
 	case PathLogs:
 		if runtime.GOOS == "darwin" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", false, err
-			}
 			return filepath.Join(home, "Library", "Logs", App.Name()), true, nil
 		}
 		dir, err := os.UserConfigDir()
@@ -120,8 +116,7 @@ func defaultPath(name PathName) (path string, create bool, err error) {
 		exe, err := os.Executable()
 		return exe, false, err
 	case PathDesktop, PathDocuments, PathDownloads, PathMusic, PathPictures, PathVideos:
-		path, err := userDir(name)
-		return path, false, err
+		return userDir(home, name), false, nil
 	}
 	return "", false, fmt.Errorf("mygo: unknown path %q", name)
 }
@@ -156,7 +151,7 @@ func goBuildTemp(dir string) bool {
 
 // userDir resolves the user's standard folders, honoring the XDG user dirs
 // configuration on Linux.
-func userDir(name PathName) (string, error) {
+func userDir(home string, name PathName) string {
 	folder := map[PathName]string{
 		PathDesktop: "Desktop", PathDocuments: "Documents", PathDownloads: "Downloads",
 		PathMusic: "Music", PathPictures: "Pictures", PathVideos: "Videos",
@@ -178,24 +173,11 @@ func userDir(name PathName) (string, error) {
 					k, v, ok := strings.Cut(strings.TrimSpace(s.Text()), "=")
 					if ok && k == key {
 						v = strings.Trim(v, `"`)
-						if filepath.IsAbs(v) {
-							return v, nil
-						}
-						if v == "$HOME" || strings.HasPrefix(v, "$HOME/") {
-							home, err := os.UserHomeDir()
-							if err != nil {
-								return "", err
-							}
-							return strings.Replace(v, "$HOME", home, 1), nil
-						}
+						return strings.Replace(v, "$HOME", home, 1)
 					}
 				}
 			}
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, folder), nil
+	return filepath.Join(home, folder)
 }

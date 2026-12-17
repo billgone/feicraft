@@ -186,11 +186,11 @@ func parseInotify(buf []byte) ([]inotifyRecord, error) {
 		name := ""
 		if length > 0 {
 			data := buf[16 : 16+int(length)]
-			before, _, ok := bytes.Cut(data, []byte{0})
-			if !ok {
+			end := bytes.IndexByte(data, 0)
+			if end < 0 {
 				return nil, errors.New("unterminated inotify name")
 			}
-			name = string(before)
+			name = string(data[:end])
 		}
 		records = append(records, inotifyRecord{int(int32(binary.NativeEndian.Uint32(buf))), binary.NativeEndian.Uint32(buf[4:8]), binary.NativeEndian.Uint32(buf[8:12]), name})
 		buf = buf[16+int(length):]

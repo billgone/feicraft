@@ -111,7 +111,7 @@ func archDir() string {
 
 func parseVersion(s string) []int {
 	var v []int
-	for part := range strings.SplitSeq(s, ".") {
+	for _, part := range strings.Split(s, ".") {
 		n, err := strconv.Atoi(part)
 		if err != nil {
 			return nil

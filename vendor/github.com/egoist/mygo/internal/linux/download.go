@@ -1,9 +1,10 @@
-//go:build linux && !android && (amd64 || arm64 || loong64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
 import (
 	"fmt"
+	"net/url"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -35,7 +36,7 @@ var (
 )
 
 func initDownloadCallbacks() {
-	cbDownloadStarted = purego.NewCallback(func(session, d, data ptr) {
+	cbDownloadStarted = purego.NewCallback(func(ctx, d, data ptr) {
 		w := theBackend.byWebView[webkitDownloadGetWebView(d)]
 		if w == nil {
 			return
@@ -57,7 +58,7 @@ func initDownloadCallbacks() {
 			return true
 		}
 		webkitDownloadSetAllowOverwrite(d, true)
-		webkitDownloadSetDestination(d, cs(dl.path)) // a path in WebKitGTK 6.0, a URI before
+		webkitDownloadSetDestination(d, cs((&url.URL{Scheme: "file", Path: dl.path}).String()))
 		return true
 	})
 	cbDownloadFailed = purego.NewCallback(func(d, gerr, data ptr) {
@@ -74,20 +75,19 @@ func initDownloadCallbacks() {
 	})
 }
 
-// hookDownloads listens to the downloads of the default network session
-// once.
+// hookDownloads listens to the downloads of the web context once.
 func hookDownloads() {
 	if !downloadsHooked {
 		downloadsHooked = true
-		connect(webkitNetworkSessionGetDefault(), "download-started", cbDownloadStarted, 0)
+		connect(webkitWebContextGetDefault(), "download-started", cbDownloadStarted, 0)
 	}
 }
 
-// downloadFor returns w's WebKitDownload of url saved at path, or 0
-// when none is running.
-func downloadFor(w *window, url, path string) ptr {
+// downloadFor returns the WebKitDownload of url saved at path, or 0 when
+// none is running.
+func downloadFor(url, path string) ptr {
 	for d, dl := range downloads {
-		if dl.w == w && dl.url == url && dl.path == path {
+		if dl.url == url && dl.path == path {
 			return d
 		}
 	}
@@ -105,21 +105,20 @@ var downloadProgress platform.DownloadProgress
 func LinkDownloadControls(progress platform.DownloadProgress) func(p platform.Page, url, path string, action platform.DownloadAction) error {
 	downloadProgress = progress
 	return func(p platform.Page, url, path string, action platform.DownloadAction) error {
-		w, ok := p.(*window)
-		if !ok {
+		if _, ok := p.(*window); !ok {
 			return platform.ErrUnsupported
 		}
-		return controlDownload(w, url, path, action)
+		return controlDownload(url, path, action)
 	}
 }
 
 // controlDownload cancels or watches a download; WebKitGTK cannot pause
 // one.
-func controlDownload(w *window, url, path string, action platform.DownloadAction) error {
+func controlDownload(url, path string, action platform.DownloadAction) error {
 	if action == platform.DownloadPause || action == platform.DownloadResume {
 		return platform.ErrUnsupported
 	}
-	d := downloadFor(w, url, path)
+	d := downloadFor(url, path)
 	if d == 0 {
 		return platform.ErrNoDownload
 	}

@@ -36,7 +36,7 @@ func CurrencyOf(code string) Currency {
 		return Currency{}
 	}
 	lower := false
-	for i := range 3 {
+	for i := 0; i < 3; i++ {
 		c := code[i]
 		if c|0x20 < 'a' || c|0x20 > 'z' {
 			return Currency{}

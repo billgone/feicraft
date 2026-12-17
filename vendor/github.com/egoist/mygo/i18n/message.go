@@ -2,7 +2,6 @@ package i18n
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -164,7 +163,12 @@ func (m *Message) Cases(name string) []string {
 }
 
 func contains(list []string, s string) bool {
-	return slices.Contains(list, s)
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 type msgParser struct {

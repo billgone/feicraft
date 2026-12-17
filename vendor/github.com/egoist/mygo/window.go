@@ -86,9 +86,7 @@ type WindowOptions struct {
 	// Position, when set, is where the top-left corner goes, taken as
 	// given even at 0, 0: the window is not centered, and X and Y are
 	// ignored. Nil keeps the rule of X and Y.
-	Position *Point
-	// MinWidth, MinHeight, MaxWidth and MaxHeight limit the window's size,
-	// or the page area's with UseContentSize; 0 means no limit.
+	Position            *Point
 	MinWidth, MinHeight int
 	MaxWidth, MaxHeight int
 	// FitContent sizes the page area to its page's content, and follows
@@ -149,23 +147,12 @@ type WindowOptions struct {
 	// and Close; the --mygo-titlebar-* CSS variables and
 	// ui.Context.TitleBar are then zero.
 	HideWindowButtons bool
-	// HideTabsWhenPushed hides the bar of tabs on phones while this window,
-	// pushed (Window.Push) onto a tab's stack, is on it, with the windows
-	// pushed over it, as UIKit's hidesBottomBarWhenPushed. It has no effect
-	// on desktops.
-	HideTabsWhenPushed bool
 
-	DisableResize   bool
-	DisableMove     bool
-	DisableMinimize bool
-	DisableMaximize bool
-	DisableClose    bool
-	// DisableFocus keeps the window from taking focus or activating the
-	// application when shown or clicked: pointer input still reaches the
-	// window, Focus is a no-op, and IsFocused stays false. Because it never
-	// takes keyboard focus, it cannot receive text input. Desktop only;
-	// flyouts follow FlyoutOptions.Focusable instead.
-	DisableFocus      bool
+	DisableResize     bool
+	DisableMove       bool
+	DisableMinimize   bool
+	DisableMaximize   bool
+	DisableClose      bool
 	DisableFullScreen bool
 	DisableShadow     bool
 	AlwaysOnTop       bool
@@ -224,11 +211,6 @@ type WindowOptions struct {
 	// that marks a part of the screen never takes a click, not even
 	// between its creation and that call.
 	IgnoreMouseEvents bool
-	// ContentProtection creates the window excluded from screenshots and
-	// screen recordings, as SetContentProtection(true) does: a recording
-	// HUD or selection overlay never flashes into a capture between its
-	// creation and that call (macOS, Windows).
-	ContentProtection bool
 	// Parent makes this window a child window that stays on top of it
 	// and closes with it. It can go to any display, and stays where it is
 	// as its parent moves. On macOS it is ordered above its parent
@@ -276,8 +258,8 @@ type WindowOptions struct {
 	// The view first runs once NewWindow returned, so that it can use the
 	// window NewWindow returns, kept in a variable:
 	//
-	//	a.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func() {
-	//		ui.Text(a.win.Title())
+	//	a.win = mygo.NewWindow(mygo.WindowOptions{Content: ui.View(func(c *ui.Context) {
+	//		ui.Text(c, a.win.Title())
 	//	})})
 	//
 	// Called on the main thread, as in App.WhenReady or an event handler,
@@ -762,10 +744,6 @@ func newWindow(opts WindowOptions, bg, tint *background, native uintptr, flyout 
 		// reaches it in between.
 		nw.SetIgnoreMouseEvents(true)
 	}
-	if opts.ContentProtection {
-		// Before the window shows, so it never appears in a capture frame.
-		nw.SetContentProtection(true)
-	}
 	if w.stateKey != "" || w.devSlot > 0 {
 		w.initState(popts)
 	}
@@ -809,42 +787,41 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		x, y, center = o.Position.X, o.Position.Y, false
 	}
 	p := &platform.WindowOptions{
-		Title:              o.Title,
-		X:                  x,
-		Y:                  y,
-		Width:              or(o.Width, 800),
-		Height:             or(o.Height, 600),
-		Center:             center,
-		UseContentSize:     o.UseContentSize,
-		MinSize:            platform.Size{Width: o.MinWidth, Height: o.MinHeight},
-		MaxSize:            platform.Size{Width: o.MaxWidth, Height: o.MaxHeight},
-		Resizable:          !o.DisableResize,
-		Movable:            !o.DisableMove,
-		Minimizable:        !o.DisableMinimize,
-		Maximizable:        !o.DisableMaximize,
-		Closable:           !o.DisableClose,
-		Focusable:          !o.DisableFocus,
-		Fullscreenable:     !o.DisableFullScreen,
-		AlwaysOnTop:        o.AlwaysOnTop,
-		FullScreen:         o.FullScreen,
-		Maximized:          o.Maximized,
-		SkipTaskbar:        o.SkipTaskbar,
-		AutoHideMenu:       o.AutoHideMenuBar,
-		HasShadow:          !o.DisableShadow,
-		Frameless:          o.Frameless,
-		Transparent:        o.Transparent,
-		TitleBarStyle:      string(o.TitleBarStyle),
-		TitleBarHeight:     max(o.TitleBarHeight, 0),
-		HideWindowButtons:  o.HideWindowButtons,
-		HideTabsWhenPushed: o.HideTabsWhenPushed,
-		Vibrancy:           string(o.Vibrancy),
-		VibrancyTint:       w.vibrancyTintColor(),
-		CornerRadius:       max(o.CornerRadius, 0),
-		Opacity:            o.Opacity,
-		Modal:              o.Modal,
-		UserAgent:          po.UserAgent,
-		UserAgentSuffix:    strings.TrimSpace(po.UserAgentSuffix),
-		Zoom:               po.ZoomFactor,
+		Title:             o.Title,
+		X:                 x,
+		Y:                 y,
+		Width:             or(o.Width, 800),
+		Height:            or(o.Height, 600),
+		Center:            center,
+		UseContentSize:    o.UseContentSize,
+		MinSize:           platform.Size{Width: o.MinWidth, Height: o.MinHeight},
+		MaxSize:           platform.Size{Width: o.MaxWidth, Height: o.MaxHeight},
+		Resizable:         !o.DisableResize,
+		Movable:           !o.DisableMove,
+		Minimizable:       !o.DisableMinimize,
+		Maximizable:       !o.DisableMaximize,
+		Closable:          !o.DisableClose,
+		Focusable:         true,
+		Fullscreenable:    !o.DisableFullScreen,
+		AlwaysOnTop:       o.AlwaysOnTop,
+		FullScreen:        o.FullScreen,
+		Maximized:         o.Maximized,
+		SkipTaskbar:       o.SkipTaskbar,
+		AutoHideMenu:      o.AutoHideMenuBar,
+		HasShadow:         !o.DisableShadow,
+		Frameless:         o.Frameless,
+		Transparent:       o.Transparent,
+		TitleBarStyle:     string(o.TitleBarStyle),
+		TitleBarHeight:    max(o.TitleBarHeight, 0),
+		HideWindowButtons: o.HideWindowButtons,
+		Vibrancy:          string(o.Vibrancy),
+		VibrancyTint:      w.vibrancyTintColor(),
+		CornerRadius:      max(o.CornerRadius, 0),
+		Opacity:           o.Opacity,
+		Modal:             o.Modal,
+		UserAgent:         po.UserAgent,
+		UserAgentSuffix:   strings.TrimSpace(po.UserAgentSuffix),
+		Zoom:              po.ZoomFactor,
 		// Tab reaches every control, as desktop apps do, unless the app
 		// asked for Safari's behavior.
 		TabFocusesLinks:        !po.SafariTabFocus,
@@ -940,32 +917,6 @@ func FocusedWindow() *Window {
 	return windows.focused
 }
 
-// CurrentWindow returns the window whose native UI (WindowOptions.Content)
-// is running: the window whose view is being made, or whose event handler,
-// effect, timer, posted function or frame runs, as ui.Current finds its
-// context; a flyout's own window in a flyout. It is how a view, or a
-// component deep in one, finds the window it is in, to parent a dialog to
-// it or close it, whether or not the window is focused:
-//
-//	ui.Button("Close").OnClick(func() { mygo.CurrentWindow().Close() })
-//
-// Outside those, as on another goroutine or in a web page's bound methods,
-// it returns nil: a goroutine takes the window before it starts.
-func CurrentWindow() *Window {
-	if !isMainThread() {
-		return nil
-	}
-	current := surface.Current
-	if current == nil {
-		return nil
-	}
-	if conn := current(); conn != nil {
-		w, _ := conn.Window.(*Window)
-		return w
-	}
-	return nil
-}
-
 // WindowByID returns the window with the given id, or nil.
 func WindowByID(id int) *Window {
 	windows.Lock()
@@ -1033,7 +984,7 @@ func (w *Window) close() bool {
 	if w.native == nil {
 		return true
 	}
-	e := &CloseEvent{Window: w, Quitting: App.quitting}
+	e := &CloseEvent{Window: w}
 	fire1(&w.onClose, e)
 	if e.prevented {
 		return false
@@ -1383,17 +1334,14 @@ func (w *Window) Position() (x, y int) {
 	return b.X, b.Y
 }
 
-// SetMinimumSize limits how small the window can be resized, or its page
-// area with WindowOptions.UseContentSize; 0 means no limit. A window
-// smaller than that grows to it, its top-left corner staying put, unless
-// it is minimized, maximized or in full screen.
+// SetMinimumSize limits how small the window can be resized; 0 means no
+// limit.
 func (w *Window) SetMinimumSize(width, height int) {
 	w.do(func(n platform.Window) { n.SetMinimumSize(platform.Size{Width: width, Height: height}) })
 }
 
-// SetMaximumSize limits how large the window can be resized, as
-// SetMinimumSize does; 0 means no limit. A window larger than that shrinks
-// to it.
+// SetMaximumSize limits how large the window can be resized; 0 means no
+// limit.
 func (w *Window) SetMaximumSize(width, height int) {
 	w.do(func(n platform.Window) { n.SetMaximumSize(platform.Size{Width: width, Height: height}) })
 }
@@ -1945,20 +1893,6 @@ func (p *Page) SetUserAgent(ua string) { p.w.page(func(n platform.Window) { n.Se
 // UserAgent returns the user agent of the page.
 func (p *Page) UserAgent() string { return pageGet(p.w, platform.Window.UserAgent) }
 
-// NativeHandle returns the native web view showing the page: WKWebView*
-// on macOS, WebKitWebView* on Linux and ICoreWebView2* on Windows; 0 for
-// a window showing native UI, after the window closed, on phones and in
-// browsers. It reaches what MyGo doesn't wrap, as WebView2's
-// CallDevToolsProtocolMethod. The object stays MyGo's: use it on the main
-// thread (RunOnMain), don't release it, and don't keep it past the
-// window's close.
-func (p *Page) NativeHandle() uintptr {
-	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		return 0 // the host's web view, which Go code can't reach
-	}
-	return pageGet(p.w, platform.Window.WebViewHandle)
-}
-
 // ProcessID returns the ID of the operating system's process that runs
 // the page, 0 when it is unknown: before the web view started one, after
 // the window closed, for a window showing native UI, and on Linux. Which
@@ -2204,9 +2138,9 @@ func (w *Window) removeCancel(id int64, token string) {
 	defer w.mu.Unlock()
 	c, ok := w.cancels[id]
 	if !ok || c.token != token {
-		// The page reloaded or navigated while the call ran: the call is
-		// of no page's business now, and the id may be the one of a call
-		// of the page that loaded since.
+		// The page reloaded or navigated while the call ran, or gave the
+		// call up: the call is of no page's business now, and the id may
+		// be the one of a call of the page that loaded since.
 		return
 	}
 	delete(w.canceledEarly, id)
@@ -2243,13 +2177,10 @@ func (w *Window) cancelCall(id int64, token string) {
 	if c.token != token {
 		return // another page's call
 	}
+	delete(w.cancels, id)
 	if c.cancel == nil {
-		return // the call ran and is over: keep its tombstone for the next late cancel
+		return // the call ran and is over: there is nothing left to cancel
 	}
-	// The call is given up but may still run: a cancel sent again, as a
-	// redelivered batch does, finds it given up, and removeCancel
-	// remembers it as run when it ends.
-	w.cancels[id] = pageCancel{token: token}
 	c.cancel()
 }
 
@@ -2452,7 +2383,7 @@ func (w *Window) readyToShow() {
 type windowHandler struct{ w *Window }
 
 func (h *windowHandler) ShouldClose() bool {
-	e := &CloseEvent{Window: h.w, Quitting: App.quitting}
+	e := &CloseEvent{Window: h.w}
 	fire1(&h.w.onClose, e)
 	if !e.prevented {
 		h.w.closeState()
@@ -2672,9 +2603,7 @@ func (h *windowHandler) NewWindow(req platform.NewWindowRequest) platform.Window
 			return nil
 		}
 		if u, err := url.Parse(req.URL); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
-			// Pass only the URL to the goroutine. Capturing Shell here
-			// keeps its entire method table in every app.
-			go func(url string) { Shell.OpenExternal(url) }(req.URL)
+			go Shell.OpenExternal(req.URL)
 		}
 		return nil
 	}

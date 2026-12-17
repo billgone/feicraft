@@ -3,4 +3,4 @@
 package ui
 
 // Phones and tablets have touch screens, and browsers run on them.
-func init() { newTouch = newFingers }
+func init() { enableTouch() }

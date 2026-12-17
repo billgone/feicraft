@@ -69,7 +69,7 @@ func isURLScheme(s string) bool {
 // handlesScheme reports whether URLs of scheme reach OnOpenURL.
 func handlesScheme(scheme string) bool {
 	scheme = strings.ToLower(scheme)
-	for s := range strings.SplitSeq(packageURLSchemes, ",") {
+	for _, s := range strings.Split(packageURLSchemes, ",") {
 		if s != "" && strings.EqualFold(s, scheme) {
 			return true
 		}
@@ -125,8 +125,7 @@ func fileArgs(args []string, wd string) []string {
 	App.mu.Lock()
 	registered := App.fileExtensions
 	App.mu.Unlock()
-	docs := documentExtensions()
-	if packageFileExtensions == "" && len(registered) == 0 && len(docs) == 0 {
+	if packageFileExtensions == "" && len(registered) == 0 {
 		return nil
 	}
 	var packaged []string
@@ -143,7 +142,7 @@ func fileArgs(args []string, wd string) []string {
 			}
 		}
 		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")
-		if _, ok := registered[ext]; !ok && !slices.Contains(packaged, ext) && !docs[ext] {
+		if _, ok := registered[ext]; !ok && !slices.Contains(packaged, ext) {
 			continue
 		}
 		if !filepath.IsAbs(p) {

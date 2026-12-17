@@ -8,5 +8,3 @@ import (
 )
 
 func newBackend() platform.Backend { return mobile.New() }
-
-func systemFileManager() platform.FileManager { return nil }

@@ -12,7 +12,6 @@ import (
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -63,20 +62,26 @@ func (c Config) normalized() (Config, error) {
 	return c, nil
 }
 
+type nativeState struct {
+	status    string
+	identity  string
+	messages  string
+	draft     string
+	busy      bool
+	signedIn  bool
+	connected bool
+	hasChat   bool
+}
+
 // App is the native application shell. Its controller can run headlessly in tests.
 type App struct {
 	config     Config
 	controller *uimodel.Controller
 	login      func(context.Context) error
 
-	status    *ui.Signal[string]
-	identity  *ui.Signal[string]
-	messages  *ui.Signal[string]
-	input     *ui.Signal[string]
-	busy      *ui.Signal[bool]
-	signedIn  *ui.Signal[bool]
-	connected *ui.Signal[bool]
-	hasChat   *ui.Signal[bool]
+	stateMu   sync.RWMutex
+	state     nativeState
+	windowMu  sync.RWMutex
 	window    *mygo.Window
 	closeOnce sync.Once
 }
@@ -95,10 +100,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	if controller == nil {
 		return nil, fmt.Errorf("application controller is required")
 	}
-	a := &App{config: normalized, controller: controller,
-		status: ui.NewSignal(""), identity: ui.NewSignal(""), messages: ui.NewSignal(""),
-		input: ui.NewSignal(""), busy: ui.NewSignal(false), signedIn: ui.NewSignal(false),
-		connected: ui.NewSignal(false), hasChat: ui.NewSignal(false)}
+	a := &App{config: normalized, controller: controller}
 	a.login = controller.Login
 	a.refresh(controller.State())
 	controller.SetChangeListener(a.refresh)
@@ -116,14 +118,25 @@ func (a *App) SetLoginHandler(handler func(context.Context) error) {
 func (a *App) Controller() *uimodel.Controller { return a.controller }
 
 func (a *App) refresh(state uimodel.State) {
-	a.status.Set(state.Status)
-	a.identity.Set(state.Identity)
-	a.messages.Set(state.Transcript)
-	a.input.Set(state.Draft)
-	a.busy.Set(state.Busy)
-	a.signedIn.Set(state.SignedIn)
-	a.connected.Set(state.Connection == model.Connected)
-	a.hasChat.Set(state.ActiveChatID != "")
+	a.stateMu.Lock()
+	a.state = nativeState{
+		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
+		busy: state.Busy, signedIn: state.SignedIn,
+		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
+	}
+	a.stateMu.Unlock()
+	a.windowMu.RLock()
+	window := a.window
+	a.windowMu.RUnlock()
+	if window != nil {
+		window.Invalidate()
+	}
+}
+
+func (a *App) nativeState() nativeState {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.state
 }
 
 // SmokeTest exercises presentation state without creating a window or network.
@@ -139,7 +152,7 @@ func (a *App) restore() {
 }
 
 func (a *App) loginNow() {
-	if a.busy.Get() {
+	if a.nativeState().busy {
 		return
 	}
 	go func() {
@@ -158,44 +171,59 @@ func (a *App) Run() error {
 	mygo.App.SetName(AppName)
 	mygo.App.SetVersion(Version)
 	mygo.App.WhenReady(func() {
-		a.window = mygo.NewWindow(mygo.WindowOptions{
+		window := mygo.NewWindow(mygo.WindowOptions{
 			Title: a.config.Title, Width: a.config.Width, Height: a.config.Height,
 			MinWidth: a.config.MinWidth, MinHeight: a.config.MinHeight,
 			Content: ui.View(a.view), StateKey: a.config.StateKey,
 		})
-		a.window.OnClosed(func() { a.closeOnce.Do(func() { _ = a.controller.Close() }) })
+		a.windowMu.Lock()
+		a.window = window
+		a.windowMu.Unlock()
+		window.OnClosed(func() { a.closeOnce.Do(func() { _ = a.controller.Close() }) })
 		a.restore()
 	})
 	return mygo.App.Run()
 }
 
-var (
-	fill   = s.Width(s.Fill)
-	column = s.Of(fill, s.Height(s.Fill), s.Direction(s.Vertical), s.Padding(20), s.Gap(12))
-	muted  = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-	card   = s.Of(fill, s.Grow(1), s.Padding(16), s.Gap(8), s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8))
-)
-
-func (a *App) view() {
-	ui.Column().Style(column).Children(func() {
-		ui.Row().Style(s.Gap(12)).Children(func() {
-			ui.Text(AppName).Style(s.FontSize(22), s.FontWeight(s.Bold))
-			ui.Spacer()
-			if !a.signedIn.Get() {
-				ui.PrimaryButton("Sign in").Disabled(a.busy).OnClick(a.loginNow)
+func (a *App) view(c *ui.Context) {
+	state := a.nativeState()
+	theme := c.Theme()
+	ui.Column(c).Fill().Padding(20).Gap(12).Children(func() {
+		ui.Row(c).Gap(12).Children(func() {
+			ui.Text(c, AppName).FontSize(22).FontWeight(700)
+			ui.Spacer(c)
+			if !state.signedIn {
+				if ui.PrimaryButton(c, "Sign in").Disabled(state.busy).Clicked() {
+					a.loginNow()
+				}
 			} else {
-				ui.Button("Connect").Disabled(func() bool { return a.busy.Get() || a.connected.Get() }).OnClick(a.connectNow)
-				ui.Button("Disconnect").Disabled(func() bool { return !a.connected.Get() }).OnClick(a.disconnectNow)
-				ui.Button("Sign out").OnClick(a.signOutNow)
+				if ui.Button(c, "Connect").Disabled(state.busy || state.connected).Clicked() {
+					a.connectNow()
+				}
+				if ui.Button(c, "Disconnect").Disabled(!state.connected).Clicked() {
+					a.disconnectNow()
+				}
+				if ui.Button(c, "Sign out").Clicked() {
+					a.signOutNow()
+				}
 			}
 		})
-		ui.Text(a.identity).Style(muted)
-		ui.Text(a.status).Style(muted)
-		ui.TextArea(a.messages).ReadOnly(true).Style(card).Placeholder("Chat messages will appear here.")
-		ui.Row().Style(s.Gap(8)).Children(func() {
-			ui.TextInput(a.input).OnSubmit(a.sendNow).Style(fill).Placeholder("Message text")
-			ui.PrimaryButton("Send").Disabled(func() bool { return a.busy.Get() || !a.connected.Get() || !a.hasChat.Get() }).OnClick(a.sendNow)
+		ui.Text(c, state.identity).FontSize(12).TextColor(theme.TextMuted)
+		ui.Text(c, state.status).FontSize(12).TextColor(theme.TextMuted)
+		ui.TextArea(c, &state.messages).ReadOnly(true).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
+		ui.Row(c).Gap(8).Children(func() {
+			draft := state.draft
+			input := ui.TextInput(c, &draft).FillWidth().Placeholder("Message text")
+			if input.Changed() {
+				_ = a.controller.SetDraft(draft)
+			}
+			if input.Submitted() {
+				a.sendNow()
+			}
+			if ui.PrimaryButton(c, "Send").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+				a.sendNow()
+			}
 		})
-		ui.Text(fmt.Sprintf("Native GPU UI · %s/%s · P2P text only · WebView for sign-in only", runtime.GOOS, runtime.GOARCH)).Style(muted)
+		ui.Textf(c, "Native GPU UI · %s/%s · P2P text only · WebView for sign-in only", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
 	})
 }

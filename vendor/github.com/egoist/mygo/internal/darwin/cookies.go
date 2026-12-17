@@ -4,6 +4,7 @@ package darwin
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -15,9 +16,6 @@ import (
 // cookieStore returns the WKHTTPCookieStore of store, nil for the
 // default one.
 func cookieStore(s platform.DataStore) (id, error) {
-	if !webViewBuilt {
-		return 0, errBuiltWithoutWebView
-	}
 	store := websiteDataStore(s)
 	if !sendBool(store, "respondsToSelector:", uintptr(sel("httpCookieStore"))) || !sendBool(class("NSHTTPCookie"), "instancesRespondToSelector:", uintptr(sel("sameSitePolicy"))) {
 		return 0, fmt.Errorf("mygo: cookies: requires macOS 10.15 or newer: %w", platform.ErrUnsupported)
@@ -96,8 +94,7 @@ func (a appController) SetCookie(s platform.DataStore, c platform.Cookie, done f
 			header += "; Domain=" + c.Domain
 		}
 		if !c.Expires.IsZero() {
-			// http.TimeFormat, without importing net/http.
-			header += "; Expires=" + c.Expires.Format("Mon, 02 Jan 2006 15:04:05 GMT")
+			header += "; Expires=" + c.Expires.Format(http.TimeFormat)
 		}
 		if c.Secure {
 			header += "; Secure"

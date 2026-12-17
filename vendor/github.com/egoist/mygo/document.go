@@ -605,10 +605,11 @@ func (b *docBase) SaveAnyway() error {
 
 // Revert reads the document's file again, discarding the unsaved changes.
 func (b *docBase) Revert() error {
-	if b.Path() == "" {
+	path := b.Path()
+	if path == "" {
 		return errors.New("mygo: an untitled document has no file to revert to")
 	}
-	return b.reload()
+	return b.reload(path)
 }
 
 // Rename renames the document's file to name, in its folder, as File >

@@ -307,10 +307,15 @@ func readClipboardRep(f transfer.Format, id uint16) ([]byte, error) {
 			}
 			b = b[start:end]
 		case cfDIB, cfDIBV5:
-			b, err = dibToPNG(b)
-			if err != nil {
+			img := dibToImage(b)
+			if img == nil {
+				return nil, errors.New("mygo: cannot convert clipboard bitmap")
+			}
+			var encoded bytes.Buffer
+			if err = png.Encode(&encoded, img); err != nil {
 				return nil, err
 			}
+			b = encoded.Bytes()
 		default:
 			if oleRegisteredFormatName(id) == "UniformResourceLocatorW" {
 				b = []byte(oleText(b))
@@ -332,16 +337,4 @@ func readClipboardRep(f transfer.Format, id uint16) ([]byte, error) {
 		}
 	}
 	return b, err
-}
-
-func dibToPNG(data []byte) ([]byte, error) {
-	img := dibToImage(data)
-	if img == nil {
-		return nil, errors.New("mygo: cannot convert bitmap")
-	}
-	var encoded bytes.Buffer
-	if err := png.Encode(&encoded, img); err != nil {
-		return nil, err
-	}
-	return encoded.Bytes(), nil
 }

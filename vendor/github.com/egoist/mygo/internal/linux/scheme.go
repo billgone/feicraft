@@ -1,11 +1,11 @@
-//go:build linux && !android && (amd64 || arm64 || loong64)
+//go:build linux && !android && (amd64 || arm64)
 
 package linux
 
 import (
 	"context"
 	"errors"
-	"net/textproto"
+	"net/http"
 	"strconv"
 	"syscall"
 	"unsafe"
@@ -18,10 +18,7 @@ import (
 var (
 	cbScheme        ptr
 	cbHeaderForeach ptr
-	// The headers go in a textproto.MIMEHeader, the type http.Header is
-	// defined on: net/http would bring an HTTP client and TLS into what
-	// package ui links, which links this backend (ui/access_linux.go).
-	headerSinks = map[ptr]textproto.MIMEHeader{}
+	headerSinks     = map[ptr]http.Header{}
 )
 
 func init() {
@@ -57,9 +54,9 @@ func (b *Backend) serveScheme(req ptr) {
 	}
 	r := &platform.SchemeRequest{
 		Context:   ctx,
-		Method:    "GET",
+		Method:    http.MethodGet,
 		URL:       goStr(webkitURISchemeRequestGetURI(req)),
-		Header:    textproto.MIMEHeader{},
+		Header:    http.Header{},
 		Responder: t,
 	}
 	if webkitURISchemeRequestGetHTTPMethod != nil {
@@ -118,7 +115,7 @@ type schemeTask struct {
 var errNoResponse = errors.New("mygo: the response was not started")
 
 func (t *schemeTask) Respond(status int, h map[string][]string) {
-	header := textproto.MIMEHeader(h)
+	header := http.Header(h)
 	if t.done || t.responded {
 		return
 	}
@@ -185,7 +182,7 @@ func (t *schemeTask) Finish() {
 		return
 	}
 	if !t.responded {
-		t.Respond(200, nil)
+		t.Respond(http.StatusOK, http.Header{})
 	}
 	t.done = true
 	if t.fd >= 0 {

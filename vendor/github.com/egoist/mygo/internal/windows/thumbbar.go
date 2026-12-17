@@ -146,10 +146,8 @@ func (w *window) shellThumbBar() uintptr {
 }
 
 // applyThumbBar adds the toolbar to the window's taskbar button, at the
-// window's DPI: when Explorer creates the button (TaskbarButtonCreated),
-// which has no toolbar yet, and when the button comes back (AddTab), which
-// Explorer may have kept with its toolbar, which then takes the buttons as
-// an update.
+// window's DPI. Called whenever Explorer creates the button
+// (TaskbarButtonCreated), which has no toolbar yet.
 func (w *window) applyThumbBar() {
 	w.thumb.live = false
 	tl := w.shellThumbBar()
@@ -161,8 +159,7 @@ func (w *window) applyThumbBar() {
 		return
 	}
 	defer destroyIcons(icons)
-	w.thumb.live = w.sendThumbButtons(tl, tbThumbBarAddButtons, icons) == nil ||
-		w.sendThumbButtons(tl, tbThumbBarUpdateButtons, icons) == nil
+	w.thumb.live = w.sendThumbButtons(tl, tbThumbBarAddButtons, icons) == nil
 }
 
 // sendThumbButtons builds the THUMBBUTTON array from w.thumb.buttons and

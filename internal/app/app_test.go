@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
 
@@ -22,8 +23,9 @@ func TestNewNormalizesConfigAndInitializesState(t *testing.T) {
 	if state.Status != "Restoring session…" || state.Identity != "Not signed in" {
 		t.Fatalf("initial state = %+v", state)
 	}
-	if a.signedIn.Get() || a.busy.Get() || a.connected.Get() || a.hasChat.Get() {
-		t.Fatal("native signals did not reflect initial signed-out state")
+	native := a.nativeState()
+	if native.signedIn || native.busy || native.connected || native.hasChat {
+		t.Fatal("native state did not reflect initial signed-out state")
 	}
 }
 
@@ -57,7 +59,7 @@ func TestSmokeTestInitializesAndExercisesLocalModel(t *testing.T) {
 	if got := a.Controller().State().Draft; got != "" {
 		t.Fatalf("draft after smoke test = %q", got)
 	}
-	if got := a.messages.Get(); !strings.HasSuffix(got, "You: smoke") {
+	if got := a.nativeState().messages; !strings.HasSuffix(got, "You: smoke") {
 		t.Fatalf("transcript after smoke test = %q", got)
 	}
 }
@@ -71,15 +73,30 @@ func TestNativeSignalsFollowControllerLifecycle(t *testing.T) {
 	if err := a.Controller().SetDraft("hello"); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.input.Get(); got != "hello" {
+	if got := a.nativeState().draft; got != "hello" {
 		t.Fatalf("native draft = %q", got)
 	}
 	_ = a.Controller().Disconnect()
-	if a.connected.Get() || !strings.Contains(a.status.Get(), "Disconnected") {
-		t.Fatalf("native connection signals not updated: %q", a.status.Get())
+	native := a.nativeState()
+	if native.connected || !strings.Contains(native.status, "Disconnected") {
+		t.Fatalf("native state not updated: %q", native.status)
 	}
 	if a.Controller().State().Connection != model.Disconnected {
 		t.Fatal("controller did not disconnect")
+	}
+}
+
+func TestNativeViewRendersReleasedMyGoAPI(t *testing.T) {
+	a, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Controller().SetDraft("hello"); err != nil {
+		t.Fatal(err)
+	}
+	image := ui.Render(a.view, 960, 640, 1)
+	if image == nil || image.Bounds().Dx() != 960 || image.Bounds().Dy() != 640 {
+		t.Fatalf("native view rendered unexpected image: %v", image)
 	}
 }
 

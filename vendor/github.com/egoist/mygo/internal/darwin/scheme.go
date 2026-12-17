@@ -4,7 +4,7 @@ package darwin
 
 import (
 	"context"
-	"net/textproto"
+	"net/http"
 	"strings"
 	"unsafe"
 
@@ -43,7 +43,7 @@ func registerSchemeHandler() {
 			st := &schemeTask{task: retain(task), cancel: cancel}
 			schemeTasks[task] = st
 			if w == nil || w.closed {
-				st.Respond(503, nil)
+				st.Respond(http.StatusServiceUnavailable, nil)
 				st.Finish()
 				return
 			}
@@ -63,14 +63,14 @@ func registerSchemeHandler() {
 }
 
 func readRequest(task id) *platform.SchemeRequest {
-	header := textproto.MIMEHeader{}
+	header := http.Header{}
 	req := &platform.SchemeRequest{Header: header}
 	withPool(func() {
 		r := send(task, "request")
 		req.URL = goString(send(send(r, "URL"), "absoluteString"))
 		req.Method = goString(send(r, "HTTPMethod"))
 		if req.Method == "" {
-			req.Method = "GET"
+			req.Method = http.MethodGet
 		}
 		fields := send(r, "allHTTPHeaderFields")
 		for _, k := range arrayItems(send(fields, "allKeys")) {
@@ -115,7 +115,7 @@ func (st *schemeTask) release() {
 var schemeDispositions = map[string]string{}
 
 func (st *schemeTask) Respond(status int, h map[string][]string) {
-	header := textproto.MIMEHeader(h)
+	header := http.Header(h)
 	if st.stopped || st.done || st.responded {
 		return
 	}
@@ -142,7 +142,7 @@ func (st *schemeTask) Write(p []byte) {
 		return
 	}
 	if !st.responded {
-		st.Respond(200, nil)
+		st.Respond(http.StatusOK, nil)
 	}
 	withPool(func() { send(st.task, "didReceiveData:", uintptr(nsData(p))) })
 }
@@ -152,7 +152,7 @@ func (st *schemeTask) Finish() {
 		return
 	}
 	if !st.responded {
-		st.Respond(200, nil)
+		st.Respond(http.StatusOK, nil)
 	}
 	send(st.task, "didFinish")
 	st.release()
