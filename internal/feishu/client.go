@@ -1,6 +1,7 @@
-// Package feishu is a minimal Feishu web protocol client. It supports P2P text
-// receive/send, heartbeats, ACKs and bounded reconnection. Richer message types
-// are intentionally out of scope.
+// Package feishu is a minimal Feishu web protocol client. It receives P2P and
+// group/topic messages (non-text as placeholders), sends rich-text text
+// messages, and supports heartbeats, ACKs, sid/batch-copy pull and bounded
+// reconnection. Media download/rendering stays out of scope.
 package feishu
 
 import (
@@ -23,6 +24,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -72,7 +74,7 @@ type Client struct {
 	http     auth.HTTPDoer
 	dial     Dialer
 	now      func() time.Time
-	messages chan model.TextMessage
+	messages chan model.Message
 
 	gatewayURL        string
 	heartbeatInterval time.Duration
@@ -126,7 +128,7 @@ func New(opts Options) (*Client, error) {
 	}
 	return &Client{
 		session: opts.Session, tickets: opts.Tickets, http: opts.HTTP, dial: opts.Dial, now: opts.Now,
-		messages: make(chan model.TextMessage, opts.MessageBuffer), state: model.Disconnected,
+		messages: make(chan model.Message, opts.MessageBuffer), state: model.Disconnected,
 		gatewayURL: opts.GatewayURL, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
 	}, nil
@@ -329,7 +331,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 		}
 		switch packet.Command {
 		case proto.CommandPush:
-			if err := c.surfaceTextPushes(ctx, packet.Payload); err != nil {
+			if err := c.surfacePushes(ctx, packet.Payload); err != nil {
 				continue
 			}
 		case proto.CommandPushSid:
@@ -342,20 +344,19 @@ func (c *Client) runOnce(ctx context.Context) error {
 	}
 }
 
-// surfaceTextPushes 解 cmd 6 推送并把 P2P 文本消息投递到消息通道。
-func (c *Client) surfaceTextPushes(ctx context.Context, payload []byte) error {
-	texts, err := proto.ParseTextPushes(payload)
+// surfacePushes 解 cmd 6 推送并把解码后的消息（P2P/群聊/话题群、非文本
+// 占位、元数据与 @我标记）投递到消息通道。
+func (c *Client) surfacePushes(ctx context.Context, payload []byte) error {
+	messages, err := proto.ParsePushMessages(payload)
 	if err != nil {
 		return err
 	}
-	return c.emit(ctx, texts)
+	return c.emit(ctx, messages)
 }
 
 // emit 把已解码消息写入消息通道；ctx 取消时立即返回。
-func (c *Client) emit(ctx context.Context, texts []proto.TextMessage) error {
-	for _, text := range texts {
-		msg := model.TextMessage{ID: text.ID, ChatID: text.ChatID, SenderID: text.SenderID,
-			Text: text.Text, CreatedAt: text.CreatedAt, P2P: text.P2P}
+func (c *Client) emit(ctx context.Context, messages []model.Message) error {
+	for _, msg := range messages {
 		select {
 		case c.messages <- msg:
 		case <-ctx.Done():
@@ -416,15 +417,15 @@ func (c *Client) surfaceBatchCopy(ctx context.Context, payload []byte) error {
 		}
 		return flat[i].id < flat[j].id
 	})
-	var texts []proto.TextMessage
+	var messages []model.Message
 	for _, e := range flat {
-		text, ok, err := proto.TextFromMessage(e.id, e.msg)
+		msg, ok, err := proto.MessageFromMessage(e.id, e.msg, false)
 		if err != nil || !ok {
-			continue // 单条解码失败或非 P2P 文本不阻断其余消息。
+			continue // 单条解码失败或忽略类消息不阻断其余消息。
 		}
-		texts = append(texts, text)
+		messages = append(messages, msg)
 	}
-	return c.emit(ctx, texts)
+	return c.emit(ctx, messages)
 }
 
 // pullMessagesByIds 经 HTTP 网关按 cmd 8 PullMessagesByIdsRequest 补拉消息。
@@ -438,6 +439,35 @@ func (c *Client) pullMessagesByIds(ctx context.Context, ids []string) (map[strin
 		return nil, err
 	}
 	return proto.ParsePullMessagesByIdsResponse(body)
+}
+
+// PullChats 经 HTTP 网关按 cmd 64 PullChatsByIdsRequest 拉取会话详情
+// （名称/形态/成员数），供会话列表解析显示名。ids 去重、剔空并按字典序
+// 排序保证确定性；全空列表不发请求。
+func (c *Client) PullChats(ctx context.Context, chatIDs []string) ([]model.ChatInfo, error) {
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(chatIDs))
+	for _, id := range chatIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	sort.Strings(ids)
+	payload, err := goproto.Marshal(&pbchats.PullChatsByIdsRequest{ChatIds: ids})
+	if err != nil {
+		return nil, fmt.Errorf("marshal PullChatsByIdsRequest: %w", err)
+	}
+	body, err := c.gatewayPost(ctx, proto.CommandPullChatsByIds, payload)
+	if err != nil {
+		return nil, err
+	}
+	return proto.ParsePullChatsByIdsResponse(body)
 }
 
 // pullPushSids 处理 cmd 6000 sid-only 推送：先经 HTTP 网关按 cmd 12001
@@ -470,7 +500,7 @@ func (c *Client) pullPushSids(ctx context.Context, packet proto.Packet) error {
 		if int32(inner.GetCmd()) != proto.CommandPush {
 			continue
 		}
-		if err := c.surfaceTextPushes(ctx, inner.GetPayload()); err != nil {
+		if err := c.surfacePushes(ctx, inner.GetPayload()); err != nil {
 			continue // 单个包解码失败不影响其余包。
 		}
 	}
@@ -544,7 +574,7 @@ func (c *Client) setState(state model.ConnectionState) {
 	c.mu.Unlock()
 }
 
-func (c *Client) Messages() <-chan model.TextMessage { return c.messages }
+func (c *Client) Messages() <-chan model.Message { return c.messages }
 
 // putMessagePayload 用生成的官方类型构造 PutMessageRequest 载荷（cmd 5 的
 // payload）：富文本在 Content.rich_text=14，title=3 是字符串槽位保持空置。

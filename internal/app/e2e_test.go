@@ -20,6 +20,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -57,10 +58,11 @@ func (v *memoryVault) Delete(_ context.Context, key string) error {
 }
 
 type routeHTTP struct {
-	base       *httptest.Server
-	sendMu     sync.Mutex
-	sendBodies [][]byte
-	upgrades   int
+	base         *httptest.Server
+	sendMu       sync.Mutex
+	sendBodies   [][]byte
+	sendCommands []string
+	upgrades     int
 }
 
 func (h *routeHTTP) Do(req *http.Request) (*http.Response, error) {
@@ -78,6 +80,7 @@ func (h *routeHTTP) Do(req *http.Request) (*http.Response, error) {
 		clone.ContentLength = int64(len(body))
 		h.sendMu.Lock()
 		h.sendBodies = append(h.sendBodies, body)
+		h.sendCommands = append(h.sendCommands, req.Header.Get("X-Command"))
 		h.sendMu.Unlock()
 	}
 	return h.base.Client().Do(clone)
@@ -122,6 +125,12 @@ type gatewayConfig struct {
 	// 响应信封字节。nil 时收到对应命令按意外请求报错。
 	pullBySids func(body []byte) []byte
 	pullByIds  func(body []byte) []byte
+	// pullChats 接管 X-Command=64（会话详情）的网关响应；nil 时返回空
+	// 会话集（会话列表名称回退显示 id）。
+	pullChats func(body []byte) []byte
+	// skipDefaultPush 跳过默认的 oc_chat P2P 文本推送，让 extraPushes 完全
+	// 决定推送序列（需要固定消息到达顺序的场景使用）。
+	skipDefaultPush bool
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
@@ -227,6 +236,22 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(cfg.pullByIds(body))
+		case "64":
+			if cfg.pullChats == nil {
+				// 默认返回空会话集：控制器解析不到名称时回退显示 id。
+				empty, err := goproto.Marshal(&pbchats.PullChatsByIdsResponse{})
+				if err != nil {
+					t.Errorf("marshal 空 PullChatsByIdsResponse: %v", err)
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-protobuf")
+				_, _ = w.Write(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+					Command: proto.CommandPullChatsByIds, Payload: empty}))
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.pullChats(body))
 		default:
 			t.Errorf("unexpected gateway command %q", r.Header.Get("X-Command"))
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -253,11 +278,15 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 				return
 			}
 		}
-		if err := conn.WriteMessage(websocket.BinaryMessage, incomingMessage()); err != nil {
-			return
+		if !cfg.skipDefaultPush {
+			if err := conn.WriteMessage(websocket.BinaryMessage, incomingMessage()); err != nil {
+				return
+			}
 		}
-		if cfg.dropAfterPush {
-			return // 模拟网关异常关闭，触发客户端自动重连。
+		if cfg.dropAfterPush && g.http.upgrades <= 1 {
+			// 仅首次连接在推送后异常关闭，触发一次自动重连；后续连接保持
+			// 打开，避免持续断连刷屏导致渲染不确定。
+			return
 		}
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
@@ -414,10 +443,14 @@ func TestLoginReceiveSendDisconnectAndCloseE2E(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("fake websocket gateway was not reached")
 	}
+	// 发送路径恰好一次 cmd 5；cmd 64 是控制器解析会话名发出的异步请求，
+	// 先等它到达再断言计数。
+	commands := waitGatewayCommand(t, g, "64")
 	g.http.sendMu.Lock()
-	defer g.http.sendMu.Unlock()
-	if len(g.http.sendBodies) != 1 || g.http.upgrades != 1 {
-		t.Fatalf("gateway requests: sends=%d upgrades=%d", len(g.http.sendBodies), g.http.upgrades)
+	upgrades := g.http.upgrades
+	g.http.sendMu.Unlock()
+	if commands["5"] != 1 || upgrades != 1 {
+		t.Fatalf("gateway requests: sends=%d upgrades=%d", commands["5"], upgrades)
 	}
 	if err := a.Controller().Disconnect(); err != nil {
 		t.Fatal(err)
@@ -686,5 +719,248 @@ func TestFakeGatewaySurfacesBatchCopyPush(t *testing.T) {
 	defer pullMu.Unlock()
 	if strings.Join(pulledIDs, ",") != "87" {
 		t.Fatalf("cmd 8 补拉 ids = %v, want [87]（内联的 88 不重复拉）", pulledIDs)
+	}
+}
+
+// ---------- P1 接收广度场景夹具 ----------
+
+// buildChatTextPush 构造指定会话与形态（chatType）的文本推送（cmd 6 payload）；
+// extra 是追加到消息实体里的额外 wire 字段（如 rootId=8）。
+func buildChatTextPush(id, chatID, sender, text string, chatType int32, extra ...[]byte) []byte {
+	content := wireBytes(1, []byte(text))
+	message := wireBytes(1, []byte(id))
+	message = append(message, wireVarint(2, proto.MessageText)...)
+	message = append(message, wireBytes(3, []byte(sender))...)
+	message = append(message, wireVarint(4, 1)...)
+	message = append(message, wireBytes(5, content)...)
+	message = append(message, wireBytes(10, []byte(chatID))...)
+	message = append(message, wireVarint(46, uint64(chatType))...)
+	for _, field := range extra {
+		message = append(message, field...)
+	}
+	entry := wireBytes(1, []byte(id))
+	entry = append(entry, wireBytes(2, message)...)
+	return wireBytes(1, entry)
+}
+
+// buildGroupTextPush 构造群聊（chatType=2）文本推送。
+func buildGroupTextPush(id, chatID, sender, text string) []byte {
+	return buildChatTextPush(id, chatID, sender, text, proto.ChatGroup)
+}
+
+// pushFrame 把 cmd 6 推送载荷包成 WS 推送帧。
+func pushFrame(sid string, payload []byte) []byte {
+	return proto.WrapFrame(proto.Packet{SID: sid, PayloadType: proto.PayloadPB,
+		Command: proto.CommandPush, Payload: payload}, time.Unix(1, 0))
+}
+
+// buildImagePush 构造非文本（IMAGE=5）推送载荷，只做占位不做媒体处理。
+func buildImagePush(id, chatID, sender string, chatType int32) []byte {
+	message := wireBytes(1, []byte(id))
+	message = append(message, wireVarint(2, proto.MessageImage)...)
+	message = append(message, wireBytes(3, []byte(sender))...)
+	message = append(message, wireVarint(4, 1)...)
+	message = append(message, wireBytes(5, []byte{})...) // 空 content：类型占位
+	message = append(message, wireBytes(10, []byte(chatID))...)
+	message = append(message, wireVarint(46, uint64(chatType))...)
+	entry := wireBytes(1, []byte(id))
+	entry = append(entry, wireBytes(2, message)...)
+	return wireBytes(1, entry)
+}
+
+// buildAtMePush 构造带 messages_at_me=9 标记的群聊文本推送载荷。
+func buildAtMePush(id, chatID, sender, text string) []byte {
+	payload := buildGroupTextPush(id, chatID, sender, text)
+	key := wireBytes(1, []byte(id))
+	atEntry := append(key, wireVarint(2, 1)...)
+	return append(payload, wireBytes(9, atEntry)...)
+}
+
+// pullChatsResponse 构造 cmd 64 响应信封：chatId → entities.Chat。
+func pullChatsResponse(t *testing.T, chats map[string]*pbentities.Chat) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(&pbchats.PullChatsByIdsResponse{Chats: chats})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+		Command: proto.CommandPullChatsByIds, Payload: payload})
+}
+
+// waitGatewayCommand 等待假网关收到至少一次指定命令的请求（控制器会话
+// 名解析等异步路径；截止时间仅作失败保护，正常路径由请求到达确认）。
+func waitGatewayCommand(t *testing.T, g *fakeGateway, cmd string) map[string]int {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		g.http.sendMu.Lock()
+		counts := map[string]int{}
+		for _, c := range g.http.sendCommands {
+			counts[c]++
+		}
+		g.http.sendMu.Unlock()
+		if counts[cmd] >= 1 {
+			return counts
+		}
+		time.Sleep(time.Millisecond)
+	}
+	g.http.sendMu.Lock()
+	defer g.http.sendMu.Unlock()
+	t.Fatalf("网关未收到 cmd %s 请求: commands=%v", cmd, g.http.sendCommands)
+	return nil
+}
+
+// chatEntryOf 从控制器状态里按 id 取会话条目。
+func chatEntryOf(controller *uimodel.Controller, id string) (uimodel.ChatEntry, bool) {
+	for _, entry := range controller.State().Chats {
+		if entry.ID == id {
+			return entry, true
+		}
+	}
+	return uimodel.ChatEntry{}, false
+}
+
+// 群聊文本到达 → 进入会话列表 → 经 cmd 64 解析群名 → 切换后渲染。
+func TestFakeGatewaySurfacesGroupTextWithChatListAndName(t *testing.T) {
+	var pulledChatIDs []string
+	var pullMu sync.Mutex
+	// 推送顺序固定：先 P2P 文本（成为活动会话），再群聊文本（计未读）。
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			pushFrame("sid-e2e-p2p", buildChatTextPush("om_p2p", "oc_chat", "ou_peer", "私聊-您好", proto.ChatP2P)),
+			pushFrame("sid-e2e-group", buildGroupTextPush("om_group", "oc_group", "ou_groupie", "群聊-您好")),
+		},
+		pullChats: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 64 请求信封解不开: %v", err)
+				return nil
+			}
+			var req pbchats.PullChatsByIdsRequest
+			if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+				t.Errorf("cmd 64 请求载荷解不开: %v", uerr)
+				return nil
+			}
+			pullMu.Lock()
+			pulledChatIDs = append(pulledChatIDs, req.GetChatIds()...)
+			pullMu.Unlock()
+			return pullChatsResponse(t, map[string]*pbentities.Chat{
+				"oc_group": {Id: goproto.String("oc_group"), Name: goproto.String("研发群"),
+					Type: pbentities.Chat_GROUP.Enum(), MemberCount: goproto.Int32(3)},
+			})
+		},
+	}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		entry, ok := chatEntryOf(controller, "oc_group")
+		return ok && entry.Name == "研发群" && entry.LastMessage == "群聊-您好"
+	})
+	if _, ok := chatEntryOf(controller, "oc_chat"); !ok {
+		t.Fatalf("P2P 会话未进入列表: %+v", controller.State().Chats)
+	}
+	pullMu.Lock()
+	defer pullMu.Unlock()
+	found := false
+	for _, id := range pulledChatIDs {
+		if id == "oc_group" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("cmd 64 未请求 oc_group: %v", pulledChatIDs)
+	}
+	// 默认推送的 P2P 会话是活动会话，群聊未读应为 1。
+	entry, _ := chatEntryOf(controller, "oc_group")
+	if entry.Unread != 1 || entry.Active {
+		t.Fatalf("群聊条目未读/活动 = %+v", entry)
+	}
+	// 切换活动会话：未读清零，消息区渲染群聊消息。
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool {
+		return s.ActiveChatID == "oc_group" && strings.Contains(s.Transcript, "ou_groupie: 群聊-您好")
+	})
+	entry, _ = chatEntryOf(controller, "oc_group")
+	if entry.Unread != 0 || !entry.Active {
+		t.Fatalf("切换后群聊条目 = %+v", entry)
+	}
+}
+
+// 话题群消息锚定话题：带 rootId 的回复保持 rootId；无 rootId 的首条消息
+// 以自身 id 作为话题锚点（研究文档 §3）。
+func TestFakeGatewayAnchorsTopicGroupMessages(t *testing.T) {
+	topicRoot := func() []byte {
+		// 手写夹具：话题群文本消息，无 rootId（字段 8 缺席）。
+		return buildChatTextPush("om_topic_root", "oc_topic", "ou_peer", "话题首条", proto.ChatTopicGroup)
+	}
+	// 话题回复：rootId=8 在消息实体内（research §3）。
+	topicReply := func() []byte {
+		return buildChatTextPush("om_topic_reply", "oc_topic", "ou_peer", "话题回复", proto.ChatTopicGroup,
+			wireBytes(8, []byte("om_topic_root")))
+	}
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			pushFrame("sid-e2e-topic-1", topicRoot()),
+			pushFrame("sid-e2e-topic-2", topicReply()),
+		},
+	}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		return len(controller.ChatMessages("oc_topic")) == 2
+	})
+	byID := map[string]model.Message{}
+	for _, msg := range controller.ChatMessages("oc_topic") {
+		byID[msg.ID] = msg
+	}
+	root, ok := byID["om_topic_root"]
+	if !ok || root.ChatType != model.ChatTypeTopicGroup || root.RootID != "om_topic_root" {
+		t.Fatalf("话题首条应锚定自身: %+v (ok=%v)", root, ok)
+	}
+	reply := byID["om_topic_reply"]
+	if reply.RootID != "om_topic_root" {
+		t.Fatalf("话题回复应保持服务端 rootId: %+v", reply)
+	}
+}
+
+// 非文本消息（IMAGE=5）解码为占位文本；不做媒体下载/渲染。
+func TestFakeGatewayShowsImagePlaceholder(t *testing.T) {
+	cfg := gatewayConfig{extraPushes: [][]byte{
+		pushFrame("sid-e2e-image", buildImagePush("om_image", "oc_chat", "ou_peer", proto.ChatP2P)),
+	}}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		return strings.Contains(s.Transcript, "ou_peer: [图片]")
+	})
+	found := false
+	for _, msg := range controller.ChatMessages("oc_chat") {
+		if msg.ID == "om_image" {
+			found = msg.Text == "[图片]"
+		}
+	}
+	if !found {
+		t.Fatalf("图片消息应解码为占位: %+v", controller.ChatMessages("oc_chat"))
+	}
+}
+
+// messages_at_me=9 标记进入消息与会话条目（@我徽标数据源）。
+func TestFakeGatewayRecordsAtMeFlag(t *testing.T) {
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			pushFrame("sid-e2e-p2p", buildChatTextPush("om_p2p", "oc_chat", "ou_peer", "私聊-您好", proto.ChatP2P)),
+			pushFrame("sid-e2e-atme", buildAtMePush("om_atme", "oc_atme", "ou_groupie", "@你 看看这条")),
+		},
+	}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		entry, ok := chatEntryOf(controller, "oc_atme")
+		return ok && entry.AtMe && entry.Unread == 1
+	})
+	got := controller.ChatMessages("oc_atme")
+	if len(got) != 1 || !got[0].AtMe {
+		t.Fatalf("@我 标记应写入消息记录: %+v", got)
 	}
 }

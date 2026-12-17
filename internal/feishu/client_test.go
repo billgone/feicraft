@@ -18,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -181,7 +182,7 @@ func TestRunStopsOnInvalidSession(t *testing.T) {
 }
 
 func TestClientSyntheticPushParses(t *testing.T) {
-	messages, err := proto.ParseTextPushes(syntheticPush())
+	messages, err := proto.ParsePushMessages(syntheticPush())
 	if err != nil || len(messages) != 1 || messages[0].Text != "synthetic message" || !messages[0].P2P {
 		t.Fatalf("messages = %+v, err = %v", messages, err)
 	}
@@ -742,4 +743,73 @@ func syntheticPush() []byte {
 	entry = appendStringForTest(entry, 1, "om_synthetic")
 	entry = appendBytesForTest(entry, 2, message)
 	return appendBytesForTest(nil, 1, entry)
+}
+
+// syntheticChatsResponse 用生成类型构造 cmd 64 响应信封。
+func syntheticChatsResponse(t *testing.T, chats map[string]*pbentities.Chat) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(&pbchats.PullChatsByIdsResponse{Chats: chats})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+		Command: proto.CommandPullChatsByIds, Payload: payload})
+}
+
+// PullChats 走 cmd 64：请求 chatIds 去重排序，响应映射为会话概要。
+func TestPullChatsRequestsCmd64AndMapsChatInfo(t *testing.T) {
+	var gotCommand, gotChatIDs string
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{},
+		HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotCommand = r.Header.Get("X-Command")
+			body, _ := io.ReadAll(r.Body)
+			packet, perr := proto.ParsePacket(body)
+			if perr != nil {
+				t.Errorf("cmd 64 请求信封解不开: %v", perr)
+			} else {
+				var req pbchats.PullChatsByIdsRequest
+				if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+					t.Errorf("cmd 64 请求载荷解不开: %v", uerr)
+				} else {
+					gotChatIDs = strings.Join(req.GetChatIds(), ",")
+				}
+			}
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(
+				syntheticChatsResponse(t, map[string]*pbentities.Chat{
+					"oc_b": {Id: goproto.String("oc_b"), Name: goproto.String("研发群"), Type: pbentities.Chat_GROUP.Enum()},
+					"oc_a": {Id: goproto.String("oc_a"), Type: pbentities.Chat_P2P.Enum()},
+				})))}, nil
+		})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	infos, err := client.PullChats(context.Background(), []string{"oc_b", "oc_a", "oc_b", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCommand != "64" {
+		t.Fatalf("X-Command = %q, want 64", gotCommand)
+	}
+	if gotChatIDs != "oc_a,oc_b" {
+		t.Fatalf("chatIds = %q, want oc_a,oc_b（去重排序，剔除空 id）", gotChatIDs)
+	}
+	if len(infos) != 2 || infos[0].ID != "oc_a" || infos[1].ID != "oc_b" || infos[1].Name != "研发群" || !infos[1].Group {
+		t.Fatalf("chat infos = %+v", infos)
+	}
+}
+
+// 全空 id 列表不发请求。
+func TestPullChatsEmptyIDsSkipsRequest(t *testing.T) {
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{},
+		HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			t.Fatal("空 id 列表不应发起网关请求")
+			return nil, errors.New("unreachable")
+		})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	infos, err := client.PullChats(context.Background(), nil)
+	if err != nil || infos != nil {
+		t.Fatalf("infos = %v, err = %v", infos, err)
+	}
 }

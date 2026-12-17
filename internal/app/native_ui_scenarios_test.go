@@ -12,8 +12,10 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	goproto "google.golang.org/protobuf/proto"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -84,6 +86,18 @@ func gatewaySends(g *fakeGateway) int {
 	g.http.sendMu.Lock()
 	defer g.http.sendMu.Unlock()
 	return len(g.http.sendBodies)
+}
+
+// gatewaySendCounts 按命令号统计假网关收到的网关请求（发送路径恰一次
+// cmd 5；会话名解析走 cmd 64，不应计入发送数）。
+func gatewaySendCounts(g *fakeGateway) map[string]int {
+	g.http.sendMu.Lock()
+	defer g.http.sendMu.Unlock()
+	counts := map[string]int{}
+	for _, cmd := range g.http.sendCommands {
+		counts[cmd]++
+	}
+	return counts
 }
 
 // 恢复已过期的保存会话时，原生视图应回到未登录状态并提示重新登录。
@@ -180,31 +194,36 @@ func TestNativeHeadlessSendFailureKeepsDraftAndReports(t *testing.T) {
 	if strings.Contains(controller.State().Transcript, "You: failed-reply") {
 		t.Fatalf("失败发送不应进入消息记录: %q", controller.State().Transcript)
 	}
-	if gatewaySends(g) != 1 {
-		t.Fatalf("发送请求应到达网关一次: sends=%d", gatewaySends(g))
+	// 会话名解析是异步路径：先等 cmd 64 到达再断言发送恰一次。
+	counts := waitGatewayCommand(t, g, "64")
+	if counts["5"] != 1 {
+		t.Fatalf("发送请求应到达网关一次: counts=%v", counts)
 	}
 	if gatewayUpgrades(g) != 1 {
 		t.Fatalf("发送失败不应重建连接: upgrades=%d", gatewayUpgrades(g))
 	}
 }
 
-// 非文本与无法解析的推送应被忽略，文本消息仍正常显示。
-func TestNativeHeadlessIgnoresNonTextAndUnknownPushes(t *testing.T) {
+// 非文本推送按类型展示：POST 显示标题/富文本提取，IMAGE 显示 [图片] 占位；
+// 无法解析的坏帧被跳过且不影响后续推送，文本消息仍正常显示（P1 接收广度
+// 后的行为，不做媒体下载/渲染）。
+func TestNativeHeadlessShowsNonTextPlaceholderAndSkipsJunk(t *testing.T) {
 	_, _, controller := buildScenarioController(t, gatewayConfig{extraPushes: [][]byte{
 		nonTextPush("om_post", "ou_rich"),
+		pushFrame("sid-sc-image", buildImagePush("om_image_sc", "oc_chat", "ou_image", proto.ChatP2P)),
 		unknownPush(),
 	}}, false, nil)
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
 	clickNativeUI(t, tester, "Connect")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
-		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat"
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" &&
+			strings.Contains(s.Transcript, "ou_rich: card") &&
+			strings.Contains(s.Transcript, "ou_image: [图片]") &&
+			strings.Contains(s.Transcript, "ou_peer: fake-hello")
 	})
-	if strings.Contains(controller.State().Transcript, "ou_rich") {
-		t.Fatalf("非文本推送不应显示: %q", controller.State().Transcript)
-	}
-	if !nativeAnnouncementContains(tester, "ou_peer: fake-hello") {
-		t.Fatalf("文本推送应正常显示: %q", controller.State().Transcript)
+	if !nativeAnnouncementContains(tester, "ou_image: [图片]") {
+		t.Fatalf("原生视图未宣告非文本占位: %v", tester.Texts())
 	}
 }
 
@@ -264,7 +283,8 @@ func TestNativeHeadlessSignOutRetriesAfterVaultDeleteFailure(t *testing.T) {
 	_ = g
 }
 
-// nonTextPush 构造一条同会话内的非文本（如卡片）推送帧。
+// nonTextPush 构造一条同会话内的 POST（type=2）推送帧：content 恰好是
+// PostContent.title 编码，显示为提取出的标题文本。
 func nonTextPush(id, sender string) []byte {
 	content := wireBytes(1, []byte("card"))
 	message := wireBytes(1, []byte(id))
@@ -298,4 +318,60 @@ func (v *flakyVault) Delete(ctx context.Context, key string) error {
 		return errors.New("凭据存储被占用")
 	}
 	return v.memoryVault.Delete(ctx, key)
+}
+
+// 群聊文本到达 → 会话列表出现条目（cmd 64 解析群名 + 未读计数）→ 点击列表
+// 条目切换活动会话 → 消息区渲染群聊消息（会话头显示群名）。
+func TestNativeHeadlessGroupChatSwitchViaChatList(t *testing.T) {
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			pushFrame("sid-sc-p2p", buildChatTextPush("om_p2p", "oc_chat", "ou_peer", "私聊-您好", proto.ChatP2P)),
+			pushFrame("sid-sc-group", buildGroupTextPush("om_group", "oc_group", "ou_groupie", "群聊-您好")),
+		},
+		pullChats: func(body []byte) []byte {
+			return pullChatsResponse(t, map[string]*pbentities.Chat{
+				"oc_group": {Id: goproto.String("oc_group"), Name: goproto.String("研发群"),
+					Type: pbentities.Chat_GROUP.Enum()},
+			})
+		},
+	}
+	_, _, controller := buildScenarioController(t, cfg, false, nil)
+	tester, _ := newScenarioTester(t, controller)
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "Connect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat"
+	})
+	// 群聊条目解析出名称且带未读，列表按钮文案应为 “研发群 (1)”。
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		for _, chat := range s.Chats {
+			if chat.ID == "oc_group" && chat.Name == "研发群" && chat.Unread == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	clickNativeUI(t, tester, "研发群 (1)")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.ActiveChatID == "oc_group" && strings.Contains(s.Transcript, "ou_groupie: 群聊-您好")
+	})
+	if !nativeAnnouncementContains(tester, "ou_groupie: 群聊-您好") {
+		t.Fatalf("原生视图未宣告群聊消息: %v", tester.Texts())
+	}
+	if !tester.HasText("研发群") {
+		t.Fatalf("会话头应显示群名: %v", tester.Texts())
+	}
+	// 切换后群聊未读清零，列表按钮文案回退为群名。
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		for _, chat := range s.Chats {
+			if chat.ID == "oc_group" {
+				return chat.Unread == 0 && chat.Active
+			}
+		}
+		return false
+	})
+	if tester.HasText("研发群 (1)") {
+		t.Fatalf("切换后未读应清零: %v", tester.Texts())
+	}
 }

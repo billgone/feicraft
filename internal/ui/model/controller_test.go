@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -41,18 +42,20 @@ func (f *fakeAuth) SignOut(context.Context) error {
 }
 
 type fakeChat struct {
-	messages     chan coremodel.TextMessage
-	state        coremodel.ConnectionState
-	mu           sync.Mutex
-	ran          chan struct{}
-	done         chan struct{}
-	once         sync.Once
-	sent         []string
-	disconnected bool
+	messages      chan coremodel.Message
+	state         coremodel.ConnectionState
+	mu            sync.Mutex
+	ran           chan struct{}
+	done          chan struct{}
+	once          sync.Once
+	sent          []string
+	disconnected  bool
+	chats         map[string]coremodel.ChatInfo
+	pulledChatIDs []string
 }
 
 func newFakeChat() *fakeChat {
-	return &fakeChat{messages: make(chan coremodel.TextMessage, 4), ran: make(chan struct{}), done: make(chan struct{})}
+	return &fakeChat{messages: make(chan coremodel.Message, 8), ran: make(chan struct{}), done: make(chan struct{})}
 }
 func (f *fakeChat) Run(context.Context) error {
 	f.once.Do(func() { close(f.ran) })
@@ -77,11 +80,25 @@ func (f *fakeChat) SendText(_ context.Context, chatID, text string) (string, err
 	f.sent = append(f.sent, chatID+"|"+text)
 	return "om_sent", nil
 }
-func (f *fakeChat) Messages() <-chan coremodel.TextMessage { return f.messages }
+func (f *fakeChat) Messages() <-chan coremodel.Message { return f.messages }
 func (f *fakeChat) State() coremodel.ConnectionState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.state
+}
+
+// PullChats 返回注入的会话概要，并记录被请求过的会话 id。
+func (f *fakeChat) PullChats(_ context.Context, ids []string) ([]coremodel.ChatInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pulledChatIDs = append(f.pulledChatIDs, ids...)
+	var out []coremodel.ChatInfo
+	for _, id := range ids {
+		if info, ok := f.chats[id]; ok {
+			out = append(out, info)
+		}
+	}
+	return out, nil
 }
 
 func validSession() coremodel.SessionData {
@@ -150,7 +167,8 @@ func TestReceiveSendDisconnectAndSignOutLifecycle(t *testing.T) {
 	chat.state = coremodel.Connected
 	chat.mu.Unlock()
 	waitFor(t, c, func(s State) bool { return s.Connection == coremodel.Connected && !s.Busy })
-	chat.messages <- coremodel.TextMessage{SenderID: "ou_friend", ChatID: "oc_active", Text: "hello"}
+	chat.messages <- coremodel.Message{SenderID: "ou_friend", ChatID: "oc_active", Text: "hello",
+		P2P: true, ChatType: coremodel.ChatTypeP2P, Position: 1}
 	waitFor(t, c, func(s State) bool { return s.ActiveChatID == "oc_active" })
 	if err := c.SetDraft("reply"); err != nil {
 		t.Fatal(err)
@@ -196,6 +214,149 @@ func TestSendRequiresActiveConversationAndConnectedClient(t *testing.T) {
 	_ = c.SetDraft("hello")
 	if err := c.Send(context.Background()); err == nil {
 		t.Fatal("Send succeeded while disconnected")
+	}
+}
+
+// 会话注册表：消息建立会话条目（未解析名称先回退显示 id）、非活动会话计
+// 未读、SelectChat 切换活动会话并清零未读、切回后消息记录按会话渲染。
+func TestChatRegistryTracksEntriesUnreadAndSelection(t *testing.T) {
+	ctx := context.Background()
+	chat := newFakeChat()
+	chat.chats = map[string]coremodel.ChatInfo{
+		"oc_group": {ID: "oc_group", Name: "研发群", Group: true, MemberCount: 12},
+	}
+	a := &fakeAuth{data: validSession()}
+	c := NewController(ControllerConfig{Authenticator: a, NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+	defer c.Close()
+	if err := c.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 首条群聊消息：创建条目并成为活动会话。名称解析是异步的，这里断言
+	// 除名称外的字段；名称在下方等待解析完成（未知会话一直回退显示 id）。
+	chat.messages <- coremodel.Message{ID: "om_1", SenderID: "ou_peer", ChatID: "oc_group",
+		Text: "群消息", ChatType: coremodel.ChatTypeGroup, Position: 1}
+	waitFor(t, c, func(s State) bool { return s.ActiveChatID == "oc_group" && len(s.Chats) == 1 })
+	entry := c.State().Chats[0]
+	if entry.ID != "oc_group" || entry.Name == "" || entry.Unread != 0 || !entry.Active {
+		t.Fatalf("首条消息的会话条目 = %+v", entry)
+	}
+	// cmd 64 名称解析完成后条目名称变为群名。
+	waitFor(t, c, func(State) bool {
+		for _, e := range c.State().Chats {
+			if e.ID == "oc_group" && e.Name == "研发群" {
+				return true
+			}
+		}
+		return false
+	})
+	chat.mu.Lock()
+	pulled := append([]string(nil), chat.pulledChatIDs...)
+	chat.mu.Unlock()
+	if len(pulled) != 1 || pulled[0] != "oc_group" {
+		t.Fatalf("PullChats 请求 = %v, want [oc_group]", pulled)
+	}
+	// 另一会话的消息：新条目计未读，活动会话与消息记录不变。
+	chat.messages <- coremodel.Message{ID: "om_2", SenderID: "ou_friend", ChatID: "oc_p2p",
+		Text: "私聊消息", P2P: true, ChatType: coremodel.ChatTypeP2P, Position: 1}
+	waitFor(t, c, func(s State) bool {
+		return s.ActiveChatID == "oc_group" && len(s.Chats) == 2 &&
+			!strings.Contains(s.Transcript, "私聊消息")
+	})
+	byID := map[string]ChatEntry{}
+	for _, e := range c.State().Chats {
+		byID[e.ID] = e
+	}
+	if byID["oc_p2p"].Unread != 1 || byID["oc_p2p"].Active || byID["oc_group"].Unread != 0 {
+		t.Fatalf("未读/活动标记 = %+v", c.State().Chats)
+	}
+	if !strings.Contains(c.State().Transcript, "群消息") {
+		t.Fatalf("活动会话消息记录 = %q", c.State().Transcript)
+	}
+	// 切换到私聊会话：未读清零、活动切换、消息记录换成该会话。
+	if err := c.SelectChat("oc_p2p"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, c, func(s State) bool {
+		return s.ActiveChatID == "oc_p2p" && strings.Contains(s.Transcript, "私聊消息")
+	})
+	byID = map[string]ChatEntry{}
+	for _, e := range c.State().Chats {
+		byID[e.ID] = e
+	}
+	if byID["oc_p2p"].Unread != 0 || !byID["oc_p2p"].Active || byID["oc_group"].Active {
+		t.Fatalf("切换后的条目 = %+v", c.State().Chats)
+	}
+	// fake 会话详情里没有 oc_p2p：解析后仍回退显示 id。
+	if byID["oc_p2p"].Name != "oc_p2p" {
+		t.Fatalf("未知会话应回退显示 id: %+v", byID["oc_p2p"])
+	}
+	// 消息记录按会话隔离且携带元数据。
+	got := c.ChatMessages("oc_group")
+	if len(got) != 1 || got[0].ID != "om_1" || got[0].ChatType != coremodel.ChatTypeGroup {
+		t.Fatalf("oc_group 消息记录 = %+v", got)
+	}
+	if got := c.ChatMessages("oc_unknown"); len(got) != 0 {
+		t.Fatalf("未知会话消息记录 = %+v", got)
+	}
+}
+
+// 最后一条消息的 @我 标记进入会话条目（供会话列表做 @ 徽标）。
+func TestChatEntryCarriesLastMessageAtMe(t *testing.T) {
+	ctx := context.Background()
+	chat := newFakeChat()
+	a := &fakeAuth{data: validSession()}
+	c := NewController(ControllerConfig{Authenticator: a, NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+	defer c.Close()
+	if err := c.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chat.messages <- coremodel.Message{ID: "om_at", SenderID: "ou_peer", ChatID: "oc_group",
+		Text: "@你 看看", ChatType: coremodel.ChatTypeGroup, AtMe: true}
+	waitFor(t, c, func(s State) bool { return len(s.Chats) == 1 && s.Chats[0].AtMe })
+	chat.messages <- coremodel.Message{ID: "om_no_at", SenderID: "ou_peer", ChatID: "oc_group", Text: "普通消息"}
+	waitFor(t, c, func(s State) bool { return !s.Chats[0].AtMe })
+}
+
+// 发送到当前会话的消息也进入该会话的消息记录与列表末条。
+func TestSendAppendsToActiveChatLog(t *testing.T) {
+	ctx := context.Background()
+	chat := newFakeChat()
+	a := &fakeAuth{data: validSession()}
+	c := NewController(ControllerConfig{Authenticator: a, NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+	defer c.Close()
+	if err := c.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chat.state = coremodel.Connected
+	chat.messages <- coremodel.Message{ID: "om_1", SenderID: "ou_peer", ChatID: "oc_group", Text: "群消息", ChatType: coremodel.ChatTypeGroup}
+	waitFor(t, c, func(s State) bool { return s.ActiveChatID == "oc_group" })
+	if err := c.SetDraft("回复"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, c, func(s State) bool { return s.Status == "Message sent." })
+	entry := c.State().Chats[0]
+	if entry.ID != "oc_group" || entry.LastMessage != "回复" {
+		t.Fatalf("发送后的会话条目 = %+v", entry)
+	}
+	if !strings.Contains(c.State().Transcript, "You: 回复") {
+		t.Fatalf("发送后的消息记录 = %q", c.State().Transcript)
+	}
+}
+
+// 未知会话 SelectChat 报错；空 id 报错。
+func TestSelectChatRejectsUnknownOrEmptyChat(t *testing.T) {
+	chat := newFakeChat()
+	a := &fakeAuth{data: validSession()}
+	c := NewController(ControllerConfig{Authenticator: a, NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+	defer c.Close()
+	if err := c.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SelectChat(""); err == nil {
+		t.Fatal("空会话 id 不应切换成功")
 	}
 }
 

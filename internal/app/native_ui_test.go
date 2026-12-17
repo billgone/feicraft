@@ -85,11 +85,14 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 	if !nativeAnnouncementContains(tester, "You: fake-reply") {
 		t.Fatalf("原生视图未宣告发送消息: %v", tester.Texts())
 	}
+	// 发送路径恰一次 cmd 5；cmd 64 是控制器解析会话名的异步请求，先等它
+	// 到达再断言计数。
+	commands := waitGatewayCommand(t, g, "64")
 	g.http.sendMu.Lock()
-	sends, upgrades := len(g.http.sendBodies), g.http.upgrades
+	upgrades := g.http.upgrades
 	g.http.sendMu.Unlock()
-	if sends != 1 || upgrades != 1 {
-		t.Fatalf("假网关请求数错误: sends=%d upgrades=%d", sends, upgrades)
+	if commands["5"] != 1 || upgrades != 1 {
+		t.Fatalf("假网关请求数错误: commands=%v upgrades=%d", commands, upgrades)
 	}
 
 	clickNativeUI(t, tester, "Disconnect")

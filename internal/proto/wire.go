@@ -1,8 +1,8 @@
 // Package proto 提供 Feishu 网关信封（Frame/Packet）与消息收发的适配层。
 //
 // 自迭代 001 起编码与解码全部委托给由官方 FileDescriptorSet 生成的
-// internal/pb 类型；本包保留的 domain 结构（Frame/Packet/TextMessage）只是
-// 生成类型的轻量适配，隐藏 proto2 指针与枚举细节。
+// internal/pb 类型；本包把生成类型适配为 internal/model 的轻量结构
+// （Frame/Packet/Message/ChatInfo），隐藏 proto2 指针与枚举细节。
 //
 // 手写 wire 编码器（encoding.go）保留仅用于测试夹具：E2E 里用独立手写
 // 编码构造合成数据，与生成类型互为对照，避免夹具与实现同源。
@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangyt/FeiCraft/internal/model"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbframe "github.com/qiangyt/FeiCraft/internal/pb/frame"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
@@ -35,12 +37,24 @@ const (
 	CommandPush              = 6
 	CommandPutMessage        = 5
 	CommandPullMessagesByIds = 8
+	CommandPullChatsByIds    = 64
 	CommandPushBatchCopy     = 134
 	CommandPushSid           = 6000
 	CommandPullPacketsBySids = 12001
 	PayloadPB                = 1
+	MessagePost              = 2
+	MessageFile              = 3
 	MessageText              = 4
+	MessageImage             = 5
+	MessageSystem            = 6
+	MessageAudio             = 7
+	MessageCard              = 14
+	MessageMedia             = 15
 	ChatP2P                  = 1
+	ChatGroup                = 2
+	ChatTopicGroup           = 3
+	ChatModeThread           = 2
+	ChatModeThreadV2         = 3
 )
 
 // maxDecompressedFrameBytes 限制单帧解压输出的上限：连接声明
@@ -213,11 +227,17 @@ func ACK(sid string, now time.Time) []byte {
 	return WrapFrame(Packet{PayloadType: PayloadPB, Command: CommandACK, SID: sid, Payload: []byte{0x08, 0x00}}, now)
 }
 
-type TextMessage struct {
-	ID, ChatID, SenderID, Text string
-	CreatedAt                  time.Time
-	P2P                        bool
-}
+// 非文本消息的占位展示文本（P1 接收广度：只占位，不做媒体下载/渲染）。
+const (
+	placeholderPost   = "[富文本]"
+	placeholderImage  = "[图片]"
+	placeholderFile   = "[文件]"
+	placeholderAudio  = "[语音]"
+	placeholderMedia  = "[视频]"
+	placeholderCard   = "[卡片]"
+	placeholderSystem = "[系统消息]"
+	placeholderUnkown = "[未知消息类型]"
+)
 
 // PushSids 汇总 cmd 6000 推送携带的全部 sid：包自身的 sid 加上合并推送的
 // compacted_sids=13（repeated int64，按官方 web 客户端行为转十进制字符串）。
@@ -306,10 +326,11 @@ func ParsePullMessagesByIdsResponse(b []byte) (map[string]*pbentities.Message, e
 	return resp.GetMessages(), nil
 }
 
-// ParseTextPushes decodes P2P text messages from a command-6 push payload
-// (messages.PushMessagesRequest.messages). Other message/chat types are
-// ignored, not misreported as text. 输出按消息 ID 字典序排列，保证确定性。
-func ParseTextPushes(b []byte) ([]TextMessage, error) {
+// ParsePushMessages 解 cmd 6 推送载荷（messages.PushMessagesRequest）：P2P
+// 与群聊/话题群文本、非文本占位、消息元数据与 messagesAtMe=9 的 @我标记
+// 一并解出。未知会话形态或缺少会话 id 的消息被忽略，不误报。输出按消息
+// ID 字典序排列，保证确定性。
+func ParsePushMessages(b []byte) ([]model.Message, error) {
 	if err := validatePushMessagesMap(b); err != nil {
 		return nil, err
 	}
@@ -317,51 +338,155 @@ func ParseTextPushes(b []byte) ([]TextMessage, error) {
 	if err := goproto.Unmarshal(b, &push); err != nil {
 		return nil, fmt.Errorf("%w: %v", errWire, err)
 	}
+	atMe := push.GetMessagesAtMe()
 	ids := make([]string, 0, len(push.GetMessages()))
 	for id := range push.GetMessages() {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	var messages []TextMessage
+	var messages []model.Message
 	for _, id := range ids {
-		text, ok, err := TextFromMessage(id, push.GetMessages()[id])
+		msg, ok, err := MessageFromMessage(id, push.GetMessages()[id], atMe[id])
 		if err != nil {
 			return nil, fmt.Errorf("message %q: %w", id, err)
 		}
 		if ok {
-			messages = append(messages, text)
+			messages = append(messages, msg)
 		}
 	}
 	return messages, nil
 }
 
-// TextFromMessage 把生成 Message 解为 P2P 文本消息：非文本/非 P2P 返回
-// ok=false（忽略而不是误报为文本），内容解码失败返回错误（fail closed）。
-// idHint 是服务端侧的映射键（cmd 6 messages、cmd 8 响应 messages 的 map
-// key），仅在 Message.id 缺席时回退使用。
-func TextFromMessage(idHint string, m *pbentities.Message) (TextMessage, bool, error) {
-	if m.GetType() != pbentities.Message_TEXT || m.GetChatType() != pbentities.Message_P2P {
-		return TextMessage{}, false, nil
+// MessageFromMessage 把生成 Message 解为模型消息：P2P、群聊与话题群都会
+// 解出；文本取正文，其余类型给占位文本（不做媒体下载/渲染）。内容解码
+// 失败返回错误（fail closed），忽略类消息返回 ok=false。idHint 是服务端
+// 侧映射键（cmd 6 messages、cmd 8 响应 messages 的 map key），仅在
+// Message.id 缺席时回退使用。atMe 来自 PushMessagesRequest.messagesAtMe=9。
+func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.Message, bool, error) {
+	chatType := chatTypeOf(m.GetChatType())
+	if chatType == model.ChatTypeUnknown || m.GetChatId() == "" {
+		return model.Message{}, false, nil
 	}
-	text, err := decodeTextContent(m.GetContent())
+	text, err := decodeMessageText(m)
 	if err != nil {
-		return TextMessage{}, false, err
+		return model.Message{}, false, err
 	}
-	out := TextMessage{
+	out := model.Message{
 		ID:        m.GetId(),
 		ChatID:    m.GetChatId(),
 		SenderID:  m.GetFromId(),
 		CreatedAt: time.Unix(m.GetCreateTime(), 0),
 		Text:      text,
-		P2P:       true,
+		P2P:       chatType == model.ChatTypeP2P,
+		ChatType:  chatType,
+		Position:  m.GetPosition(),
+		Status:    model.MessageStatus(m.GetStatus()),
+		ParentID:  m.GetParentId(),
+		ThreadID:  m.GetThreadId(),
+		AtMe:      atMe,
+	}
+	// 话题群锚点（研究文档 §3）：无 rootId 的非系统消息以自身 id 作为话题
+	// 锚点；系统消息（type=6）不锚定。
+	out.RootID = m.GetRootId()
+	if out.RootID == "" && chatType == model.ChatTypeTopicGroup && m.GetType() != pbentities.Message_SYSTEM {
+		out.RootID = out.ID
 	}
 	if out.ID == "" {
 		out.ID = idHint
 	}
-	if out.ID == "" || out.ChatID == "" {
-		return TextMessage{}, false, nil
+	if out.ID == "" {
+		return model.Message{}, false, nil
 	}
 	return out, true, nil
+}
+
+// chatTypeOf 把生成 ChatType 枚举映射为模型会话形态。
+func chatTypeOf(t pbentities.Message_ChatType) model.ChatType {
+	switch t {
+	case pbentities.Message_P2P:
+		return model.ChatTypeP2P
+	case pbentities.Message_GROUP:
+		return model.ChatTypeGroup
+	case pbentities.Message_TOPIC_GROUP:
+		return model.ChatTypeTopicGroup
+	default:
+		return model.ChatTypeUnknown
+	}
+}
+
+// decodeMessageText 按消息类型产出展示文本：文本走正文解码（失败 fail
+// closed），其余类型给占位文本；占位路径的二次解包失败退回占位，不阻断
+// 整条推送。
+func decodeMessageText(m *pbentities.Message) (string, error) {
+	switch m.GetType() {
+	case pbentities.Message_TEXT:
+		return decodeTextContent(m.GetContent())
+	case pbentities.Message_POST:
+		if text := decodePostContent(m.GetContent()); text != "" {
+			return text, nil
+		}
+		return placeholderPost, nil
+	case pbentities.Message_IMAGE:
+		return placeholderImage, nil
+	case pbentities.Message_FILE:
+		return placeholderFile, nil
+	case pbentities.Message_AUDIO:
+		return placeholderAudio, nil
+	case pbentities.Message_MEDIA:
+		return placeholderMedia, nil
+	case pbentities.Message_CARD:
+		return placeholderCard, nil
+	case pbentities.Message_SYSTEM:
+		if text := decodeSystemContent(m.GetContent()); text != "" {
+			return text, nil
+		}
+		return placeholderSystem, nil
+	default:
+		// 未实现占位映射的类型（表情、合并转发、共享群等）一律按未知类型
+		// 占位，不误报为文本。
+		return placeholderUnkown, nil
+	}
+}
+
+// decodePostContent 解 PostContent（title=1、rich_text=6）：标题与富文本
+// 纯文本提取拼接；解不开时返回空串由调用方退回占位。
+func decodePostContent(b []byte) string {
+	var content pbentities.PostContent
+	if err := goproto.Unmarshal(b, &content); err != nil {
+		return ""
+	}
+	text := strings.TrimSpace(decodeRichText(content.GetRichText()))
+	if title := strings.TrimSpace(content.GetTitle()); title != "" {
+		if text == "" {
+			return title
+		}
+		return title + " " + text
+	}
+	return text
+}
+
+// decodeSystemContent 解 SystemContent（sys_content_values=8，条目文本在
+// items[].text=3）：按映射键字典序拼接条目文本，保证确定性；解不开时返回
+// 空串由调用方退回占位。
+func decodeSystemContent(b []byte) string {
+	var content pbentities.SystemContent
+	if err := goproto.Unmarshal(b, &content); err != nil {
+		return ""
+	}
+	keys := make([]string, 0, len(content.GetSysContentValues()))
+	for key := range content.GetSysContentValues() {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, key := range keys {
+		for _, item := range content.GetSysContentValues()[key].GetItems() {
+			if text := strings.TrimSpace(item.GetText()); text != "" {
+				parts = append(parts, text)
+			}
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 // validatePushMessagesMap 对 PushMessagesRequest 的 messages 映射做结构性
@@ -456,7 +581,9 @@ func decodeTextContent(b []byte) (string, error) {
 }
 
 // decodeRichText 依照官方 schema 遍历富文本树：从 element_ids 根出发，
-// 按 child_ids 递归，取 TEXT/P 元素的 TextProperty.content 拼接纯文本。
+// 按 child_ids 递归，取 TEXT/P 元素的 TextProperty.content、AT 元素的
+// AtProperty.content（@某人显示为属性内容）与 A 元素的 AnchorProperty.
+// content 拼接纯文本（属性定义见研究文档 §3.1）。
 func decodeRichText(rich *pbentities.RichText) string {
 	if rich.GetInnerText() != "" {
 		return rich.GetInnerText()
@@ -475,8 +602,19 @@ func decodeRichText(rich *pbentities.RichText) string {
 			return
 		}
 		if len(e.GetChildIds()) == 0 {
-			if tag := e.GetTag(); tag == pbentities.RichTextElement_TEXT || tag == pbentities.RichTextElement_P {
+			switch e.GetTag() {
+			case pbentities.RichTextElement_TEXT, pbentities.RichTextElement_P:
 				var prop pbentities.RichTextElement_TextProperty
+				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
+					out += prop.GetContent()
+				}
+			case pbentities.RichTextElement_AT:
+				var prop pbentities.RichTextElement_AtProperty
+				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
+					out += prop.GetContent()
+				}
+			case pbentities.RichTextElement_A:
+				var prop pbentities.RichTextElement_AnchorProperty
 				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
 					out += prop.GetContent()
 				}
@@ -491,6 +629,52 @@ func decodeRichText(rich *pbentities.RichText) string {
 		visit(root)
 	}
 	return out
+}
+
+// ParsePullChatsByIdsResponse 解 cmd 64 响应（chats.PullChatsByIdsResponse
+// chats=1 map<chatId, entities.Chat>）：输出会话概要（名称/形态/成员数），
+// 按会话 ID 字典序排列保证确定性。chatId 缺席时以映射键回退；话题群判定
+// 依据 Chat.chat_mode ∈ {THREAD=2, THREAD_V2=3} 或 Chat.type=TOPIC_GROUP
+// （研究文档 §3）。
+func ParsePullChatsByIdsResponse(b []byte) ([]model.ChatInfo, error) {
+	p, err := ParsePacket(b)
+	if err != nil {
+		return nil, err
+	}
+	if p.Command != CommandPullChatsByIds {
+		return nil, fmt.Errorf("%w: unexpected PullChatsByIds command %d", errWire, p.Command)
+	}
+	var resp pbchats.PullChatsByIdsResponse
+	if err := goproto.Unmarshal(p.Payload, &resp); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(resp.GetChats()))
+	for id := range resp.GetChats() {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	infos := make([]model.ChatInfo, 0, len(ids))
+	for _, id := range ids {
+		chat := resp.GetChats()[id]
+		info := model.ChatInfo{
+			ID:          chat.GetId(),
+			Name:        chat.GetName(),
+			MemberCount: chat.GetMemberCount(),
+		}
+		if info.ID == "" {
+			info.ID = id
+		}
+		switch chat.GetType() {
+		case pbentities.Chat_GROUP, pbentities.Chat_TOPIC_GROUP:
+			info.Group = true
+		}
+		if info.Group && (chat.GetChatMode() == pbentities.Chat_THREAD || chat.GetChatMode() == pbentities.Chat_THREAD_V2 ||
+			chat.GetType() == pbentities.Chat_TOPIC_GROUP) {
+			info.TopicGroup = true
+		}
+		infos = append(infos, info)
+	}
+	return infos, nil
 }
 
 // ParsePutMessageResponse 用生成类型解码 cmd 5 响应，返回服务端确认的

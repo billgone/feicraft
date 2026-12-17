@@ -38,14 +38,63 @@ type SessionData struct {
 	SavedAt   time.Time         `json:"saved_at"`
 }
 
-// TextMessage is the only message kind supported by the Phase 0 web client.
-type TextMessage struct {
+// ChatType 对应 entities.Message.chat_type 与 entities.Chat.type 的会话形态
+// （0 未知 / 1 单聊 / 2 群聊 / 3 话题群）。模型层只保留普通整数，避免依赖
+// 生成的 protobuf 枚举。
+type ChatType int32
+
+const (
+	ChatTypeUnknown    ChatType = 0
+	ChatTypeP2P        ChatType = 1
+	ChatTypeGroup      ChatType = 2
+	ChatTypeTopicGroup ChatType = 3
+)
+
+// MessageStatus 对应 entities.Message.status（0 未知 / 1 正常 / 2 已删除 /
+// 3 已修改），供历史与撤回检测层后续使用。
+type MessageStatus int32
+
+const (
+	MessageStatusUnknown  MessageStatus = 0
+	MessageStatusNormal   MessageStatus = 1
+	MessageStatusDeleted  MessageStatus = 2
+	MessageStatusModified MessageStatus = 3
+)
+
+// Message is one received message with the display text (decoded text or a
+// non-text placeholder) plus the metadata the UI/history/mark-read layers
+// need. 字段号依据 docs/research/feishu-gateway-protocol.md §3.1。
+type Message struct {
 	ID        string    `json:"id"`
 	ChatID    string    `json:"chat_id"`
 	SenderID  string    `json:"sender_id"`
 	Text      string    `json:"text"`
 	CreatedAt time.Time `json:"created_at"`
 	P2P       bool      `json:"p2p"`
+	// ChatType 是会话形态；P2P 是它的便捷派生（ChatType==ChatTypeP2P）。
+	ChatType ChatType `json:"chat_type"`
+	// Position 是会话内递增序号（entities.Message.position=13），已读与
+	// 历史补拉以它为键。
+	Position int32 `json:"position"`
+	// Status 来自 entities.Message.status=6；删除/修改检测由后续层使用。
+	Status MessageStatus `json:"status"`
+	// RootID/ParentID/ThreadID 描述话题归属（root_id=8/parent_id=9/
+	// thread_id=20）。话题群里无 rootId 的非系统消息以自身 id 作为话题锚点。
+	RootID   string `json:"root_id,omitempty"`
+	ParentID string `json:"parent_id,omitempty"`
+	ThreadID string `json:"thread_id,omitempty"`
+	// AtMe 来自 PushMessagesRequest.messagesAtMe=9：本条消息是否 @ 我。
+	AtMe bool `json:"at_me"`
+}
+
+// ChatInfo is one conversation summary resolved via cmd 64
+// (chats.PullChatsByIdsRequest)。会话列表用它显示名称与形态。
+type ChatInfo struct {
+	ID          string
+	Name        string
+	Group       bool // type 为 GROUP/TOPIC_GROUP
+	TopicGroup  bool // chatMode 为 THREAD/THREAD_V2 或 type 为 TOPIC_GROUP
+	MemberCount int32
 }
 
 // ConnectionState is safe to display; it contains no endpoint query or credentials.
@@ -63,6 +112,6 @@ type ChatService interface {
 	Connect(ctx context.Context) error
 	Disconnect() error
 	SendText(ctx context.Context, chatID, text string) (string, error)
-	Messages() <-chan TextMessage
+	Messages() <-chan Message
 	State() ConnectionState
 }

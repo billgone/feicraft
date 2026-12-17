@@ -56,7 +56,7 @@ func TestSyntheticPushFrameRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	messages, err := ParseTextPushes(got.Payload)
+	messages, err := ParsePushMessages(got.Payload)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestMalformedWireFailsClosed(t *testing.T) {
 			t.Fatalf("accepted malformed frame %x", b)
 		}
 	}
-	if _, err := ParseTextPushes([]byte{0x0a, 0x02, 0x08, 0x01}); err == nil {
+	if _, err := ParsePushMessages([]byte{0x0a, 0x02, 0x08, 0x01}); err == nil {
 		t.Fatal("accepted malformed map message")
 	}
 }
@@ -165,16 +165,18 @@ func TestPutMessageResponseRejectsWrongCommand(t *testing.T) {
 	}
 }
 
-func TestParseTextPushesOnlyAcceptsP2PText(t *testing.T) {
+// P1 接收广度后：群聊/话题群文本与非文本占位都会解码（见
+// push_messages_test.go）；这里保留手写 wire 夹具侧的边界断言——未知会话
+// 形态的消息仍被忽略，不误报为消息。
+func TestParsePushMessagesIgnoresUnknownChatShapeWireFixture(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		msgType  int32
 		chatType int32
 		want     int
 	}{
-		{name: "p2p text", msgType: MessageText, chatType: ChatP2P, want: 1},
-		{name: "group text", msgType: MessageText, chatType: 2, want: 0},
-		{name: "p2p image", msgType: 5, chatType: ChatP2P, want: 0},
+		{name: "未知会话形态文本", msgType: MessageText, chatType: 0, want: 0},
+		{name: "未知会话形态图片", msgType: 5, chatType: 0, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var content []byte
@@ -191,7 +193,7 @@ func TestParseTextPushesOnlyAcceptsP2PText(t *testing.T) {
 			entry = appendStringField(entry, 1, "om_synthetic")
 			entry = appendBytesField(entry, 2, message)
 			payload := appendBytesField(nil, 1, entry)
-			messages, err := ParseTextPushes(payload)
+			messages, err := ParsePushMessages(payload)
 			if err != nil || len(messages) != tc.want {
 				t.Fatalf("messages = %+v, err = %v; want %d", messages, err, tc.want)
 			}
@@ -277,7 +279,7 @@ func TestFramePayloadDecompressesGzipAndZlib(t *testing.T) {
 			if got.SID != "sid_z" || got.Command != CommandPush {
 				t.Fatalf("packet = %+v", got)
 			}
-			messages, err := ParseTextPushes(got.Payload)
+			messages, err := ParsePushMessages(got.Payload)
 			if err != nil || len(messages) != 1 || messages[0].Text != "hello from synthetic frame" {
 				t.Fatalf("messages = %+v, err = %v", messages, err)
 			}

@@ -34,8 +34,10 @@ type Client interface {
 	Run(context.Context) error
 	Disconnect() error
 	SendText(context.Context, string, string) (string, error)
-	Messages() <-chan coremodel.TextMessage
+	Messages() <-chan coremodel.Message
 	State() coremodel.ConnectionState
+	// PullChats 经 cmd 64 拉会话详情，用于解析会话列表显示名。
+	PullChats(context.Context, []string) ([]coremodel.ChatInfo, error)
 }
 
 // ControllerConfig accepts explicit adapters. NewServiceController supplies the
@@ -57,6 +59,34 @@ type State struct {
 	SignedIn     bool
 	Connection   coremodel.ConnectionState
 	ActiveChatID string
+	// Chats 是会话列表快照（按最近活动排序），供原生聊天列表栏渲染。
+	Chats []ChatEntry
+}
+
+// ChatEntry 是会话列表里一行会话的展示快照。Name 未解析前回退显示会话 id。
+type ChatEntry struct {
+	ID          string
+	Name        string
+	LastMessage string
+	Unread      int
+	Active      bool
+	// AtMe 表示最后一条消息是否 @ 我（供列表 @ 徽标）。
+	AtMe bool
+}
+
+// maxChatLogLines 限制每个会话保留的展示行与消息记录条数，避免长会话在
+// 内存里无限增长。
+const maxChatLogLines = 200
+
+// chatRecord 是一个会话在控制器内的登记项：展示名（未解析前回退会话 id）、
+// 展示行、收到的消息记录（含元数据）、未读数与末条 @我 标记。
+type chatRecord struct {
+	name        string
+	lines       []string
+	log         []coremodel.Message
+	lastMessage string
+	unread      int
+	atMe        bool
 }
 
 // Controller serializes session and presentation transitions. Network work runs
@@ -76,6 +106,11 @@ type Controller struct {
 	client     Client
 	closed     bool
 	connecting bool
+	// chats 是会话注册表；chatOrder 按最近活动排序（索引 0 最新）。
+	chats         map[string]*chatRecord
+	chatOrder     []string
+	resolvedNames map[string]string
+	resolving     map[string]bool
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -83,7 +118,10 @@ func NewController(cfg ControllerConfig) *Controller {
 	c := &Controller{
 		auth: cfg.Authenticator, factory: cfg.NewClient, onChange: cfg.OnChange,
 		ctx: ctx, cancel: cancel,
-		state: State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
+		state:         State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
+		chats:         map[string]*chatRecord{},
+		resolvedNames: map[string]string{},
+		resolving:     map[string]bool{},
 	}
 	return c
 }
@@ -137,8 +175,120 @@ func (c *Controller) changed() {
 func (c *Controller) update(change func(*State)) {
 	c.mu.Lock()
 	change(&c.state)
+	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()
+}
+
+// commitLocked 把会话注册表投影进 State.Chats（按最近活动排序）。
+func (c *Controller) commitLocked() {
+	entries := make([]ChatEntry, 0, len(c.chatOrder))
+	for _, id := range c.chatOrder {
+		rec, ok := c.chats[id]
+		if !ok {
+			continue
+		}
+		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
+			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe})
+	}
+	c.state.Chats = entries
+}
+
+// resetChatsLocked 清空会话注册表（新会话安装或退出登录时）。
+func (c *Controller) resetChatsLocked() {
+	c.chats = map[string]*chatRecord{}
+	c.chatOrder = nil
+	c.resolvedNames = map[string]string{}
+	c.resolving = map[string]bool{}
+	c.state.Chats = nil
+}
+
+// chatLocked 取（或建）会话登记项；新登记项以已缓存名称（否则回退会话 id）
+// 命名，并移到最近活动首位。
+func (c *Controller) chatLocked(id string) *chatRecord {
+	rec, ok := c.chats[id]
+	if ok {
+		return rec
+	}
+	name := id
+	if cached, resolved := c.resolvedNames[id]; resolved && cached != "" {
+		name = cached
+	}
+	rec = &chatRecord{name: name}
+	c.chats[id] = rec
+	c.touchChatLocked(id)
+	return rec
+}
+
+// touchChatLocked 把会话移到最近活动首位。
+func (c *Controller) touchChatLocked(id string) {
+	for i, v := range c.chatOrder {
+		if v == id {
+			copy(c.chatOrder[1:i+1], c.chatOrder[:i])
+			c.chatOrder[0] = id
+			return
+		}
+	}
+	c.chatOrder = append([]string{id}, c.chatOrder...)
+}
+
+// appendBounded 追加一行并裁剪到 maxChatLogLines。
+func appendBounded(lines []string, line string) []string {
+	lines = append(lines, line)
+	if len(lines) > maxChatLogLines {
+		lines = lines[len(lines)-maxChatLogLines:]
+	}
+	return lines
+}
+
+// transcriptOf 把会话展示行渲染为消息区文本；空会话显示占位文案。
+func transcriptOf(lines []string) string {
+	if len(lines) == 0 {
+		return initialTranscript
+	}
+	return strings.Join(lines, "\n")
+}
+
+// scheduleChatResolveLocked 为未解析名称的会话安排一次 cmd 64 名称解析；
+// 并发去重，解析结果（含空名）缓存避免重复请求。
+func (c *Controller) scheduleChatResolveLocked(id string, client Client) {
+	if _, resolved := c.resolvedNames[id]; resolved || c.resolving[id] {
+		return
+	}
+	c.resolving[id] = true
+	go c.resolveChat(id, client)
+}
+
+func (c *Controller) resolveChat(id string, client Client) {
+	if c.ctx.Err() != nil {
+		c.mu.Lock()
+		delete(c.resolving, id)
+		c.mu.Unlock()
+		return
+	}
+	infos, err := client.PullChats(c.ctx, []string{id})
+	name := ""
+	if err == nil {
+		for _, info := range infos {
+			if info.ID == id {
+				name = strings.TrimSpace(info.Name)
+			}
+		}
+	}
+	c.mu.Lock()
+	delete(c.resolving, id)
+	if err == nil {
+		// 名称解析成功即缓存（空名也缓存，回退显示 id），避免重复拉取。
+		c.resolvedNames[id] = name
+		if rec, ok := c.chats[id]; ok && name != "" {
+			rec.name = name
+		}
+		c.commitLocked()
+	}
+	c.mu.Unlock()
+	if err == nil && name != "" {
+		c.changed()
+	}
 }
 
 // Restore loads and validates persisted credentials without starting a session.
@@ -216,6 +366,8 @@ func (c *Controller) install(data coremodel.SessionData) error {
 	c.state.Status = "Signed in. Connect when ready."
 	c.state.Connection = coremodel.Disconnected
 	c.state.ActiveChatID = ""
+	c.state.Transcript = initialTranscript
+	c.resetChatsLocked()
 	c.mu.Unlock()
 	c.changed()
 	go c.consume(client)
@@ -252,18 +404,66 @@ func (c *Controller) consume(client Client) {
 			}
 			state := client.State()
 			if msg.ChatID != "" {
-				c.state.ActiveChatID = msg.ChatID
+				rec := c.chatLocked(msg.ChatID)
+				rec.log = append(rec.log, msg)
+				if len(rec.log) > maxChatLogLines {
+					rec.log = rec.log[len(rec.log)-maxChatLogLines:]
+				}
+				rec.lines = appendBounded(rec.lines, msg.SenderID+": "+msg.Text)
+				rec.lastMessage = msg.Text
+				rec.atMe = msg.AtMe
+				c.touchChatLocked(msg.ChatID)
+				// 首条消息或当前会话的新消息：跟随为活动会话并渲染；其余
+				// 会话只计未读，不打断当前视图。
+				if c.state.ActiveChatID == "" || c.state.ActiveChatID == msg.ChatID {
+					c.state.ActiveChatID = msg.ChatID
+					c.state.Transcript = transcriptOf(rec.lines)
+				} else {
+					rec.unread++
+				}
+				c.scheduleChatResolveLocked(msg.ChatID, client)
 			}
-			prefix := ""
-			if c.state.Transcript != initialTranscript {
-				prefix = c.state.Transcript + "\n"
-			}
-			c.state.Transcript = prefix + msg.SenderID + ": " + msg.Text
 			c.state.Connection = state
+			c.commitLocked()
 			c.mu.Unlock()
 			c.changed()
 		}
 	}
+}
+
+// SelectChat 把会话切换为活动会话：清零未读并把消息区渲染成该会话的记录。
+func (c *Controller) SelectChat(chatID string) error {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return errors.New("chat ID is required")
+	}
+	c.mu.Lock()
+	rec, ok := c.chats[chatID]
+	if ok {
+		rec.unread = 0
+		c.state.Transcript = transcriptOf(rec.lines)
+	} else {
+		c.state.Transcript = initialTranscript
+	}
+	c.state.ActiveChatID = chatID
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+	return nil
+}
+
+// ChatMessages 返回一个会话收到的消息记录副本（含元数据），供历史与
+// 话题展示层使用。
+func (c *Controller) ChatMessages(chatID string) []coremodel.Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.chats[chatID]
+	if !ok {
+		return nil
+	}
+	out := make([]coremodel.Message, len(rec.log))
+	copy(out, rec.log)
+	return out
 }
 
 // Connect creates a fresh protocol client because Disconnect is terminal for a
@@ -394,16 +594,20 @@ func (c *Controller) Send(ctx context.Context) error {
 		c.update(func(s *State) { s.Busy = false; s.Status = "Message was not sent." })
 		return errors.New("message was not sent")
 	}
-	c.update(func(s *State) {
-		prefix := ""
-		if s.Transcript != initialTranscript {
-			prefix = s.Transcript + "\n"
-		}
-		s.Transcript = prefix + "You: " + text
-		s.Draft = ""
-		s.Busy = false
-		s.Status = "Message sent."
-	})
+	c.mu.Lock()
+	// 发送记录也进入该会话的展示行与列表末条，保持与收到的消息一致。
+	rec := c.chatLocked(chatID)
+	rec.lines = appendBounded(rec.lines, "You: "+text)
+	rec.lastMessage = text
+	rec.atMe = false
+	c.touchChatLocked(chatID)
+	c.state.Transcript = transcriptOf(rec.lines)
+	c.state.Draft = ""
+	c.state.Busy = false
+	c.state.Status = "Message sent."
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
 	return nil
 }
 
@@ -449,6 +653,7 @@ func (c *Controller) SignOut(ctx context.Context) error {
 	c.state.Transcript = initialTranscript
 	c.state.Draft = ""
 	c.state.ActiveChatID = ""
+	c.resetChatsLocked()
 	c.state.Status = "Signed out."
 	c.mu.Unlock()
 	c.changed()

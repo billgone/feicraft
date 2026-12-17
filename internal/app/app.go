@@ -71,6 +71,29 @@ type nativeState struct {
 	signedIn  bool
 	connected bool
 	hasChat   bool
+	chats     []uimodel.ChatEntry
+}
+
+// activeChatName 返回活动会话的显示名；未知或无活动会话返回空串。
+func activeChatName(s nativeState) string {
+	for _, chat := range s.chats {
+		if chat.Active {
+			return chat.Name
+		}
+	}
+	return ""
+}
+
+// chatListLabel 渲染会话列表一行的文案：名称 + 未读数 + @我 徽标。
+func chatListLabel(chat uimodel.ChatEntry) string {
+	label := chat.Name
+	if chat.Unread > 0 {
+		label += fmt.Sprintf(" (%d)", chat.Unread)
+	}
+	if chat.AtMe {
+		label += " @"
+	}
+	return label
 }
 
 // App is the native application shell. Its controller can run headlessly in tests.
@@ -126,6 +149,7 @@ func (a *App) refresh(state uimodel.State) {
 		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
 		busy: state.Busy, signedIn: state.SignedIn,
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
+		chats: state.Chats,
 	}
 	a.stateMu.Unlock()
 	a.windowMu.RLock()
@@ -168,6 +192,9 @@ func (a *App) connectNow()    { go func() { _ = a.controller.Connect(context.Bac
 func (a *App) disconnectNow() { go func() { _ = a.controller.Disconnect() }() }
 func (a *App) sendNow()       { go func() { _ = a.controller.Send(context.Background()) }() }
 func (a *App) signOutNow()    { go func() { _ = a.controller.SignOut(context.Background()) }() }
+
+// selectChatNow 响应聊天列表点击，切换活动会话。
+func (a *App) selectChatNow(chatID string) { go func() { _ = a.controller.SelectChat(chatID) }() }
 
 // Run starts MyGo's native event loop. It must be called by the main goroutine.
 func (a *App) Run() error {
@@ -213,20 +240,42 @@ func (a *App) view(c *ui.Context) {
 		})
 		ui.Text(c, state.identity).FontSize(12).TextColor(theme.TextMuted)
 		ui.Text(c, state.status).FontSize(12).TextColor(theme.TextMuted)
-		ui.TextArea(c, &state.messages).ReadOnly(true).Role(ui.RoleStatus).Label(state.messages).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
-		ui.Row(c).Gap(8).Children(func() {
-			draft := state.draft
-			input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
-			if input.Changed() {
-				_ = a.controller.SetDraft(draft)
-			}
-			if input.Submitted() {
-				a.sendNow()
-			}
-			if ui.PrimaryButton(c, "Send").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
-				a.sendNow()
-			}
+		ui.Row(c).Grow(1).Gap(12).Children(func() {
+			// 会话列表栏：点击切换活动会话。
+			ui.Column(c).Width(220).Padding(8).Gap(4).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
+				ui.Text(c, "Chats").FontSize(12).TextColor(theme.TextMuted)
+				if len(state.chats) == 0 {
+					ui.Text(c, "No conversations yet.").FontSize(12).TextColor(theme.TextMuted)
+				}
+				for _, chat := range state.chats {
+					if ui.Button(c, chatListLabel(chat)).Clicked() {
+						a.selectChatNow(chat.ID)
+					}
+				}
+			})
+			// 会话窗格：头部显示活动会话名，下面是消息区与输入行。
+			ui.Column(c).Grow(1).Gap(8).Children(func() {
+				header := activeChatName(state)
+				if header == "" {
+					header = "Select a conversation"
+				}
+				ui.Text(c, header).FontSize(16).FontWeight(600)
+				ui.TextArea(c, &state.messages).ReadOnly(true).Role(ui.RoleStatus).Label(state.messages).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
+				ui.Row(c).Gap(8).Children(func() {
+					draft := state.draft
+					input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
+					if input.Changed() {
+						_ = a.controller.SetDraft(draft)
+					}
+					if input.Submitted() {
+						a.sendNow()
+					}
+					if ui.PrimaryButton(c, "Send").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+						a.sendNow()
+					}
+				})
+			})
 		})
-		ui.Textf(c, "Native GPU UI · %s/%s · P2P text only · QR sign-in", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
+		ui.Textf(c, "Native GPU UI · %s/%s · QR sign-in", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
 	})
 }
