@@ -14,6 +14,16 @@ import (
 	goproto "google.golang.org/protobuf/proto"
 )
 
+func TestChatInfosFromChatsUsesMapKeyFallback(t *testing.T) {
+	infos := ChatInfosFromChats(map[string]*pbentities.Chat{
+		"oc_b": {Name: goproto.String("乙")},
+		"oc_a": {Id: goproto.String("oc_a"), Name: goproto.String("甲")},
+	})
+	if len(infos) != 2 || infos[0].ID != "oc_a" || infos[1].ID != "oc_b" {
+		t.Fatalf("会话概要顺序或映射键回退错误: %#v", infos)
+	}
+}
+
 func TestParsePullChatsByIdsResponseMapsChatInfo(t *testing.T) {
 	resp := &pbchats.PullChatsByIdsResponse{
 		Chats: map[string]*pbentities.Chat{

@@ -1,0 +1,455 @@
+package feishu
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbpan "github.com/qiangyt/FeiCraft/internal/pb/pan/pan"
+	"github.com/qiangyt/FeiCraft/internal/proto"
+	goproto "google.golang.org/protobuf/proto"
+)
+
+type actionExchange struct {
+	command  int32
+	payload  []byte
+	validate func(*testing.T, []byte)
+}
+
+type actionReply struct {
+	command int32
+	message goproto.Message
+}
+
+func actionGateway(t *testing.T, exchanges []actionExchange, replies []actionReply) *Client {
+	t.Helper()
+	if len(exchanges) != len(replies) {
+		t.Fatal("测试夹具的请求与响应数量不一致")
+	}
+	index := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if index >= len(exchanges) {
+			t.Errorf("出现第 %d 个未预期的网关请求", index+1)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		want := exchanges[index]
+		reply := replies[index]
+		index++
+		if got := r.Header.Get("X-Command"); got != fmt.Sprint(want.command) {
+			t.Errorf("X-Command = %q, 期望 %d", got, want.command)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("读取请求失败: %v", err)
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		packet, err := proto.ParsePacket(body)
+		if err != nil {
+			t.Errorf("解析 Packet 失败: %v", err)
+			http.Error(w, "bad packet", http.StatusBadRequest)
+			return
+		}
+		if packet.Command != want.command || (want.payload != nil && !bytes.Equal(packet.Payload, want.payload)) || (want.payload == nil && want.validate == nil) {
+			t.Errorf("第 %d 次请求 cmd/payload = %d/%x, 期望 %d/%x", index, packet.Command, packet.Payload, want.command, want.payload)
+		}
+		if want.validate != nil {
+			want.validate(t, packet.Payload)
+		}
+		payload, err := goproto.Marshal(reply.message)
+		if err != nil {
+			t.Errorf("序列化测试响应失败: %v", err)
+			http.Error(w, "bad reply", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(proto.MarshalPacket(proto.Packet{Command: reply.command, Payload: payload}))
+	}))
+	t.Cleanup(func() {
+		server.Close()
+		if index != len(exchanges) {
+			t.Errorf("网关调用次数 = %d, 期望 %d", index, len(exchanges))
+		}
+	})
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, GatewayURL: server.URL + "/im/gateway/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func mustActionMarshal(t *testing.T, message goproto.Message) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+func actionPutRequest(t *testing.T, payload []byte) *pbmessages.PutMessageRequest {
+	t.Helper()
+	var request pbmessages.PutMessageRequest
+	if err := goproto.Unmarshal(payload, &request); err != nil {
+		t.Errorf("解析 PutMessageRequest 失败: %v", err)
+	}
+	return &request
+}
+
+func actionPutReply(t *testing.T, id string) actionReply {
+	t.Helper()
+	return actionReply{command: proto.CommandPutMessage, message: &pbmessages.PutMessageResponse{
+		Message: &pbentities.Message{Id: goproto.String(id)},
+	}}
+}
+
+func TestSendTextWithOptionsReplyQuoteAndMentions(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: proto.CommandPutMessage, validate: func(t *testing.T, payload []byte) {
+		request := actionPutRequest(t, payload)
+		if request.GetRootId() != "om_root" || request.GetParentId() != "om_root" || request.GetIsReplyInThread() {
+			t.Errorf("引用回复字段 root=%q parent=%q inThread=%v", request.GetRootId(), request.GetParentId(), request.GetIsReplyInThread())
+		}
+		if !reflect.DeepEqual(request.GetAtUserIdList(), []int64{42}) {
+			t.Errorf("at_user_id_list = %v", request.GetAtUserIdList())
+		}
+		rich := request.GetContent().GetRichText()
+		if len(rich.GetAtIds()) != 1 || len(rich.GetElementIds()) != 2 {
+			t.Errorf("富文本 @ 元素 atIds=%v elementIds=%v", rich.GetAtIds(), rich.GetElementIds())
+		}
+	}}}, []actionReply{actionPutReply(t, "om_reply")})
+	replyInThread := false
+	id, err := client.SendTextWithOptions(context.Background(), "oc_chat", "你好", SendTextOptions{
+		RootID: "om_root", Quote: true, AtUserIDs: []int64{42}, ReplyInThread: &replyInThread,
+	})
+	if err != nil || id != "om_reply" {
+		t.Fatalf("发送引用回复 id = %q, err = %v", id, err)
+	}
+}
+
+func TestSendTextWithOptionsMarkdownPostTree(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: proto.CommandPutMessage, validate: func(t *testing.T, payload []byte) {
+		request := actionPutRequest(t, payload)
+		if request.GetType() != pbentities.Message_POST || request.GetContent().GetRichText() == nil {
+			t.Fatalf("markdown 请求 type=%v content=%v", request.GetType(), request.GetContent())
+		}
+		rich := request.GetContent().GetRichText()
+		if rich.GetInnerText() == "" || rich.GetElements() == nil || rich.GetVersion() != 1 || len(rich.GetElementIds()) != 2 || len(rich.GetAtIds()) != 1 {
+			t.Errorf("POST 富文本缺少必填字段: %v", rich)
+		}
+		root := rich.GetElements().GetDictionary()[rich.GetElementIds()[0]]
+		if root.GetTag() != pbentities.RichTextElement_DOCS || len(root.GetChildIds()) < 2 {
+			t.Errorf("DOCS 根节点 = %v", root)
+		}
+		tags := map[pbentities.RichTextElement_Tag]bool{}
+		for _, element := range rich.GetElements().GetDictionary() {
+			tags[element.GetTag()] = true
+		}
+		for _, tag := range []pbentities.RichTextElement_Tag{pbentities.RichTextElement_H1, pbentities.RichTextElement_P, pbentities.RichTextElement_B, pbentities.RichTextElement_CODE} {
+			if !tags[tag] {
+				t.Errorf("markdown 富文本缺少标签 %v", tag)
+			}
+		}
+		encoded, _ := goproto.Marshal(rich)
+		if !bytes.Contains(encoded, []byte("粗体")) || !bytes.Contains(encoded, []byte("代码")) {
+			t.Error("markdown 富文本丢失正文")
+		}
+	}}}, []actionReply{actionPutReply(t, "om_post")})
+	if _, err := client.SendTextWithOptions(context.Background(), "oc_chat", "# 标题\n\n**粗体** 与 `代码`", SendTextOptions{Markdown: true, AtUserIDs: []int64{42}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRecallMessageValidatesCommandAndResponse(t *testing.T) {
+	request := &pbmessages.DeleteMessageRequest{Id: goproto.String("om_recall")}
+	client := actionGateway(t,
+		[]actionExchange{{command: 9, payload: mustActionMarshal(t, request)}},
+		[]actionReply{{command: 9, message: &pbmessages.DeleteMessageResponse{Message: goproto.String("ok")}}})
+	if err := client.RecallMessage(context.Background(), "om_recall"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestForwardMessageSingleAndMerge(t *testing.T) {
+	t.Run("逐条转发", func(t *testing.T) {
+		client := actionGateway(t, []actionExchange{{command: 51, validate: func(t *testing.T, payload []byte) {
+			var request pbmessages.PutTransmitMessageRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Error(err)
+			}
+			if request.GetMessageId() != "om_source" || !reflect.DeepEqual(request.GetChatIds(), []string{"oc_b"}) || len(request.GetCids()["oc_b"]) != 10 {
+				t.Errorf("逐条转发请求 = %v", &request)
+			}
+		}}}, []actionReply{{command: 51, message: &pbmessages.PutTransmitMessageResponse{
+			Messages: map[string]*pbentities.Message{"oc_b": {Id: goproto.String("om_b")}},
+		}}})
+		got, err := client.ForwardMessage(context.Background(), "om_source", []string{"oc_b"}, false, "")
+		if err != nil || !reflect.DeepEqual(got, map[string]string{"oc_b": "om_b"}) {
+			t.Fatalf("逐条转发结果 = %#v, err = %v", got, err)
+		}
+	})
+	t.Run("合并转发线程回落", func(t *testing.T) {
+		client := actionGateway(t, []actionExchange{{command: 1201, validate: func(t *testing.T, payload []byte) {
+			var request pbmessages.PutMergeForwardMessageRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Error(err)
+			}
+			if !reflect.DeepEqual(request.GetMessageIds(), []string{"om_source"}) || !reflect.DeepEqual(request.GetToChatIds(), []string{"oc_b"}) || request.GetType() != pbmessages.PutMergeForwardMessageRequest_MESSAGE || request.GetLocale() != "zh_CN" || len(request.GetCids()["oc_b"]) != 10 {
+				t.Errorf("合并转发请求 = %v", &request)
+			}
+		}}}, []actionReply{{command: 1201, message: &pbmessages.PutMergeForwardMessageResponse{
+			ThreadMessages: map[string]*pbmessages.ForwardResponseInfo{"oc_b": {
+				Message: &pbentities.Message{Id: goproto.String("om_merge")},
+			}},
+		}}})
+		got, err := client.ForwardMessage(context.Background(), "om_source", []string{"oc_b"}, true, "zh_CN")
+		if err != nil || got["oc_b"] != "om_merge" {
+			t.Fatalf("合并转发结果 = %#v, err = %v", got, err)
+		}
+	})
+}
+
+func TestMarkReadUsesChatPositionAndMessageIDs(t *testing.T) {
+	request := &pbmessages.PutReadMessagesRequest{
+		ChatId: goproto.String("oc_chat"), MessageIds: []string{"om_a", "om_b"}, MaxPosition: goproto.Int32(17),
+	}
+	client := actionGateway(t,
+		[]actionExchange{{command: 40, payload: mustActionMarshal(t, request)}},
+		[]actionReply{{command: 40, message: &pbmessages.PutReadMessagesResponse{ReadPosition: goproto.Int32(17)}}})
+	result, err := client.MarkRead(context.Background(), "oc_chat", 17, []string{"om_a", "om_b"})
+	if err != nil || result.GetReadPosition() != 17 {
+		t.Fatalf("已读结果 = %v, err = %v", result, err)
+	}
+}
+
+func TestPullHistoryBatchesFiftyAndOrdersGeneratedMessages(t *testing.T) {
+	positions := make([]int32, 0, 101)
+	for i := int32(101); i >= 1; i-- {
+		positions = append(positions, i)
+	}
+	var exchanges []actionExchange
+	var replies []actionReply
+	for start := 0; start < len(positions); start += 50 {
+		end := start + 50
+		if end > len(positions) {
+			end = len(positions)
+		}
+		batch := make([]int32, end-start)
+		for i := start; i < end; i++ {
+			batch[i-start] = positions[len(positions)-1-i]
+		}
+		request := &pbmessages.PullMessagesByPositionsRequest{
+			ChatId: goproto.String("oc_chat"), Positions: batch, NeedNextPosition: goproto.Bool(true),
+		}
+		exchanges = append(exchanges, actionExchange{command: 43, payload: mustActionMarshal(t, request)})
+		response := &pbmessages.PullMessagesByPositionsResponse{Messages: map[int32]*pbentities.Message{}}
+		for i, position := range batch {
+			response.Messages[position] = &pbentities.Message{Id: goproto.String(fmt.Sprintf("om_%d", position))}
+			if i == len(batch)-1 {
+				response.HasMore = goproto.Bool(start+50 < len(positions))
+				response.NextPosition = goproto.Int32(position - 1)
+			}
+		}
+		replies = append(replies, actionReply{command: 43, message: response})
+	}
+	client := actionGateway(t, exchanges, replies)
+	page, err := client.PullHistory(context.Background(), "oc_chat", positions, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Messages) != 101 || page.HasMore || page.NextPosition != 100 {
+		t.Fatalf("历史页消息数=%d, hasMore=%v, next=%d", len(page.Messages), page.HasMore, page.NextPosition)
+	}
+	for i, message := range page.Messages {
+		if got, want := message.GetPosition(), int32(i+1); got != want {
+			t.Fatalf("第 %d 条 position = %d, 期望 %d", i, got, want)
+		}
+	}
+}
+
+func TestCreateP2PAndGroupChat(t *testing.T) {
+	t.Run("P2P", func(t *testing.T) {
+		client := actionGateway(t,
+			[]actionExchange{{command: 13, validate: func(t *testing.T, payload []byte) {
+				var request pbchats.PutChatRequest
+				if err := goproto.Unmarshal(payload, &request); err != nil {
+					t.Error(err)
+				}
+				if request.GetType() != pbentities.Chat_P2P || !reflect.DeepEqual(request.GetChatterIds(), []string{"ou_user"}) || len(request.GetCid()) != 10 {
+					t.Errorf("P2P 创建请求 = %v", &request)
+				}
+			}}},
+			[]actionReply{{command: 13, message: &pbchats.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_p2p"), Type: pbentities.Chat_P2P.Enum()}}}})
+		chat, err := client.CreateP2PChat(context.Background(), "ou_user")
+		if err != nil || chat.GetId() != "oc_p2p" {
+			t.Fatalf("P2P 会话 = %v, err = %v", chat, err)
+		}
+	})
+	t.Run("群聊", func(t *testing.T) {
+		client := actionGateway(t,
+			[]actionExchange{{command: 13, validate: func(t *testing.T, payload []byte) {
+				var request pbchats.PutChatRequest
+				if err := goproto.Unmarshal(payload, &request); err != nil {
+					t.Error(err)
+				}
+				if request.GetType() != pbentities.Chat_GROUP || !reflect.DeepEqual(request.GetUserIds(), []string{"ou_a", "ou_b"}) || request.GetGroupName() != "测试群" || len(request.GetCid()) != 10 {
+					t.Errorf("群聊创建请求 = %v", &request)
+				}
+			}}},
+			[]actionReply{{command: 13, message: &pbchats.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_group"), Type: pbentities.Chat_GROUP.Enum()}}}})
+		chat, err := client.CreateGroupChat(context.Background(), "测试群", []string{"ou_a", "ou_b"})
+		if err != nil || chat.GetId() != "oc_group" {
+			t.Fatalf("群聊 = %v, err = %v", chat, err)
+		}
+	})
+}
+
+func TestGetChatsByIdsUsesGeneratedChatEntities(t *testing.T) {
+	request := &pbchats.PullChatsByIdsRequest{ChatIds: []string{"oc_a", "oc_b"}}
+	client := actionGateway(t,
+		[]actionExchange{{command: 64, payload: mustActionMarshal(t, request)}},
+		[]actionReply{{command: 64, message: &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{
+			"oc_a": {Id: goproto.String("oc_a"), Name: goproto.String("甲")},
+			"oc_b": {Id: goproto.String("oc_b"), Name: goproto.String("乙")},
+		}}}})
+	chats, err := client.GetChatsByIds(context.Background(), []string{"oc_b", "oc_a", "oc_a"})
+	if err != nil || len(chats) != 2 || chats["oc_a"].GetName() != "甲" || chats["oc_b"].GetName() != "乙" {
+		t.Fatalf("会话映射 = %#v, err = %v", chats, err)
+	}
+}
+
+func TestGatewayActionsRejectWrongCommandAndInvalidIDs(t *testing.T) {
+	client := actionGateway(t,
+		[]actionExchange{{command: 9, payload: mustActionMarshal(t, &pbmessages.DeleteMessageRequest{Id: goproto.String("om_x")})}},
+		[]actionReply{{command: 51, message: &pbmessages.DeleteMessageResponse{Message: goproto.String("ok")}}})
+	if err := client.RecallMessage(context.Background(), "om_x"); err == nil {
+		t.Fatal("错误 cmd 的撤回响应不应成功")
+	}
+	client = actionGateway(t, []actionExchange{{command: 51, validate: func(t *testing.T, payload []byte) {
+		var request pbmessages.PutTransmitMessageRequest
+		if err := goproto.Unmarshal(payload, &request); err != nil || request.GetMessageId() != "om_x" {
+			t.Errorf("错误 ID 测试请求 = %v, err=%v", &request, err)
+		}
+	}}}, []actionReply{{command: 51, message: &pbmessages.PutTransmitMessageResponse{
+		Messages: map[string]*pbentities.Message{"oc_b": {Id: goproto.String("-1")}},
+	}}})
+	if _, err := client.ForwardMessage(context.Background(), "om_x", []string{"oc_b"}, false, ""); err == nil {
+		t.Fatal("负数转发消息 ID 不应成功")
+	}
+}
+
+func TestUploadImageMultipartAndKeyValidation(t *testing.T) {
+	client := actionGateway(t, nil, nil)
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/api/image" || r.Method != http.MethodPost {
+			t.Errorf("图片上传路径/方法 = %s %s", r.Method, r.URL.Path)
+		}
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("解析图片表单失败: %v", err)
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		file, header, err := r.FormFile("image")
+		if err != nil || header.Filename != "pixel.png" {
+			t.Errorf("图片表单字段错误: %v, %#v", err, header)
+			http.Error(w, "bad image", http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		data, _ := io.ReadAll(file)
+		if !bytes.Equal(data, []byte("png-data")) {
+			t.Errorf("图片字节 = %q", data)
+		}
+		_, _ = w.Write(mustActionMarshal(t, &pbpan.PutFileResponse{Key: goproto.String("img_key")}))
+	}))
+	defer server.Close()
+	client.gatewayURL = server.URL + "/im/gateway/"
+	key, err := client.UploadImage(context.Background(), []byte("png-data"), "pixel.png")
+	if err != nil || key != "img_key" || requests != 1 {
+		t.Fatalf("图片 key = %q, requests=%d, err=%v", key, requests, err)
+	}
+}
+
+func TestUploadFileCreatePartsCompleteAndChecksumValidation(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), uploadPartSize+3)
+	client := actionGateway(t, nil, nil)
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		wantPath := []string{"/upload/create", "/upload/part", "/upload/part", "/upload/complete"}[requests-1]
+		if r.URL.Path != wantPath {
+			t.Errorf("第 %d 次上传路径 = %q, 期望 %q", requests, r.URL.Path, wantPath)
+		}
+		body, _ := io.ReadAll(r.Body)
+		switch requests {
+		case 1:
+			var request pbpan.CreateFileUploadRequest
+			if err := goproto.Unmarshal(body, &request); err != nil || request.GetFileName() != "data.bin" || request.GetFileSize() != int64(len(data)) {
+				t.Errorf("创建上传请求 = %v, err=%v", &request, err)
+			}
+			_, _ = w.Write(mustActionMarshal(t, &pbpan.CreateFileUploadResponse{UploadId: goproto.String("upload_key")}))
+		case 2, 3:
+			part := requests - 1
+			if r.URL.Query().Get("upload_id") != "upload_key" || r.URL.Query().Get("part_id") != fmt.Sprint(part) {
+				t.Errorf("分块查询参数 = %s", r.URL.RawQuery)
+			}
+			start := (part - 1) * uploadPartSize
+			end := start + uploadPartSize
+			if end > len(data) {
+				end = len(data)
+			}
+			if !bytes.Equal(body, data[start:end]) {
+				t.Errorf("第 %d 块字节不匹配", part)
+			}
+			response := &pbpan.UploadFilePartResponse{PartId: goproto.Uint32(uint32(part)), Crc32: goproto.Uint32(crc32ForActionTest(data[start:end]))}
+			_, _ = w.Write(mustActionMarshal(t, response))
+		case 4:
+			var request pbpan.CompleteFileUploadRequest
+			if err := goproto.Unmarshal(body, &request); err != nil || request.GetUploadId() != "upload_key" || request.GetFileName() != "data.bin" || len(request.GetPartToCrc32()) != 2 {
+				t.Errorf("完成上传请求 = %v, err=%v", &request, err)
+			}
+			_, _ = w.Write(mustActionMarshal(t, &pbpan.CompleteFileUploadResponse{Code: pbpan.CompleteFileUploadResponse_SUCCESS.Enum()}))
+		}
+	}))
+	defer server.Close()
+	client.gatewayURL = server.URL + "/im/gateway/"
+	result, err := client.UploadFile(context.Background(), UploadFileRequest{FileName: "data.bin", Data: data})
+	if err != nil || result.Key != "upload_key" || result.Size != int64(len(data)) || requests != 4 {
+		t.Fatalf("文件上传结果 = %#v, requests=%d, err=%v", result, requests, err)
+	}
+}
+
+func TestUploadFileRejectsChecksumMismatch(t *testing.T) {
+	client := actionGateway(t, nil, nil)
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		switch requests {
+		case 1:
+			_, _ = w.Write(mustActionMarshal(t, &pbpan.CreateFileUploadResponse{UploadId: goproto.String("upload_key")}))
+		case 2:
+			_, _ = w.Write(mustActionMarshal(t, &pbpan.UploadFilePartResponse{PartId: goproto.Uint32(1), Crc32: goproto.Uint32(0)}))
+		default:
+			t.Error("校验失败后不应调用 complete")
+		}
+	}))
+	defer server.Close()
+	client.gatewayURL = server.URL + "/im/gateway/"
+	if _, err := client.UploadFile(context.Background(), UploadFileRequest{FileName: "data.bin", Data: []byte("not empty")}); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("校验不一致错误 = %v", err)
+	}
+}
+
+func crc32ForActionTest(data []byte) uint32 { return crc32.ChecksumIEEE(data) }

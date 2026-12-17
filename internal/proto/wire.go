@@ -648,14 +648,20 @@ func ParsePullChatsByIdsResponse(b []byte) ([]model.ChatInfo, error) {
 	if err := goproto.Unmarshal(p.Payload, &resp); err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(resp.GetChats()))
-	for id := range resp.GetChats() {
+	return ChatInfosFromChats(resp.GetChats()), nil
+}
+
+// ChatInfosFromChats 把 cmd 64 的生成实体映射为 UI 会话概要；map 键作为
+// 缺失 chatId 的回退，输出按概要 ID 字典序排列。
+func ChatInfosFromChats(chats map[string]*pbentities.Chat) []model.ChatInfo {
+	ids := make([]string, 0, len(chats))
+	for id := range chats {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	infos := make([]model.ChatInfo, 0, len(ids))
 	for _, id := range ids {
-		chat := resp.GetChats()[id]
+		chat := chats[id]
 		info := model.ChatInfo{
 			ID:          chat.GetId(),
 			Name:        chat.GetName(),
@@ -674,7 +680,7 @@ func ParsePullChatsByIdsResponse(b []byte) ([]model.ChatInfo, error) {
 		}
 		infos = append(infos, info)
 	}
-	return infos, nil
+	return infos
 }
 
 // ParsePutMessageResponse 用生成类型解码 cmd 5 响应，返回服务端确认的

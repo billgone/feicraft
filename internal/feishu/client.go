@@ -24,7 +24,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -441,33 +440,14 @@ func (c *Client) pullMessagesByIds(ctx context.Context, ids []string) (map[strin
 	return proto.ParsePullMessagesByIdsResponse(body)
 }
 
-// PullChats 经 HTTP 网关按 cmd 64 PullChatsByIdsRequest 拉取会话详情
-// （名称/形态/成员数），供会话列表解析显示名。ids 去重、剔空并按字典序
-// 排序保证确定性；全空列表不发请求。
+// PullChats 是 GetChatsByIds 的 UI 适配器：cmd 64 请求与响应校验只有
+// GetChatsByIds 一份实现，这里仅映射为不依赖 protobuf 的会话概要。
 func (c *Client) PullChats(ctx context.Context, chatIDs []string) ([]model.ChatInfo, error) {
-	seen := map[string]bool{}
-	ids := make([]string, 0, len(chatIDs))
-	for _, id := range chatIDs {
-		id = strings.TrimSpace(id)
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	sort.Strings(ids)
-	payload, err := goproto.Marshal(&pbchats.PullChatsByIdsRequest{ChatIds: ids})
-	if err != nil {
-		return nil, fmt.Errorf("marshal PullChatsByIdsRequest: %w", err)
-	}
-	body, err := c.gatewayPost(ctx, proto.CommandPullChatsByIds, payload)
-	if err != nil {
+	chats, err := c.GetChatsByIds(ctx, chatIDs)
+	if err != nil || chats == nil {
 		return nil, err
 	}
-	return proto.ParsePullChatsByIdsResponse(body)
+	return proto.ChatInfosFromChats(chats), nil
 }
 
 // pullPushSids 处理 cmd 6000 sid-only 推送：先经 HTTP 网关按 cmd 12001
