@@ -30,13 +30,15 @@ import (
 )
 
 const (
-	CommandPing       = 4
-	CommandACK        = 1
-	CommandPush       = 6
-	CommandPutMessage = 5
-	PayloadPB         = 1
-	MessageText       = 4
-	ChatP2P           = 1
+	CommandPing              = 4
+	CommandACK               = 1
+	CommandPush              = 6
+	CommandPutMessage        = 5
+	CommandPushSid           = 6000
+	CommandPullPacketsBySids = 12001
+	PayloadPB                = 1
+	MessageText              = 4
+	ChatP2P                  = 1
 )
 
 // maxDecompressedFrameBytes 限制单帧解压输出的上限：连接声明
@@ -213,6 +215,47 @@ type TextMessage struct {
 	ID, ChatID, SenderID, Text string
 	CreatedAt                  time.Time
 	P2P                        bool
+}
+
+// PushSids 汇总 cmd 6000 推送携带的全部 sid：包自身的 sid 加上合并推送的
+// compacted_sids=13（repeated int64，按官方 web 客户端行为转十进制字符串）。
+// 去重、去空，保持到达顺序，供 cmd 12001 按需补拉完整包。
+func PushSids(p Packet) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, sid := range append([]string{p.SID}, sidsOf(p.CompactedSids)...) {
+		if sid == "" || seen[sid] {
+			continue
+		}
+		seen[sid] = true
+		out = append(out, sid)
+	}
+	return out
+}
+
+func sidsOf(raw []int64) []string {
+	out := make([]string, len(raw))
+	for i, v := range raw {
+		out[i] = fmt.Sprint(v)
+	}
+	return out
+}
+
+// ParsePullPacketsBySidsResponse 解 cmd 12001 响应：sid → 内层 Packet
+// （其中 cmd=6 的包 payload 即 messages.PushMessagesRequest 推送）。
+func ParsePullPacketsBySidsResponse(b []byte) (map[string]*pbimproto.Packet, error) {
+	p, err := ParsePacket(b)
+	if err != nil {
+		return nil, err
+	}
+	if p.Command != CommandPullPacketsBySids {
+		return nil, fmt.Errorf("%w: unexpected PullPacketsBySids command %d", errWire, p.Command)
+	}
+	var resp pbimproto.PullPacketsBySidsResponse
+	if err := goproto.Unmarshal(p.Payload, &resp); err != nil {
+		return nil, err
+	}
+	return resp.GetPackets(), nil
 }
 
 // ParseTextPushes decodes P2P text messages from a command-6 push payload

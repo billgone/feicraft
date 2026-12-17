@@ -18,7 +18,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	"github.com/qiangyt/FeiCraft/internal/proto"
+	goproto "google.golang.org/protobuf/proto"
 )
 
 type ticketFunc func(context.Context, model.SessionData) (string, error)
@@ -263,6 +265,117 @@ func TestRunDecodesGzipAndZlibCompressedPushes(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("compressed push #%d was not received", i+1)
 		}
+	}
+	if err := client.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+}
+
+// TestRunPullsPacketsForSidOnlyPush 覆盖 cmd 6000：服务端只推 sid
+// （Packet.sid + repeated compactedSids=13），客户端必须经 HTTP 网关按
+// cmd 12001 PullPacketsBySidsRequest 补拉完整包，再解其中的 cmd 6 推送。
+func TestRunPullsPacketsForSidOnlyPush(t *testing.T) {
+	sidsSeen := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws":
+			up := websocket.Upgrader{}
+			ws, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.Close()
+			sidFrame := proto.WrapFrame(proto.Packet{
+				SID: "sid_6000", PayloadType: proto.PayloadPB, Command: proto.CommandPushSid,
+				CompactedSids: []int64{6001, 6002},
+			}, time.Unix(1700000000, 0))
+			if err := ws.WriteMessage(websocket.BinaryMessage, sidFrame); err != nil {
+				return
+			}
+			for {
+				if _, _, err := ws.ReadMessage(); err != nil {
+					return
+				}
+			}
+		case "/im/gateway/":
+			if r.Header.Get("X-Command") != "12001" {
+				http.Error(w, "unexpected command", http.StatusBadRequest)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("12001 请求信封解不开: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			var req pbimproto.PullPacketsBySidsRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("12001 请求载荷解不开: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			select {
+			case sidsSeen <- req.GetSids():
+			default:
+			}
+			inner := pbimproto.Packet{
+				PayloadType: pbimproto.PayloadType(1).Enum(),
+				Cmd:         pbimproto.Command(proto.CommandPush).Enum(),
+				Payload:     syntheticPush(),
+			}
+			resp := pbimproto.PullPacketsBySidsResponse{
+				Packets: map[string]*pbimproto.Packet{"6001": &inner},
+			}
+			payload, err := goproto.Marshal(&resp)
+			if err != nil {
+				t.Errorf("marshal PullPacketsBySidsResponse: %v", err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPullPacketsBySids, Payload: payload}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	client, err := New(Options{
+		Session: testSession(), Tickets: fakeTickets{}, GatewayURL: server.URL + "/im/gateway/",
+		Dial: dialFunc(func(ctx context.Context, _ string) (WebSocketConn, error) {
+			d := websocket.Dialer{}
+			conn, _, err := d.DialContext(ctx, wsURL, nil)
+			return conn, err
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	select {
+	case msg := <-client.Messages():
+		if msg.ID != "om_synthetic" || msg.Text != "synthetic message" || !msg.P2P {
+			t.Fatalf("sid 补拉消息 = %+v", msg)
+		}
+	case err := <-done:
+		t.Fatalf("Run 提前结束: %v", err)
+	case <-ctx.Done():
+		t.Fatal("cmd 6000 的 sid 没有触发 12001 补拉，消息未送达")
+	}
+	select {
+	case sids := <-sidsSeen:
+		want := []string{"sid_6000", "6001", "6002"}
+		if strings.Join(sids, ",") != strings.Join(want, ",") {
+			t.Fatalf("补拉 sids = %v, want %v", sids, want)
+		}
+	case <-ctx.Done():
+		t.Fatal("网关未收到 12001 补拉请求")
 	}
 	if err := client.Disconnect(); err != nil {
 		t.Fatal(err)

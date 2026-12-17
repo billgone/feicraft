@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
@@ -325,23 +327,76 @@ func (c *Client) runOnce(ctx context.Context) error {
 				return errors.New("send gateway ACK failed")
 			}
 		}
-		if packet.Command != proto.CommandPush {
-			continue
-		}
-		texts, err := proto.ParseTextPushes(packet.Payload)
-		if err != nil {
-			continue
-		}
-		for _, text := range texts {
-			msg := model.TextMessage{ID: text.ID, ChatID: text.ChatID, SenderID: text.SenderID,
-				Text: text.Text, CreatedAt: text.CreatedAt, P2P: text.P2P}
-			select {
-			case c.messages <- msg:
-			case <-ctx.Done():
-				return ctx.Err()
+		switch packet.Command {
+		case proto.CommandPush:
+			if err := c.surfaceTextPushes(ctx, packet.Payload); err != nil {
+				continue
 			}
+		case proto.CommandPushSid:
+			// cmd 6000 只推 sid；按 sid 补拉失败时等下一轮补收，不中断连接。
+			_ = c.pullPushSids(ctx, packet)
 		}
 	}
+}
+
+// surfaceTextPushes 解 cmd 6 推送并把 P2P 文本消息投递到消息通道。
+func (c *Client) surfaceTextPushes(ctx context.Context, payload []byte) error {
+	texts, err := proto.ParseTextPushes(payload)
+	if err != nil {
+		return err
+	}
+	return c.emit(ctx, texts)
+}
+
+// emit 把已解码消息写入消息通道；ctx 取消时立即返回。
+func (c *Client) emit(ctx context.Context, texts []proto.TextMessage) error {
+	for _, text := range texts {
+		msg := model.TextMessage{ID: text.ID, ChatID: text.ChatID, SenderID: text.SenderID,
+			Text: text.Text, CreatedAt: text.CreatedAt, P2P: text.P2P}
+		select {
+		case c.messages <- msg:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// pullPushSids 处理 cmd 6000 sid-only 推送：先经 HTTP 网关按 cmd 12001
+// PullPacketsBySidsRequest 补拉完整包，再统一走 cmd 6 推送解码。
+func (c *Client) pullPushSids(ctx context.Context, packet proto.Packet) error {
+	sids := proto.PushSids(packet)
+	if len(sids) == 0 {
+		return nil
+	}
+	payload, err := goproto.Marshal(&pbimproto.PullPacketsBySidsRequest{Sids: sids})
+	if err != nil {
+		return fmt.Errorf("marshal PullPacketsBySidsRequest: %w", err)
+	}
+	body, err := c.gatewayPost(ctx, proto.CommandPullPacketsBySids, payload)
+	if err != nil {
+		return err
+	}
+	packets, err := proto.ParsePullPacketsBySidsResponse(body)
+	if err != nil {
+		return err
+	}
+	// 响应是 map，按 sid 字典序处理保证确定性。
+	keys := make([]string, 0, len(packets))
+	for sid := range packets {
+		keys = append(keys, sid)
+	}
+	sort.Strings(keys)
+	for _, sid := range keys {
+		inner := packets[sid]
+		if int32(inner.GetCmd()) != proto.CommandPush {
+			continue
+		}
+		if err := c.surfaceTextPushes(ctx, inner.GetPayload()); err != nil {
+			continue // 单个包解码失败不影响其余包。
+		}
+	}
+	return nil
 }
 
 func (c *Client) heartbeat(ctx context.Context, conn WebSocketConn) {
@@ -445,37 +500,22 @@ func putMessagePayload(chatID, text, requestCID, elementID string) ([]byte, erro
 	return payload, nil
 }
 
-// SendText sends one rich-text message as the logged-in web user and returns
-// the server-confirmed message ID. A missing/negative ID is never success.
-func (c *Client) SendText(ctx context.Context, chatID, text string) (string, error) {
-	chatID = strings.TrimSpace(chatID)
-	if chatID == "" || text == "" {
-		return "", errors.New("chat ID and text are required")
-	}
+// gatewayPost 以裸 Packet 信封向 HTTP 网关发送一次 cmd 请求（cmd 5 发送、
+// cmd 12001 sid 补拉、cmd 8 按 id 补拉共用），返回响应 body。请求头与官方
+// web 客户端一致；错误信息不携带 cookie、ticket 或请求 URL。
+func (c *Client) gatewayPost(ctx context.Context, command int32, payload []byte) ([]byte, error) {
 	if c.session.WebAppID == "" {
-		return "", errors.New("Feishu web app ID is required to send messages")
+		return nil, errors.New("Feishu web app ID is required for gateway requests")
 	}
 	requestID, err := randomID(32)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	requestCID, err := randomID(32)
-	if err != nil {
-		return "", err
-	}
-	elementID, err := randomID(10)
-	if err != nil {
-		return "", err
-	}
-	payload, err := putMessagePayload(chatID, text, requestCID, elementID)
-	if err != nil {
-		return "", errors.New("encode Feishu message request failed")
-	}
-	body := proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPutMessage,
+	body := proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: command,
 		CID: requestID, Payload: payload})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.gatewayURL, bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("Accept", "*/*")
@@ -483,7 +523,7 @@ func (c *Client) SendText(ctx context.Context, chatID, text string) (string, err
 	req.Header.Set("Referer", "https://open-dev.feishu.cn/")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 	req.Header.Set("X-Appid", c.session.WebAppID)
-	req.Header.Set("X-Command", fmt.Sprint(proto.CommandPutMessage))
+	req.Header.Set("X-Command", fmt.Sprint(command))
 	req.Header.Set("X-Command-Version", "5.7.0")
 	req.Header.Set("X-Lgw-Os-Type", "1")
 	req.Header.Set("X-Lgw-Terminal-Type", "2")
@@ -498,18 +538,44 @@ func (c *Client) SendText(ctx context.Context, chatID, text string) (string, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", errors.New("Feishu message request failed")
+		return nil, errors.New("Feishu message request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("Feishu message request returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("Feishu message request returned HTTP %d", resp.StatusCode)
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes+1))
 	if err != nil {
-		return "", errors.New("read Feishu message response failed")
+		return nil, errors.New("read Feishu message response failed")
 	}
 	if len(responseBody) > maxFrameBytes {
-		return "", errors.New("Feishu message response too large")
+		return nil, errors.New("Feishu message response too large")
+	}
+	return responseBody, nil
+}
+
+// SendText sends one rich-text message as the logged-in web user and returns
+// the server-confirmed message ID. A missing/negative ID is never success.
+func (c *Client) SendText(ctx context.Context, chatID, text string) (string, error) {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" || text == "" {
+		return "", errors.New("chat ID and text are required")
+	}
+	requestCID, err := randomID(32)
+	if err != nil {
+		return "", err
+	}
+	elementID, err := randomID(10)
+	if err != nil {
+		return "", err
+	}
+	payload, err := putMessagePayload(chatID, text, requestCID, elementID)
+	if err != nil {
+		return "", errors.New("encode Feishu message request failed")
+	}
+	responseBody, err := c.gatewayPost(ctx, proto.CommandPutMessage, payload)
+	if err != nil {
+		return "", err
 	}
 	id, err := proto.ParsePutMessageResponse(responseBody)
 	if err != nil {
