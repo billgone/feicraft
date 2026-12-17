@@ -24,7 +24,7 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 2. `docs/design/iter-XXX-*.md`
 3. 至少一份 `docs/spec/*.md`
 4. `docs/plan/iter-XXX-*.md`
-5. 实施完成后的 `docs/reports/iter-XXX-*.md`
+5. 实施完成后的 `docs/report/iter-XXX-*.md`
 
 开始实现前读取需求、设计、规范和计划。行为变化时同步更新规范；报告未完成前不得宣称迭代完成。报告必须包含验收证据、偏差、风险、授权状态和实际净耗时。
 
@@ -59,7 +59,8 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 
 ## 5. Python 构建入口
 
-- tracked `build.ps1` 的替代入口使用 Python 标准库脚本。
+- tracked `build.ps1` 已删除；替代入口使用 Python 标准库脚本。
+- 在 app 根目录执行 `python -I scripts/build.py --target all` 构建全部目标；参数名为 `--target`，不是 `--platform`。
 - 支持 `windows/amd64`、`darwin/arm64`、`linux/amd64` 和 `all`。
 - 默认输出保持 `bin/<goos>-<goarch>/feicraft[.exe]`。
 - 使用 `CGO_ENABLED=0`、`-mod=vendor`、`-trimpath`、`mygo_noinspector`、`-ldflags "-s -w"`。
