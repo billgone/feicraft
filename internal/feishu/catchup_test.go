@@ -351,6 +351,8 @@ func TestCatchupAndLiveReconnectRace(t *testing.T) {
 	push := proto.WrapFrame(proto.Packet{SID: "sid_race", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: syntheticPush()}, time.Unix(1700000000, 0))
 	var connections atomic.Int32
 	feedRelease := make(chan struct{})
+	serverCtx, stopServer := context.WithCancel(context.Background())
+	defer stopServer()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ws" {
 			up := websocket.Upgrader{}
@@ -366,8 +368,8 @@ func TestCatchupAndLiveReconnectRace(t *testing.T) {
 			if n == 1 {
 				return
 			}
-			_, _, _ = ws.ReadMessage()
-			return
+			// 第二次及后续连接保持打开，直到测试取消并关闭服务器，不能读一帧就重连。
+			<-serverCtx.Done()
 		}
 		if r.Header.Get("X-Command") == "40" {
 			t.Error("补收不得调用 cmd 40")
@@ -422,6 +424,7 @@ func TestCatchupAndLiveReconnectRace(t *testing.T) {
 		t.Fatalf("连接数 = %d", connections.Load())
 	}
 	cancel()
+	stopServer() // 先关闭测试 WS，解除生产读循环阻塞，再等待 Run 退出。
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
