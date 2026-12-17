@@ -18,7 +18,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/model"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
+	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -376,6 +378,155 @@ func TestRunPullsPacketsForSidOnlyPush(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("网关未收到 12001 补拉请求")
+	}
+	if err := client.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
+	}
+}
+
+// batchCopyMessageFixture 用生成类型构造一条 P2P 文本消息实体。
+func batchCopyMessageFixture(t *testing.T, id, text string, position int32) *pbentities.Message {
+	t.Helper()
+	rich := &pbentities.RichText{
+		ElementIds: []string{"element-1"},
+		InnerText:  goproto.String(text),
+		Elements: &pbentities.RichTextElements{
+			Dictionary: map[string]*pbentities.RichTextElement{
+				"element-1": {Tag: pbentities.RichTextElement_TEXT.Enum(), Property: []byte(text)},
+			},
+		},
+	}
+	content, err := goproto.Marshal(&pbentities.TextContent{RichText: rich})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &pbentities.Message{
+		Id:         goproto.String(id),
+		Type:       pbentities.Message_TEXT.Enum(),
+		FromId:     goproto.String("ou_peer"),
+		CreateTime: goproto.Int64(1700000000),
+		Content:    content,
+		ChatId:     goproto.String("oc_chat"),
+		Position:   goproto.Int32(position),
+		ChatType:   pbentities.Message_P2P.Enum(),
+	}
+}
+
+// TestRunSurfacesBatchCopyPush 覆盖 cmd 134 逐条转发批量推送：推送只带
+// messageIds 与内联的最后一条 lastMessage，其余按 id 经 cmd 8 补拉，
+// 全部按 position 升序经 Messages() 逐条送达。
+func TestRunSurfacesBatchCopyPush(t *testing.T) {
+	idsSeen := make(chan []string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ws":
+			up := websocket.Upgrader{}
+			ws, err := up.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.Close()
+			push := pbmessages.PushBatchCopyMessages{
+				MessageIds:  []int64{102, 101},
+				FeedCard:    &pbentities.FeedCard{Id: goproto.String("card_134"), Type: pbentities.FeedCard_CHAT.Enum()},
+				LastMessage: batchCopyMessageFixture(t, "102", "batch last", 2),
+			}
+			payload, err := goproto.Marshal(&push)
+			if err != nil {
+				t.Errorf("marshal PushBatchCopyMessages: %v", err)
+				return
+			}
+			frame := proto.WrapFrame(proto.Packet{SID: "sid_134", PayloadType: proto.PayloadPB,
+				Command: proto.CommandPushBatchCopy, Payload: payload}, time.Unix(1700000000, 0))
+			if err := ws.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+				return
+			}
+			for {
+				if _, _, err := ws.ReadMessage(); err != nil {
+					return
+				}
+			}
+		case "/im/gateway/":
+			if r.Header.Get("X-Command") != "8" {
+				http.Error(w, "unexpected command", http.StatusBadRequest)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 8 请求信封解不开: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			var req pbmessages.PullMessagesByIdsRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("cmd 8 请求载荷解不开: %v", err)
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			select {
+			case idsSeen <- req.GetMessageIds():
+			default:
+			}
+			resp := pbmessages.PullMessagesByIdsResponse{
+				Messages: map[string]*pbentities.Message{
+					"101": batchCopyMessageFixture(t, "101", "batch first", 1),
+				},
+			}
+			payload, err := goproto.Marshal(&resp)
+			if err != nil {
+				t.Errorf("marshal PullMessagesByIdsResponse: %v", err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+				Command: proto.CommandPullMessagesByIds, Payload: payload}))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws"
+	client, err := New(Options{
+		Session: testSession(), Tickets: fakeTickets{}, GatewayURL: server.URL + "/im/gateway/",
+		Dial: dialFunc(func(ctx context.Context, _ string) (WebSocketConn, error) {
+			d := websocket.Dialer{}
+			conn, _, err := d.DialContext(ctx, wsURL, nil)
+			return conn, err
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	// 最后一条内联（id=102，position 2），id=101 按补拉返回（position 1）；
+	// cmd 134 的 messageIds 是 int64，消息 id 即其十进制字符串；
+	// 按 position 升序应先 101 后 102。
+	for _, want := range []struct{ id, text string }{{"101", "batch first"}, {"102", "batch last"}} {
+		select {
+		case msg := <-client.Messages():
+			if msg.ID != want.id || msg.Text != want.text || !msg.P2P {
+				t.Fatalf("批量转发消息 = %+v, want id=%s text=%s", msg, want.id, want.text)
+			}
+		case err := <-done:
+			t.Fatalf("Run 提前结束: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("cmd 134 消息 %s 未送达", want.id)
+		}
+	}
+	select {
+	case ids := <-idsSeen:
+		if strings.Join(ids, ",") != "101" {
+			t.Fatalf("cmd 8 补拉 ids = %v, want [101]（内联的 om_102 不重复拉）", ids)
+		}
+	case <-ctx.Done():
+		t.Fatal("网关未收到 cmd 8 补拉请求")
 	}
 	if err := client.Disconnect(); err != nil {
 		t.Fatal(err)

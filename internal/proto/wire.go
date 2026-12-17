@@ -34,6 +34,8 @@ const (
 	CommandACK               = 1
 	CommandPush              = 6
 	CommandPutMessage        = 5
+	CommandPullMessagesByIds = 8
+	CommandPushBatchCopy     = 134
 	CommandPushSid           = 6000
 	CommandPullPacketsBySids = 12001
 	PayloadPB                = 1
@@ -258,6 +260,52 @@ func ParsePullPacketsBySidsResponse(b []byte) (map[string]*pbimproto.Packet, err
 	return resp.GetPackets(), nil
 }
 
+// ParseBatchCopyPush 解 cmd 134 逐条转发批量推送：返回去重后的消息 id 列表
+// （int64 转十进制字符串、去零去重、保持到达顺序）与推送内联的最后一条
+// 消息。服务端只内联 lastMessage，其余消息要按 id 经 cmd 8 补拉；调用方
+// 只在 lastMessage.id 属于 id 列表时采用它（对齐官方 web 客户端行为）。
+func ParseBatchCopyPush(b []byte) ([]string, *pbentities.Message, error) {
+	var push pbmessages.PushBatchCopyMessages
+	if err := goproto.Unmarshal(b, &push); err != nil {
+		return nil, nil, fmt.Errorf("%w: %v", errWire, err)
+	}
+	seen := map[string]bool{}
+	var ids []string
+	for _, raw := range push.GetMessageIds() {
+		if raw == 0 {
+			continue
+		}
+		id := fmt.Sprint(raw)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	var last *pbentities.Message
+	if m := push.GetLastMessage(); m != nil && m.GetId() != "" {
+		last = m
+	}
+	return ids, last, nil
+}
+
+// ParsePullMessagesByIdsResponse 解 cmd 8 响应：消息 id → Message 映射。
+// map 键即服务端侧消息 id，可作 Message.id 缺席时的回退。
+func ParsePullMessagesByIdsResponse(b []byte) (map[string]*pbentities.Message, error) {
+	p, err := ParsePacket(b)
+	if err != nil {
+		return nil, err
+	}
+	if p.Command != CommandPullMessagesByIds {
+		return nil, fmt.Errorf("%w: unexpected PullMessagesByIds command %d", errWire, p.Command)
+	}
+	var resp pbmessages.PullMessagesByIdsResponse
+	if err := goproto.Unmarshal(p.Payload, &resp); err != nil {
+		return nil, err
+	}
+	return resp.GetMessages(), nil
+}
+
 // ParseTextPushes decodes P2P text messages from a command-6 push payload
 // (messages.PushMessagesRequest.messages). Other message/chat types are
 // ignored, not misreported as text. 输出按消息 ID 字典序排列，保证确定性。
@@ -276,30 +324,44 @@ func ParseTextPushes(b []byte) ([]TextMessage, error) {
 	sort.Strings(ids)
 	var messages []TextMessage
 	for _, id := range ids {
-		m := push.GetMessages()[id]
-		if m.GetType() != pbentities.Message_TEXT || m.GetChatType() != pbentities.Message_P2P {
-			continue
-		}
-		text, err := decodeTextContent(m.GetContent())
+		text, ok, err := TextFromMessage(id, push.GetMessages()[id])
 		if err != nil {
 			return nil, fmt.Errorf("message %q: %w", id, err)
 		}
-		out := TextMessage{
-			ID:        m.GetId(),
-			ChatID:    m.GetChatId(),
-			SenderID:  m.GetFromId(),
-			CreatedAt: time.Unix(m.GetCreateTime(), 0),
-			Text:      text,
-			P2P:       true,
-		}
-		if out.ID == "" {
-			out.ID = id
-		}
-		if out.ID != "" && out.ChatID != "" {
-			messages = append(messages, out)
+		if ok {
+			messages = append(messages, text)
 		}
 	}
 	return messages, nil
+}
+
+// TextFromMessage 把生成 Message 解为 P2P 文本消息：非文本/非 P2P 返回
+// ok=false（忽略而不是误报为文本），内容解码失败返回错误（fail closed）。
+// idHint 是服务端侧的映射键（cmd 6 messages、cmd 8 响应 messages 的 map
+// key），仅在 Message.id 缺席时回退使用。
+func TextFromMessage(idHint string, m *pbentities.Message) (TextMessage, bool, error) {
+	if m.GetType() != pbentities.Message_TEXT || m.GetChatType() != pbentities.Message_P2P {
+		return TextMessage{}, false, nil
+	}
+	text, err := decodeTextContent(m.GetContent())
+	if err != nil {
+		return TextMessage{}, false, err
+	}
+	out := TextMessage{
+		ID:        m.GetId(),
+		ChatID:    m.GetChatId(),
+		SenderID:  m.GetFromId(),
+		CreatedAt: time.Unix(m.GetCreateTime(), 0),
+		Text:      text,
+		P2P:       true,
+	}
+	if out.ID == "" {
+		out.ID = idHint
+	}
+	if out.ID == "" || out.ChatID == "" {
+		return TextMessage{}, false, nil
+	}
+	return out, true, nil
 }
 
 // validatePushMessagesMap 对 PushMessagesRequest 的 messages 映射做结构性

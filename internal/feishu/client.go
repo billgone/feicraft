@@ -335,6 +335,9 @@ func (c *Client) runOnce(ctx context.Context) error {
 		case proto.CommandPushSid:
 			// cmd 6000 只推 sid；按 sid 补拉失败时等下一轮补收，不中断连接。
 			_ = c.pullPushSids(ctx, packet)
+		case proto.CommandPushBatchCopy:
+			// cmd 134 逐条转发批量推送；失败同样等补收，不中断连接。
+			_ = c.surfaceBatchCopy(ctx, packet.Payload)
 		}
 	}
 }
@@ -360,6 +363,81 @@ func (c *Client) emit(ctx context.Context, texts []proto.TextMessage) error {
 		}
 	}
 	return nil
+}
+
+// surfaceBatchCopy 处理 cmd 134 逐条转发批量推送：推送只内联最后一条
+// lastMessage，其余按 id 经 cmd 8 补拉；合并后按 position 升序（同序按
+// id 保证稳定）逐条投递，对齐官方 web 客户端语义。
+func (c *Client) surfaceBatchCopy(ctx context.Context, payload []byte) error {
+	ids, last, err := proto.ParseBatchCopyPush(payload)
+	if err != nil {
+		return err
+	}
+	inline := false
+	if last != nil {
+		for _, id := range ids {
+			if id == last.GetId() {
+				inline = true
+				break
+			}
+		}
+	}
+	rest := make([]string, 0, len(ids))
+	pulledByID := map[string]bool{}
+	if last != nil && inline {
+		pulledByID[last.GetId()] = true
+	}
+	for _, id := range ids {
+		if !pulledByID[id] {
+			rest = append(rest, id)
+		}
+	}
+	pulled := map[string]*pbentities.Message{}
+	if len(rest) > 0 {
+		if pulled, err = c.pullMessagesByIds(ctx, rest); err != nil {
+			return err
+		}
+	}
+	type entry struct {
+		id  string
+		msg *pbentities.Message
+	}
+	flat := make([]entry, 0, len(pulled)+1)
+	for id, m := range pulled {
+		flat = append(flat, entry{id, m})
+	}
+	if inline && last != nil {
+		flat = append(flat, entry{last.GetId(), last})
+	}
+	sort.SliceStable(flat, func(i, j int) bool {
+		pi, pj := flat[i].msg.GetPosition(), flat[j].msg.GetPosition()
+		if pi != pj {
+			return pi < pj
+		}
+		return flat[i].id < flat[j].id
+	})
+	var texts []proto.TextMessage
+	for _, e := range flat {
+		text, ok, err := proto.TextFromMessage(e.id, e.msg)
+		if err != nil || !ok {
+			continue // 单条解码失败或非 P2P 文本不阻断其余消息。
+		}
+		texts = append(texts, text)
+	}
+	return c.emit(ctx, texts)
+}
+
+// pullMessagesByIds 经 HTTP 网关按 cmd 8 PullMessagesByIdsRequest 补拉消息。
+func (c *Client) pullMessagesByIds(ctx context.Context, ids []string) (map[string]*pbentities.Message, error) {
+	payload, err := goproto.Marshal(&pbmessages.PullMessagesByIdsRequest{MessageIds: ids})
+	if err != nil {
+		return nil, fmt.Errorf("marshal PullMessagesByIdsRequest: %w", err)
+	}
+	body, err := c.gatewayPost(ctx, proto.CommandPullMessagesByIds, payload)
+	if err != nil {
+		return nil, err
+	}
+	return proto.ParsePullMessagesByIdsResponse(body)
 }
 
 // pullPushSids 处理 cmd 6000 sid-only 推送：先经 HTTP 网关按 cmd 12001
