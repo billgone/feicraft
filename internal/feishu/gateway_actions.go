@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/qiangyt/FeiCraft/internal/model"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -200,6 +201,30 @@ func (c *Client) MarkRead(ctx context.Context, chatID string, maxPosition int32,
 		return nil, err
 	}
 	return response, nil
+}
+
+// MarkReadPosition 是控制器使用的轻量已读能力，错误由调用方决定是否展示。
+func (c *Client) MarkReadPosition(ctx context.Context, chatID string, maxPosition int32, messageIDs []string) error {
+	_, err := c.MarkRead(ctx, chatID, maxPosition, messageIDs)
+	return err
+}
+
+// PullHistoryMessages 把生成实体历史转换为控制器消息记录，单条解码失败
+// 不阻断其余消息；转换规则与接收推送保持一致。
+func (c *Client) PullHistoryMessages(ctx context.Context, chatID string, positions []int32) ([]model.Message, error) {
+	page, err := c.PullHistory(ctx, chatID, positions, true)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]model.Message, 0, len(page.Messages))
+	for _, entity := range page.Messages {
+		message, ok, err := proto.MessageFromMessage(entity.GetId(), entity, false)
+		if err != nil || !ok {
+			continue
+		}
+		messages = append(messages, message)
+	}
+	return messages, nil
 }
 
 // PullHistory 按 position 集合经 cmd 43 补拉历史。position 去重后升序，

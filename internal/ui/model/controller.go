@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,16 @@ type Client interface {
 	PullChats(context.Context, []string) ([]coremodel.ChatInfo, error)
 }
 
+// ReadStateClient 是可选的已读上报能力；基础 Client 不强制实现。
+type ReadStateClient interface {
+	MarkReadPosition(context.Context, string, int32, []string) error
+}
+
+// HistoryClient 是可选的控制器级历史能力，隐藏 protobuf 实体细节。
+type HistoryClient interface {
+	PullHistoryMessages(context.Context, string, []int32) ([]coremodel.Message, error)
+}
+
 // ControllerConfig accepts explicit adapters. NewServiceController supplies the
 // production auth and protocol clients used by the desktop application.
 type ControllerConfig struct {
@@ -59,6 +70,8 @@ type State struct {
 	SignedIn     bool
 	Connection   coremodel.ConnectionState
 	ActiveChatID string
+	// CanLoadEarlier 表示活动会话缓存中存在更早 position 可供加载。
+	CanLoadEarlier bool
 	// Chats 是会话列表快照（按最近活动排序），供原生聊天列表栏渲染。
 	Chats []ChatEntry
 }
@@ -201,6 +214,7 @@ func (c *Controller) resetChatsLocked() {
 	c.resolvedNames = map[string]string{}
 	c.resolving = map[string]bool{}
 	c.state.Chats = nil
+	c.state.CanLoadEarlier = false
 }
 
 // chatLocked 取（或建）会话登记项；新登记项以已缓存名称（否则回退会话 id）
@@ -388,6 +402,18 @@ func (c *Controller) newClient(data coremodel.SessionData) (Client, error) {
 	return client, nil
 }
 
+// markRead 异步上报活动会话最新已读位置；失败只被忽略，不阻断接收流程。
+func (c *Controller) markRead(client Client, chatID string, message coremodel.Message) {
+	reader, ok := client.(ReadStateClient)
+	if !ok || message.Position <= 0 {
+		return
+	}
+	go func() {
+		_ = reader.MarkReadPosition(c.ctx, chatID, message.Position, []string{message.ID})
+	}()
+}
+
+// consume 接收消息并更新会话展示。
 func (c *Controller) consume(client Client) {
 	for {
 		select {
@@ -418,6 +444,8 @@ func (c *Controller) consume(client Client) {
 				if c.state.ActiveChatID == "" || c.state.ActiveChatID == msg.ChatID {
 					c.state.ActiveChatID = msg.ChatID
 					c.state.Transcript = transcriptOf(rec.lines)
+					c.state.CanLoadEarlier = hasEarlierMessages(rec)
+					c.markRead(client, msg.ChatID, msg)
 				} else {
 					rec.unread++
 				}
@@ -446,6 +474,108 @@ func (c *Controller) SelectChat(chatID string) error {
 		c.state.Transcript = initialTranscript
 	}
 	c.state.ActiveChatID = chatID
+	c.state.CanLoadEarlier = hasEarlierMessages(rec)
+	c.commitLocked()
+	client := c.client
+	c.mu.Unlock()
+	if ok && len(rec.log) > 0 {
+		c.markRead(client, chatID, rec.log[len(rec.log)-1])
+	}
+	c.changed()
+	return nil
+}
+
+func hasEarlierMessages(rec *chatRecord) bool {
+	if rec == nil || len(rec.log) == 0 {
+		return false
+	}
+	earliest := rec.log[0].Position
+	for _, message := range rec.log {
+		if message.Position > 0 && (earliest <= 0 || message.Position < earliest) {
+			earliest = message.Position
+		}
+	}
+	return earliest > 1
+}
+
+// LoadEarlierMessages 加载活动会话最早缓存位置之前的至多 50 条历史，
+// 按 ID 去重并合并到该会话；活动会话与另一会话的展示不被改变。
+func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
+	c.mu.Lock()
+	client := c.client
+	chatID := c.state.ActiveChatID
+	rec := c.chats[chatID]
+	if client == nil || rec == nil || len(rec.log) == 0 {
+		c.mu.Unlock()
+		return errors.New("select a conversation with cached messages first")
+	}
+	history, ok := client.(HistoryClient)
+	if !ok {
+		c.mu.Unlock()
+		return errors.New("history loading is unavailable")
+	}
+	earliest := rec.log[0].Position
+	for _, message := range rec.log {
+		if message.Position > 0 && (earliest <= 0 || message.Position < earliest) {
+			earliest = message.Position
+		}
+	}
+	if earliest <= 1 {
+		c.mu.Unlock()
+		return nil
+	}
+	start := earliest - 1
+	if start > 50 {
+		start = 50
+	}
+	positions := make([]int32, start)
+	for i := range positions {
+		positions[i] = earliest - 1 - int32(i)
+	}
+	c.mu.Unlock()
+
+	messages, err := history.PullHistoryMessages(ctx, chatID, positions)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	if c.client != client {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	rec = c.chats[chatID]
+	if rec == nil {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	merged := make([]coremodel.Message, 0, len(messages)+len(rec.log))
+	seen := map[string]bool{}
+	for _, batch := range [][]coremodel.Message{messages, rec.log} {
+		for _, message := range batch {
+			key := message.ID
+			if key == "" {
+				key = fmt.Sprintf("%d", message.Position)
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			merged = append(merged, message)
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Position < merged[j].Position })
+	if len(merged) > maxChatLogLines {
+		merged = merged[len(merged)-maxChatLogLines:]
+	}
+	rec.log = merged
+	rec.lines = make([]string, 0, len(merged))
+	for _, message := range merged {
+		rec.lines = append(rec.lines, message.SenderID+": "+message.Text)
+	}
+	if c.state.ActiveChatID == chatID {
+		c.state.Transcript = transcriptOf(rec.lines)
+	}
+	c.state.CanLoadEarlier = c.state.ActiveChatID == chatID && hasEarlierMessages(rec)
 	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()

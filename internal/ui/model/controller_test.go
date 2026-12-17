@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -99,6 +100,144 @@ func (f *fakeChat) PullChats(_ context.Context, ids []string) ([]coremodel.ChatI
 		}
 	}
 	return out, nil
+}
+
+// actionChat 在基础 fake 上实现可选已读/历史能力；未实现这些方法的 fake
+// 仍可直接满足 Controller 的 Client 接口。
+type actionChat struct {
+	*fakeChat
+	reads        chan readCall
+	history      chan historyCall
+	readErr      error
+	historyErr   error
+	historyDupID string
+}
+
+type readCall struct {
+	chatID   string
+	position int32
+	id       string
+}
+
+type historyCall struct {
+	chatID    string
+	positions []int32
+}
+
+func (f *actionChat) MarkReadPosition(_ context.Context, chatID string, position int32, ids []string) error {
+	f.reads <- readCall{chatID: chatID, position: position, id: strings.Join(ids, ",")}
+	return f.readErr
+}
+
+func (f *actionChat) PullHistoryMessages(_ context.Context, chatID string, positions []int32) ([]coremodel.Message, error) {
+	f.history <- historyCall{chatID: chatID, positions: append([]int32(nil), positions...)}
+	if f.historyErr != nil {
+		return nil, f.historyErr
+	}
+	var out []coremodel.Message
+	for _, position := range positions {
+		id := "om_hist_" + strconv.Itoa(int(position))
+		if position == positions[0] {
+			id = f.historyDupID
+		}
+		out = append(out, coremodel.Message{ID: id,
+			ChatID: chatID, SenderID: "ou_hist", Text: "历史 " + strconv.Itoa(int(position)), Position: position})
+	}
+	return out, nil
+}
+
+func newActionChat() *actionChat {
+	return &actionChat{fakeChat: newFakeChat(), reads: make(chan readCall, 8), history: make(chan historyCall, 8)}
+}
+
+func TestSelectChatAndActiveMessageMarkReadWithoutBreakingReceive(t *testing.T) {
+	chat := newActionChat()
+	c := NewController(ControllerConfig{Authenticator: &fakeAuth{data: validSession()}, NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+	defer c.Close()
+	if err := c.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	chat.messages <- coremodel.Message{ID: "om_1", ChatID: "oc_a", SenderID: "ou_a", Text: "甲", Position: 3}
+	chat.messages <- coremodel.Message{ID: "om_2", ChatID: "oc_b", SenderID: "ou_b", Text: "乙", Position: 7}
+	waitFor(t, c, func(s State) bool { return len(s.Chats) == 2 && s.Chats[0].Unread == 1 })
+	select {
+	case <-chat.reads: // 首条消息自动成为活动会话并上报。
+	default:
+	}
+	if err := c.SelectChat("oc_b"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-chat.reads:
+		if got.chatID != "oc_b" || got.position != 7 || got.id != "om_2" {
+			t.Fatalf("切换会话已读上报 = %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("切换活动会话未上报已读")
+	}
+	chat.readErr = errors.New("已读失败")
+	chat.messages <- coremodel.Message{ID: "om_3", ChatID: "oc_b", SenderID: "ou_b", Text: "丙", Position: 8}
+	select {
+	case got := <-chat.reads:
+		if got.position != 8 || got.id != "om_3" {
+			t.Fatalf("新消息已读上报 = %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("活动会话新消息未上报已读")
+	}
+	waitFor(t, c, func(s State) bool { return strings.Contains(s.Transcript, "丙") })
+}
+
+func TestLoadEarlierMessagesMergesDeduplicatesAndPreservesSelection(t *testing.T) {
+	chat := newActionChat()
+	c := NewController(ControllerConfig{Authenticator: &fakeAuth{data: validSession()}, NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+	defer c.Close()
+	if err := c.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i := int32(1); i <= 60; i++ {
+		chat.messages <- coremodel.Message{ID: "om_live_" + strconv.Itoa(int(i)), ChatID: "oc_a", SenderID: "ou_a", Text: "实时", Position: 100 + i}
+	}
+	waitFor(t, c, func(s State) bool { return len(c.ChatMessages("oc_a")) == 60 })
+	if err := c.LoadEarlierMessages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c.State().ActiveChatID != "oc_a" {
+		t.Fatal("加载历史改变了活动会话")
+	}
+	got := <-chat.history
+	if got.chatID != "oc_a" || len(got.positions) != 50 || got.positions[0] != 100 || got.positions[49] != 51 {
+		t.Fatalf("历史位置请求 = %+v", got)
+	}
+	log := c.ChatMessages("oc_a")
+	if len(log) != 110 {
+		t.Fatalf("合并去重后消息数 = %d", len(log))
+	}
+	// 返回重复 ID 的历史记录必须合并去重。
+	chat.historyDupID = "om_live_161"
+	if err := c.LoadEarlierMessages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ChatMessages("oc_a"); len(got) != 160 {
+		t.Fatalf("重复历史合并后消息数 = %d", len(got))
+	}
+	if err := c.SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.State().Transcript, "历史 51") || !strings.Contains(c.State().Transcript, "实时") {
+		t.Fatalf("历史未进入消息区: %q", c.State().Transcript)
+	}
+}
+
+func TestLoadEarlierMessagesRequiresCapabilityAndCachedPosition(t *testing.T) {
+	c := NewController(ControllerConfig{Authenticator: &fakeAuth{data: validSession()}, NewClient: func(coremodel.SessionData) (Client, error) { return newFakeChat(), nil }})
+	defer c.Close()
+	if err := c.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.LoadEarlierMessages(context.Background()); err == nil {
+		t.Fatal("缺少历史能力的客户端不应加载成功")
+	}
 }
 
 func validSession() coremodel.SessionData {

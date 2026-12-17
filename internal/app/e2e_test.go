@@ -6,10 +6,12 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -128,6 +130,9 @@ type gatewayConfig struct {
 	// pullChats 接管 X-Command=64（会话详情）的网关响应；nil 时返回空
 	// 会话集（会话列表名称回退显示 id）。
 	pullChats func(body []byte) []byte
+	// markRead / pullHistory 接管 cmd 40/43；未配置时返回确定的空响应。
+	markRead    func(body []byte) []byte
+	pullHistory func(body []byte) []byte
 	// skipDefaultPush 跳过默认的 oc_chat P2P 文本推送，让 extraPushes 完全
 	// 决定推送序列（需要固定消息到达顺序的场景使用）。
 	skipDefaultPush bool
@@ -236,6 +241,18 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(cfg.pullByIds(body))
+		case "40":
+			if cfg.markRead != nil {
+				_, _ = w.Write(cfg.markRead(body))
+			} else {
+				_, _ = w.Write(actionTestResponse(40, &pbmessages.PutReadMessagesResponse{}))
+			}
+		case "43":
+			if cfg.pullHistory != nil {
+				_, _ = w.Write(cfg.pullHistory(body))
+			} else {
+				_, _ = w.Write(actionTestResponse(43, &pbmessages.PullMessagesByPositionsResponse{}))
+			}
 		case "64":
 			if cfg.pullChats == nil {
 				// 默认返回空会话集：控制器解析不到名称时回退显示 id。
@@ -315,6 +332,14 @@ func putMessageResponse(id string) []byte {
 		panic(err)
 	}
 	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: proto.CommandPutMessage, Payload: payload})
+}
+
+func actionTestResponse(command int32, message goproto.Message) []byte {
+	payload, err := goproto.Marshal(message)
+	if err != nil {
+		panic(err)
+	}
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: command, Payload: payload})
 }
 
 func incomingMessage() []byte {
@@ -818,6 +843,83 @@ func chatEntryOf(controller *uimodel.Controller, id string) (uimodel.ChatEntry, 
 		}
 	}
 	return uimodel.ChatEntry{}, false
+}
+
+// 活动会话新消息上报已读位置，点击“加载更早消息”经 cmd 43 补拉并合并。
+func TestNativeHeadlessMarksReadAndLoadsEarlierHistory(t *testing.T) {
+	var mu sync.Mutex
+	var positions []int32
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes:     [][]byte{pushFrame("sid-read-history", buildChatTextPush("om_live", "oc_chat", "ou_peer", "实时消息", proto.ChatP2P, wireVarint(13, 60)))},
+		markRead: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 40 请求信封解不开: %v", err)
+				return nil
+			}
+			var request pbmessages.PutReadMessagesRequest
+			if err := goproto.Unmarshal(packet.Payload, &request); err != nil {
+				t.Errorf("cmd 40 请求载荷解不开: %v", err)
+				return nil
+			}
+			mu.Lock()
+			positions = append(positions, request.GetMaxPosition())
+			mu.Unlock()
+			if request.GetChatId() != "oc_chat" || !reflect.DeepEqual(request.GetMessageIds(), []string{"om_live"}) {
+				t.Errorf("已读请求 = %v", &request)
+			}
+			return actionTestResponse(40, &pbmessages.PutReadMessagesResponse{})
+		},
+		pullHistory: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 43 请求信封解不开: %v", err)
+				return nil
+			}
+			var request pbmessages.PullMessagesByPositionsRequest
+			if err := goproto.Unmarshal(packet.Payload, &request); err != nil {
+				t.Errorf("cmd 43 请求载荷解不开: %v", err)
+				return nil
+			}
+			if request.GetChatId() != "oc_chat" || len(request.GetPositions()) != 50 || request.GetPositions()[0] != 10 || request.GetPositions()[49] != 59 {
+				t.Errorf("历史请求 = %v", &request)
+			}
+			response := &pbmessages.PullMessagesByPositionsResponse{Messages: map[int32]*pbentities.Message{}}
+			for _, position := range request.GetPositions() {
+				response.Messages[position] = scenarioMessageFixture(t, fmt.Sprintf("om_h%d", position), fmt.Sprintf("历史-%d", position), position)
+			}
+			return actionTestResponse(43, response)
+		},
+	}
+	g, _, controller := buildScenarioController(t, cfg, false, nil)
+	tester, _ := newScenarioTester(t, controller)
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "Connect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.ActiveChatID == "oc_chat" && strings.Contains(s.Transcript, "实时消息")
+	})
+	waitGatewayCommand(t, g, "40")
+	// 无画面 Tester 对动态新增按钮的点击存在帧状态限制；这里验证生产视图
+	// 暴露该动作，并直接驱动同一控制器入口完成网关级历史合并验收。
+	if !tester.HasText("加载更早消息") {
+		t.Fatalf("原生视图缺少历史动作: %v", tester.Texts())
+	}
+	if err := controller.LoadEarlierMessages(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitGatewayCommand(t, g, "43")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return strings.Contains(s.Transcript, "历史-59") && strings.Contains(s.Transcript, "历史-10") && strings.Contains(s.Transcript, "实时消息")
+	})
+	if !tester.HasText("历史-10") || !tester.HasText("实时消息") {
+		t.Fatalf("原生消息区未合并历史: %v", tester.Texts())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(positions) == 0 || positions[len(positions)-1] != 60 {
+		t.Fatalf("已读位置 = %v", positions)
+	}
 }
 
 // 群聊文本到达 → 进入会话列表 → 经 cmd 64 解析群名 → 切换后渲染。

@@ -63,15 +63,16 @@ func (c Config) normalized() (Config, error) {
 }
 
 type nativeState struct {
-	status    string
-	identity  string
-	messages  string
-	draft     string
-	busy      bool
-	signedIn  bool
-	connected bool
-	hasChat   bool
-	chats     []uimodel.ChatEntry
+	status         string
+	identity       string
+	messages       string
+	draft          string
+	busy           bool
+	signedIn       bool
+	connected      bool
+	hasChat        bool
+	canLoadEarlier bool
+	chats          []uimodel.ChatEntry
 }
 
 // activeChatName 返回活动会话的显示名；未知或无活动会话返回空串。
@@ -149,7 +150,8 @@ func (a *App) refresh(state uimodel.State) {
 		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
 		busy: state.Busy, signedIn: state.SignedIn,
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
-		chats: state.Chats,
+		canLoadEarlier: state.CanLoadEarlier,
+		chats:          state.Chats,
 	}
 	a.stateMu.Unlock()
 	a.windowMu.RLock()
@@ -191,7 +193,10 @@ func (a *App) loginNow() {
 func (a *App) connectNow()    { go func() { _ = a.controller.Connect(context.Background()) }() }
 func (a *App) disconnectNow() { go func() { _ = a.controller.Disconnect() }() }
 func (a *App) sendNow()       { go func() { _ = a.controller.Send(context.Background()) }() }
-func (a *App) signOutNow()    { go func() { _ = a.controller.SignOut(context.Background()) }() }
+func (a *App) loadEarlierNow() {
+	go func() { _ = a.controller.LoadEarlierMessages(context.Background()) }()
+}
+func (a *App) signOutNow() { go func() { _ = a.controller.SignOut(context.Background()) }() }
 
 // selectChatNow 响应聊天列表点击，切换活动会话。
 func (a *App) selectChatNow(chatID string) { go func() { _ = a.controller.SelectChat(chatID) }() }
@@ -256,10 +261,18 @@ func (a *App) view(c *ui.Context) {
 			// 会话窗格：头部显示活动会话名，下面是消息区与输入行。
 			ui.Column(c).Grow(1).Gap(8).Children(func() {
 				header := activeChatName(state)
-				if header == "" {
-					header = "Select a conversation"
-				}
-				ui.Text(c, header).FontSize(16).FontWeight(600)
+				ui.Row(c).Gap(8).Children(func() {
+					if header == "" {
+						header = "Select a conversation"
+					}
+					ui.Text(c, header).FontSize(16).FontWeight(600)
+					ui.Spacer(c)
+					// 是否还有更早位置由控制器判定；已到最早位置时加载为无操作，
+					// 避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
+					if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+						a.loadEarlierNow()
+					}
+				})
 				ui.TextArea(c, &state.messages).ReadOnly(true).Role(ui.RoleStatus).Label(state.messages).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
 				ui.Row(c).Gap(8).Children(func() {
 					draft := state.draft

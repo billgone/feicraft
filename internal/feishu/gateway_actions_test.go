@@ -277,6 +277,38 @@ func TestPullHistoryBatchesFiftyAndOrdersGeneratedMessages(t *testing.T) {
 	}
 }
 
+func TestPullHistoryMessagesMapsUsableEntities(t *testing.T) {
+	content, err := goproto.Marshal(&pbentities.TextContent{RichText: &pbentities.RichText{
+		ElementIds: []string{"e"}, InnerText: goproto.String("历史"),
+		Elements: &pbentities.RichTextElements{Dictionary: map[string]*pbentities.RichTextElement{
+			"e": {Tag: pbentities.RichTextElement_TEXT.Enum(), Property: []byte("历史")},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := actionGateway(t,
+		[]actionExchange{{command: 43, validate: func(t *testing.T, payload []byte) {
+			var request pbmessages.PullMessagesByPositionsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetPositions(), []int32{1, 2}) {
+				t.Errorf("历史位置 = %v", request.GetPositions())
+			}
+		}}},
+		[]actionReply{{command: 43, message: &pbmessages.PullMessagesByPositionsResponse{Messages: map[int32]*pbentities.Message{
+			1: {Id: goproto.String("om_a")}, // 非 P2P 文本应跳过。
+			2: {Id: goproto.String("om_b"), ChatId: goproto.String("oc_chat"), Type: pbentities.Message_TEXT.Enum(),
+				ChatType: pbentities.Message_P2P.Enum(), FromId: goproto.String("ou_peer"),
+				Content: content},
+		}}}})
+	messages, err := client.PullHistoryMessages(context.Background(), "oc_chat", []int32{2, 1})
+	if err != nil || len(messages) != 1 || messages[0].ID != "om_b" || messages[0].Text != "历史" || messages[0].Position != 2 {
+		t.Fatalf("控制器历史消息 = %#v, err = %v", messages, err)
+	}
+}
+
 func TestCreateP2PAndGroupChat(t *testing.T) {
 	t.Run("P2P", func(t *testing.T) {
 		client := actionGateway(t,
