@@ -61,6 +61,21 @@ const (
 	MessageStatusModified MessageStatus = 3
 )
 
+// MessageKind 是结构化消息的展示类型；空值保留给旧文本消息。
+type MessageKind string
+
+const (
+	MessageKindText   MessageKind = "text"
+	MessageKindPost   MessageKind = "post"
+	MessageKindImage  MessageKind = "image"
+	MessageKindFile   MessageKind = "file"
+	MessageKindAudio  MessageKind = "audio"
+	MessageKindVideo  MessageKind = "video"
+	MessageKindMedia  MessageKind = "media"
+	MessageKindCard   MessageKind = "card"
+	MessageKindSystem MessageKind = "system"
+)
+
 // Message is one received message with the display text (decoded text or a
 // non-text placeholder) plus the metadata the UI/history/mark-read layers
 // need. 字段号依据 docs/research/feishu-gateway-protocol.md §3.1。
@@ -85,6 +100,19 @@ type Message struct {
 	ThreadID string `json:"thread_id,omitempty"`
 	// AtMe 来自 PushMessagesRequest.messagesAtMe=9：本条消息是否 @ 我。
 	AtMe bool `json:"at_me"`
+	// Kind 区分文本与富媒体占位；旧消息保持空值并按文本兼容展示。
+	Kind MessageKind `json:"kind,omitempty"`
+	// 媒体元数据只描述展示所需信息，不包含下载凭据或完整秘密 URL。
+	ImageKey    string        `json:"image_key,omitempty"`
+	ImageURL    string        `json:"image_url,omitempty"`
+	FileName    string        `json:"file_name,omitempty"`
+	FileSize    int64         `json:"file_size,omitempty"`
+	FileMIME    string        `json:"file_mime,omitempty"`
+	Duration    time.Duration `json:"duration,omitempty"`
+	CardSummary string        `json:"card_summary,omitempty"`
+	// SenderName/SenderAvatar 是可选的发送者展示快照，缺失时回退 SenderID。
+	SenderName   string `json:"sender_name,omitempty"`
+	SenderAvatar string `json:"sender_avatar,omitempty"`
 }
 
 // ChatInfo is one conversation summary resolved via cmd 64

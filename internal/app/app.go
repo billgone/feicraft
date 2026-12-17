@@ -66,6 +66,8 @@ type nativeState struct {
 	status         string
 	identity       string
 	messages       string
+	messageRows    []model.Message
+	activeChatID   string
 	draft          string
 	busy           bool
 	signedIn       bool
@@ -99,9 +101,10 @@ func chatListLabel(chat uimodel.ChatEntry) string {
 
 // App is the native application shell. Its controller can run headlessly in tests.
 type App struct {
-	config     Config
-	controller *uimodel.Controller
-	login      func(context.Context) error
+	config      Config
+	controller  *uimodel.Controller
+	login       func(context.Context) error
+	messageList messageListState
 
 	stateMu   sync.RWMutex
 	state     nativeState
@@ -145,9 +148,12 @@ func (a *App) Controller() *uimodel.Controller { return a.controller }
 func (a *App) NativeView() func(*ui.Context) { return a.view }
 
 func (a *App) refresh(state uimodel.State) {
+	rows := a.controller.ChatMessages(state.ActiveChatID)
+	rows = messagesWithSentLines(rows, state.Transcript)
 	a.stateMu.Lock()
 	a.state = nativeState{
 		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
+		messageRows: rows, activeChatID: state.ActiveChatID,
 		busy: state.Busy, signedIn: state.SignedIn,
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
 		canLoadEarlier: state.CanLoadEarlier,
@@ -222,6 +228,7 @@ func (a *App) Run() error {
 
 func (a *App) view(c *ui.Context) {
 	state := a.nativeState()
+	a.messageList.reset(state.activeChatID)
 	theme := c.Theme()
 	ui.Column(c).Fill().Padding(20).Gap(12).Children(func() {
 		ui.Row(c).Gap(12).Children(func() {
@@ -273,7 +280,7 @@ func (a *App) view(c *ui.Context) {
 						a.loadEarlierNow()
 					}
 				})
-				ui.TextArea(c, &state.messages).ReadOnly(true).Role(ui.RoleStatus).Label(state.messages).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
+				a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
 				ui.Row(c).Gap(8).Children(func() {
 					draft := state.draft
 					input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
