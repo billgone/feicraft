@@ -486,7 +486,7 @@ func (a *App) syncWaveAccountLocked(accountID string, signedIn bool) {
 	}
 	if a.modules != nil {
 		if manager := a.modules.manager(); manager != nil {
-			manager.Teardown()
+			_ = manager.SignOut()
 		}
 		a.modules.setManager(nil)
 		a.modules.mu.Lock()
@@ -587,7 +587,7 @@ func (a *App) shutdownWave3() error {
 	}
 	if a.modules != nil {
 		if manager := a.modules.manager(); manager != nil {
-			manager.Teardown()
+			_ = manager.SignOut()
 		}
 		a.modules.setManager(nil)
 	}

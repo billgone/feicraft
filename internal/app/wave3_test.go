@@ -66,11 +66,19 @@ type waveChooser struct{ path string }
 
 func (c waveChooser) ChooseSaveFile(string) (string, error) { return c.path, nil }
 
-type waveSession struct{ account string }
+type waveSession struct {
+	account string
+	onClear func()
+}
 
 func (s waveSession) Name() string                          { return "wave-" + s.account }
 func (s waveSession) Attach([]coremodel.StoredCookie) error { return nil }
-func (s waveSession) ClearData() error                      { return nil }
+func (s waveSession) ClearData() error {
+	if s.onClear != nil {
+		s.onClear()
+	}
+	return nil
+}
 
 type wavePage struct {
 	mu      sync.Mutex
@@ -104,9 +112,10 @@ func (p *wavePage) SetPermissionHandler(func(webview.PermissionRequest) bool) {}
 func (p *wavePage) SetWindowOpenHandler(func(webview.WindowOpenRequest) bool) {}
 
 type waveFactory struct {
-	mu     sync.Mutex
-	pages  []*wavePage
-	closed int
+	mu      sync.Mutex
+	pages   []*wavePage
+	closed  int
+	cleared int
 }
 
 func (f *waveFactory) Available() bool { return true }
@@ -155,7 +164,7 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 		SearchService: searchService,
 		Session:       func() coremodel.SessionData { return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}} },
 		Modules: func(session coremodel.SessionData) (*webview.Manager, error) {
-			m, err := webview.NewManager(webview.Config{Roots: webview.DefaultRoots(auth.Regions["feishu"]), Factory: factory, Session: waveSession{account: session.User.ID}, Owner: a})
+			m, err := webview.NewManager(webview.Config{Roots: webview.DefaultRoots(auth.Regions["feishu"]), Factory: factory, Session: waveSession{account: session.User.ID, onClear: factory.clear}, Owner: a})
 			if err == nil {
 				managerMu.Lock()
 				managers = append(managers, m)
@@ -292,8 +301,8 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 	factory.mu.Lock()
 	dead := factory.pages[0].dead
 	factory.mu.Unlock()
-	if !dead {
-		t.Fatal("退出账号未销毁模块页面")
+	if !dead || factory.cleared != 1 {
+		t.Fatalf("退出账号未销毁页面/清理会话: dead=%v cleared=%d", dead, factory.cleared)
 	}
 	if a.section != sectionChats || a.searchPane.accountID != "" {
 		t.Fatalf("退出账号未重置窗格: section=%v account=%q", a.section, a.searchPane.accountID)
@@ -327,6 +336,7 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 }
 
 func factoryMuUnlock(f *waveFactory) { f.mu.Unlock() }
+func (f *waveFactory) clear()        { f.mu.Lock(); f.cleared++; f.mu.Unlock() }
 
 func newWaveController() *uimodel.Controller {
 	return uimodel.NewController(uimodel.ControllerConfig{Authenticator: waveAuth{}, NewClient: func(coremodel.SessionData) (uimodel.Client, error) { return serviceTestClient{}, nil }})
