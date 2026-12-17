@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"testing"
 	"time"
+
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	goproto "google.golang.org/protobuf/proto"
 )
 
 func syntheticTextPush() []byte {
@@ -65,9 +68,11 @@ func TestSyntheticPushFrameRoundTrip(t *testing.T) {
 }
 
 func TestRichTextTreeFallback(t *testing.T) {
-	// Remove innerText (field 2) from a synthetic RichText while preserving the element tree.
+	// 先带占位 inner_text 构造合法的 RichText（proto2 required 必须在场，
+	// 否则 Unmarshal 拒绝），再在生成类型上清空它验证走元素树的回退路径。
 	var rich []byte
 	rich = appendStringField(rich, 1, "element-1")
+	rich = appendStringField(rich, 2, "占位")
 	// Decode the original content's richText and re-encode without field 2.
 	frame, _ := ParseFrame(WrapFrame(Packet{Command: CommandPush, Payload: syntheticTextPush()}, time.Now()))
 	packet, _ := ParsePacket(frame.Payload)
@@ -99,9 +104,14 @@ func TestRichTextTreeFallback(t *testing.T) {
 		})
 	})
 	rich = appendBytesField(rich, 3, elements)
-	text, err := decodeRichText(rich)
-	if err != nil || text != "hello from synthetic frame" {
-		t.Fatalf("tree text = %q, err = %v", text, err)
+	// 手写编码的夹具解进生成类型再走生成类型解码路径，二者互为对照。
+	var richMsg pbentities.RichText
+	if err := goproto.Unmarshal(rich, &richMsg); err != nil {
+		t.Fatal(err)
+	}
+	richMsg.InnerText = nil // 清空 inner_text，验证回退到元素树
+	if text := decodeRichText(&richMsg); text != "hello from synthetic frame" {
+		t.Fatalf("tree text = %q", text)
 	}
 }
 

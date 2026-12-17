@@ -1,11 +1,27 @@
-// Package proto implements only the independently written protobuf wire subset
-// used by the Feishu web gateway. It has no generated or copied schema assets.
+// Package proto 提供 Feishu 网关信封（Frame/Packet）与消息收发的适配层。
+//
+// 自迭代 001 起编码与解码全部委托给由官方 FileDescriptorSet 生成的
+// internal/pb 类型；本包保留的 domain 结构（Frame/Packet/TextMessage）只是
+// 生成类型的轻量适配，隐藏 proto2 指针与枚举细节。
+//
+// 手写 wire 编码器（encoding.go）保留仅用于测试夹具：E2E 里用独立手写
+// 编码构造合成数据，与生成类型互为对照，避免夹具与实现同源。
+// 注意：手写路径曾把富文本误插进 PutMessageRequest.Content 字段 3（官方
+// schema 中那是 title 字符串槽位），该缺陷已由生成类型的发送路径修复。
 package proto
 
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"time"
+
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbframe "github.com/qiangyt/FeiCraft/internal/pb/frame"
+	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
+	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	"google.golang.org/protobuf/encoding/protowire"
+	goproto "google.golang.org/protobuf/proto"
 )
 
 const (
@@ -49,93 +65,78 @@ func WrapFrame(p Packet, now time.Time) []byte {
 }
 
 func MarshalFrame(f Frame) []byte {
-	b := []byte{}
-	b = appendUint64Field(b, 1, f.SeqID)
-	b = appendUint64Field(b, 2, f.LogID)
-	b = appendInt32Field(b, 3, f.Service)
-	b = appendInt32Field(b, 4, f.Method)
-	for _, h := range f.Headers {
-		var e []byte
-		e = appendStringField(e, 1, h.Key)
-		e = appendStringField(e, 2, h.Value)
-		b = appendBytesField(b, 5, e)
+	pf := &pbframe.Frame{
+		Seqid:           goproto.Uint64(f.SeqID),
+		Logid:           goproto.Uint64(f.LogID),
+		Service:         goproto.Int32(f.Service),
+		Method:          goproto.Int32(f.Method),
+		PayloadEncoding: goproto.String(f.PayloadEncoding),
+		PayloadType:     goproto.String(f.PayloadType),
+		Payload:         f.Payload,
 	}
-	b = appendStringField(b, 6, f.PayloadEncoding)
-	b = appendStringField(b, 7, f.PayloadType)
-	return appendBytesField(b, 8, f.Payload)
+	for _, h := range f.Headers {
+		pf.Headers = append(pf.Headers, &pbframe.Frame_ExtendedEntry{
+			Key:   goproto.String(h.Key),
+			Value: goproto.String(h.Value),
+		})
+	}
+	raw, err := goproto.Marshal(pf)
+	if err != nil {
+		panic(err) // 官方生成类型的 Marshal 不会失败
+	}
+	return raw
 }
 
 func ParseFrame(b []byte) (Frame, error) {
 	var f Frame
-	err := walk(b, func(n int, typ int, v uint64, data []byte) error {
-		switch {
-		case n == 1 && typ == 0:
-			f.SeqID = v
-		case n == 2 && typ == 0:
-			f.LogID = v
-		case n == 3 && typ == 0:
-			f.Service = int32(int64(v))
-		case n == 4 && typ == 0:
-			f.Method = int32(int64(v))
-		case n == 5 && typ == 2:
-			var e Entry
-			if err := walk(data, func(n int, typ int, v uint64, d []byte) error {
-				if n == 1 && typ == 2 {
-					e.Key = string(d)
-				}
-				if n == 2 && typ == 2 {
-					e.Value = string(d)
-				}
-				return nil
-			}); err != nil {
-				return err
-			}
-			f.Headers = append(f.Headers, e)
-		case n == 6 && typ == 2:
-			f.PayloadEncoding = string(data)
-		case n == 7 && typ == 2:
-			f.PayloadType = string(data)
-		case n == 8 && typ == 2:
-			f.Payload = append([]byte(nil), data...)
-		}
-		return nil
-	})
-	return f, err
+	var pf pbframe.Frame
+	if err := goproto.Unmarshal(b, &pf); err != nil {
+		return f, fmt.Errorf("%w: %v", errWire, err)
+	}
+	f.SeqID, f.LogID = pf.GetSeqid(), pf.GetLogid()
+	f.Service, f.Method = pf.GetService(), pf.GetMethod()
+	f.PayloadEncoding, f.PayloadType, f.Payload = pf.GetPayloadEncoding(), pf.GetPayloadType(), pf.GetPayload()
+	for _, h := range pf.GetHeaders() {
+		f.Headers = append(f.Headers, Entry{Key: h.GetKey(), Value: h.GetValue()})
+	}
+	return f, nil
 }
 
 func MarshalPacket(p Packet) []byte {
-	b := []byte{}
-	b = appendStringField(b, 1, p.SID)
-	b = appendInt32Field(b, 2, p.PayloadType)
-	b = appendInt32Field(b, 3, p.Command)
-	if p.Status != 0 {
-		b = appendUint64Field(b, 4, uint64(p.Status))
+	pp := &pbimproto.Packet{
+		Sid:         goproto.String(p.SID),
+		PayloadType: pbimproto.PayloadType(p.PayloadType).Enum(),
+		Cmd:         pbimproto.Command(p.Command).Enum(),
+		Payload:     p.Payload,
+		Cid:         goproto.String(p.CID),
 	}
-	b = appendBytesField(b, 5, p.Payload)
-	b = appendStringField(b, 6, p.CID)
-	return b
+	if p.Status != 0 {
+		pp.Status = goproto.Uint32(p.Status)
+	}
+	raw, err := goproto.Marshal(pp)
+	if err != nil {
+		panic(err)
+	}
+	return raw
 }
 
 func ParsePacket(b []byte) (Packet, error) {
 	var p Packet
-	err := walk(b, func(n int, typ int, v uint64, data []byte) error {
-		switch {
-		case n == 1 && typ == 2:
-			p.SID = string(data)
-		case n == 2 && typ == 0:
-			p.PayloadType = int32(int64(v))
-		case n == 3 && typ == 0:
-			p.Command = int32(int64(v))
-		case n == 4 && typ == 0:
-			p.Status = uint32(v)
-		case n == 5 && typ == 2:
-			p.Payload = append([]byte(nil), data...)
-		case n == 6 && typ == 2:
-			p.CID = string(data)
-		}
-		return nil
-	})
-	return p, err
+	var pp pbimproto.Packet
+	if err := goproto.Unmarshal(b, &pp); err != nil {
+		return p, fmt.Errorf("%w: %v", errWire, err)
+	}
+	p.SID = pp.GetSid()
+	p.PayloadType = int32(pp.GetPayloadType())
+	p.Command = int32(pp.GetCmd())
+	// 官方 schema 中 status 的 proto2 默认值是 200；历史约定"缺席即 0"，
+	// 这里显式还原缺席语义，保证响应判定不受默认值影响。
+	if pp.Status != nil {
+		p.Status = *pp.Status
+	}
+	p.Payload = pp.GetPayload()
+	p.CID = pp.GetCid()
+	return p, nil
 }
 
 func Heartbeat(now time.Time) []byte {
@@ -151,147 +152,148 @@ type TextMessage struct {
 	P2P                        bool
 }
 
-// ParseTextPushes decodes P2P text messages from a command-6 push payload.
-// Other message/chat types are ignored, not misreported as text.
+// ParseTextPushes decodes P2P text messages from a command-6 push payload
+// (messages.PushMessagesRequest.messages). Other message/chat types are
+// ignored, not misreported as text. 输出按消息 ID 字典序排列，保证确定性。
 func ParseTextPushes(b []byte) ([]TextMessage, error) {
+	if err := validatePushMessagesMap(b); err != nil {
+		return nil, err
+	}
+	var push pbmessages.PushMessagesRequest
+	if err := goproto.Unmarshal(b, &push); err != nil {
+		return nil, fmt.Errorf("%w: %v", errWire, err)
+	}
+	ids := make([]string, 0, len(push.GetMessages()))
+	for id := range push.GetMessages() {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
 	var messages []TextMessage
-	err := walk(b, func(n int, typ int, v uint64, data []byte) error {
-		if n != 1 || typ != 2 {
-			return nil
+	for _, id := range ids {
+		m := push.GetMessages()[id]
+		if m.GetType() != pbentities.Message_TEXT || m.GetChatType() != pbentities.Message_P2P {
+			continue
 		}
-		var id string
-		var msg []byte
-		if err := walk(data, func(n int, typ int, v uint64, d []byte) error {
-			if n == 1 && typ == 2 {
-				id = string(d)
-			}
-			if n == 2 && typ == 2 {
-				msg = d
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if msg == nil {
-			return errWire
-		}
-		m, ok, err := parseTextMessage(msg)
+		text, err := decodeTextContent(m.GetContent())
 		if err != nil {
-			return fmt.Errorf("message %q: %w", id, err)
+			return nil, fmt.Errorf("message %q: %w", id, err)
 		}
-		if ok {
-			messages = append(messages, m)
+		out := TextMessage{
+			ID:        m.GetId(),
+			ChatID:    m.GetChatId(),
+			SenderID:  m.GetFromId(),
+			CreatedAt: time.Unix(m.GetCreateTime(), 0),
+			Text:      text,
+			P2P:       true,
 		}
-		return nil
-	})
-	return messages, err
+		if out.ID == "" {
+			out.ID = id
+		}
+		if out.ID != "" && out.ChatID != "" {
+			messages = append(messages, out)
+		}
+	}
+	return messages, nil
 }
 
-func parseTextMessage(b []byte) (TextMessage, bool, error) {
-	var m TextMessage
-	var typ, chatType int64
-	var content []byte
-	if err := walk(b, func(n int, wt int, v uint64, d []byte) error {
-		switch {
-		case n == 1 && wt == 2:
-			m.ID = string(d)
-		case n == 2 && wt == 0:
-			typ = int64(v)
-		case n == 3 && wt == 2:
-			m.SenderID = string(d)
-		case n == 4 && wt == 0:
-			m.CreatedAt = time.Unix(int64(v), 0)
-		case n == 5 && wt == 2:
-			content = d
-		case n == 10 && wt == 2:
-			m.ChatID = string(d)
-		case n == 46 && wt == 0:
-			chatType = int64(v)
+// validatePushMessagesMap 对 PushMessagesRequest 的 messages 映射做结构性
+// 预检：每个映射条目都必须同时携带 key（字段 1）与 Message（字段 2）的
+// length-delimited 编码。protobuf-go 的 Unmarshal 对个别坏形条目过于宽容，
+// 失败必须显式关闭（fail closed）。
+func validatePushMessagesMap(b []byte) error {
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return protowire.ParseError(n)
 		}
-		return nil
-	}); err != nil {
-		return m, false, err
+		b = b[n:]
+		if num != 1 {
+			// 其余字段（notices、threads 等）交由生成类型处理，这里只跳过。
+			skipped, err := skipField(b, typ)
+			if err != nil {
+				return err
+			}
+			b = b[skipped:]
+			continue
+		}
+		entry, n := protowire.ConsumeBytes(b)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		b = b[n:]
+		if typ != protowire.BytesType {
+			return fmt.Errorf("%w: malformed messages map entry", errWire)
+		}
+		hasKey, hasValue := false, false
+		for len(entry) > 0 {
+			fnum, ftyp, fn := protowire.ConsumeTag(entry)
+			if fn < 0 {
+				return protowire.ParseError(fn)
+			}
+			entry = entry[fn:]
+			if (fnum == 1 || fnum == 2) && ftyp != protowire.BytesType {
+				return fmt.Errorf("%w: malformed map entry field %d", errWire, fnum)
+			}
+			size, fn := protowire.ConsumeBytes(entry)
+			if fn < 0 {
+				return protowire.ParseError(fn)
+			}
+			entry = entry[fn:]
+			switch fnum {
+			case 1:
+				hasKey = true
+			case 2:
+				hasValue = true
+			default:
+				return fmt.Errorf("%w: map entry field %d 不属于映射条目", errWire, fnum)
+			}
+			_ = size
+		}
+		if !hasKey || !hasValue {
+			return fmt.Errorf("%w: map entry missing key or message", errWire)
+		}
 	}
-	if typ != MessageText || chatType != ChatP2P {
-		return m, false, nil
+	return nil
+}
+
+// skipField 返回一段已知 wire type 字段编码的字节长度。
+func skipField(b []byte, typ protowire.Type) (int, error) {
+	switch typ {
+	case protowire.VarintType:
+		_, n := protowire.ConsumeVarint(b)
+		return n, nil
+	case protowire.BytesType:
+		_, n := protowire.ConsumeBytes(b)
+		return n, nil
+	case protowire.Fixed32Type:
+		return 4, nil
+	case protowire.Fixed64Type:
+		return 8, nil
+	default:
+		return 0, fmt.Errorf("%w: unsupported wire type %d", errWire, typ)
 	}
-	text, err := decodeTextContent(content)
-	if err != nil {
-		return m, false, err
-	}
-	m.Text, m.P2P = text, true
-	return m, m.ID != "" && m.ChatID != "", nil
 }
 
 func decodeTextContent(b []byte) (string, error) {
-	var plain string
-	var rich []byte
-	if err := walk(b, func(n int, typ int, v uint64, d []byte) error {
-		if n == 1 && typ == 2 {
-			plain = string(d)
-		}
-		if n == 3 && typ == 2 {
-			rich = d
-		}
-		return nil
-	}); err != nil {
+	var content pbentities.TextContent
+	if err := goproto.Unmarshal(b, &content); err != nil {
 		return "", err
 	}
-	if len(rich) > 0 {
-		if text, err := decodeRichText(rich); err == nil && text != "" {
+	if rich := content.GetRichText(); rich != nil {
+		if text := decodeRichText(rich); text != "" {
 			return text, nil
 		}
 	}
-	return plain, nil
+	return content.GetText(), nil
 }
 
-func decodeRichText(b []byte) (string, error) {
-	var inner string
-	var roots []string
-	var elements []byte
-	if err := walk(b, func(n int, typ int, v uint64, d []byte) error {
-		switch {
-		case n == 1 && typ == 2:
-			roots = append(roots, string(d))
-		case n == 2 && typ == 2:
-			inner = string(d)
-		case n == 3 && typ == 2:
-			elements = d
-		}
-		return nil
-	}); err != nil {
-		return "", err
+// decodeRichText 依照官方 schema 遍历富文本树：从 element_ids 根出发，
+// 按 child_ids 递归，取 TEXT/P 元素的 TextProperty.content 拼接纯文本。
+func decodeRichText(rich *pbentities.RichText) string {
+	if rich.GetInnerText() != "" {
+		return rich.GetInnerText()
 	}
-	if inner != "" {
-		return inner, nil
-	}
-	dict := map[string]richElement{}
-	if err := walk(elements, func(n int, typ int, v uint64, d []byte) error {
-		if n != 1 || typ != 2 {
-			return nil
-		}
-		var key string
-		var value []byte
-		if err := walk(d, func(n int, typ int, v uint64, d []byte) error {
-			if n == 1 && typ == 2 {
-				key = string(d)
-			}
-			if n == 2 && typ == 2 {
-				value = d
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		e, err := parseRichElement(value)
-		if err != nil {
-			return err
-		}
-		dict[key] = e
-		return nil
-	}); err != nil {
-		return "", err
-	}
+	dict := rich.GetElements().GetDictionary()
 	var out string
 	seen := map[string]bool{}
 	var visit func(string)
@@ -304,62 +306,27 @@ func decodeRichText(b []byte) (string, error) {
 		if !ok {
 			return
 		}
-		if len(e.children) == 0 {
-			if e.tag == 1 || e.tag == 3 {
-				out += textProperty(e.property)
+		if len(e.GetChildIds()) == 0 {
+			if tag := e.GetTag(); tag == pbentities.RichTextElement_TEXT || tag == pbentities.RichTextElement_P {
+				var prop pbentities.RichTextElement_TextProperty
+				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
+					out += prop.GetContent()
+				}
 			}
 			return
 		}
-		for _, child := range e.children {
+		for _, child := range e.GetChildIds() {
 			visit(child)
 		}
 	}
-	for _, root := range roots {
+	for _, root := range rich.GetElementIds() {
 		visit(root)
 	}
-	return out, nil
+	return out
 }
 
-type richElement struct {
-	tag      int64
-	property []byte
-	children []string
-}
-
-func parseRichElement(b []byte) (richElement, error) {
-	var e richElement
-	var children []string
-	err := walk(b, func(n int, typ int, v uint64, d []byte) error {
-		switch {
-		case n == 1 && typ == 0:
-			e.tag = int64(v)
-		case n == 3 && typ == 2:
-			e.property = d
-		case n == 4 && typ == 2:
-			children = append(children, string(d))
-		}
-		return nil
-	})
-	e.children = children
-	return e, err
-}
-
-func textProperty(b []byte) string {
-	var text string
-	_ = walk(b, func(n int, typ int, v uint64, d []byte) error {
-		if n == 1 && typ == 2 {
-			text = string(d)
-		}
-		return nil
-	})
-	return text
-}
-
-// BuildTextMessage 与 BuildPutMessagePacket 已删除：发送路径改由
-// internal/feishu 用生成的官方类型（internal/pb）编码 PutMessageRequest。
-// 历史教训：手写编码曾把富文本误插进 Content 字段 3（官方 schema 中那是
-// title 字符串槽位），官方 schema 的 rich_text 在字段 14。
-
+// ParsePutMessageResponse 用生成类型解码 cmd 5 响应，返回服务端确认的
+// 消息 ID。status 缺席按 0 处理（见 ParsePacket）。
 func ParsePutMessageResponse(b []byte) (string, error) {
 	p, err := ParsePacket(b)
 	if err != nil {
@@ -371,23 +338,9 @@ func ParsePutMessageResponse(b []byte) (string, error) {
 	if p.Status != 0 {
 		return "", fmt.Errorf("%w: PutMessage status %d", errWire, p.Status)
 	}
-	var message []byte
-	if err := walk(p.Payload, func(n int, typ int, v uint64, d []byte) error {
-		if n == 1 && typ == 2 {
-			message = d
-		}
-		return nil
-	}); err != nil {
+	var resp pbmessages.PutMessageResponse
+	if err := goproto.Unmarshal(p.Payload, &resp); err != nil {
 		return "", err
 	}
-	var id string
-	if err := walk(message, func(n int, typ int, v uint64, d []byte) error {
-		if n == 1 && typ == 2 {
-			id = string(d)
-		}
-		return nil
-	}); err != nil {
-		return "", err
-	}
-	return id, nil
+	return resp.GetMessage().GetId(), nil
 }
