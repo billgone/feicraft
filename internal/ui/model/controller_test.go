@@ -50,6 +50,7 @@ type fakeChat struct {
 	done          chan struct{}
 	once          sync.Once
 	sent          []string
+	sendHook      func()
 	disconnected  bool
 	chats         map[string]coremodel.ChatInfo
 	pulledChatIDs []string
@@ -77,8 +78,12 @@ func (f *fakeChat) Disconnect() error {
 }
 func (f *fakeChat) SendText(_ context.Context, chatID, text string) (string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.sent = append(f.sent, chatID+"|"+text)
+	hook := f.sendHook
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return "om_sent", nil
 }
 func (f *fakeChat) Messages() <-chan coremodel.Message { return f.messages }
@@ -143,7 +148,7 @@ func (f *actionChat) PullHistoryMessages(_ context.Context, chatID string, posit
 	var out []coremodel.Message
 	for _, position := range positions {
 		id := "om_hist_" + strconv.Itoa(int(position))
-		if position == positions[0] {
+		if duplicateID != "" && position == positions[0] {
 			id = duplicateID
 		}
 		out = append(out, coremodel.Message{ID: id,

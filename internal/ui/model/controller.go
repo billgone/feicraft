@@ -14,6 +14,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
 )
 
 const (
@@ -57,6 +58,10 @@ type ControllerConfig struct {
 	Authenticator Authenticator
 	NewClient     func(coremodel.SessionData) (Client, error)
 	OnChange      func(State)
+	// Store 为可选持久化边界；nil 保留原有的纯内存展示行为。
+	Store store.MessageStore
+	// OnNewMessage 只在实时消息成功提交且状态更新后调用；历史、补收与发送回显不触发。
+	OnNewMessage func(coremodel.Message)
 }
 
 // State is an immutable, safe-to-display snapshot. It never contains cookies,
@@ -100,14 +105,23 @@ type chatRecord struct {
 	lastMessage string
 	unread      int
 	atMe        bool
+	chatType    coremodel.ChatType
+	// hasEarlier 表示数据库中存在当前显示窗口之前的游标。
+	hasEarlier bool
+	// historyBefore 是独立于展示窗口的数据库分页游标，避免满 200 条时重复取同一页。
+	historyBefore int64
+	// sentIDs 在无存储兼容模式下抑制发送回显。
+	sentIDs map[string]struct{}
 }
 
 // Controller serializes session and presentation transitions. Network work runs
 // outside its mutex, and notifications are delivered after state is committed.
 type Controller struct {
-	auth     Authenticator
-	factory  func(coremodel.SessionData) (Client, error)
-	onChange func(State)
+	auth         Authenticator
+	factory      func(coremodel.SessionData) (Client, error)
+	onChange     func(State)
+	store        store.MessageStore
+	onNewMessage func(coremodel.Message)
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -119,22 +133,27 @@ type Controller struct {
 	client     Client
 	closed     bool
 	connecting bool
+	accountID  string
+	generation uint64
 	// chats 是会话注册表；chatOrder 按最近活动排序（索引 0 最新）。
 	chats         map[string]*chatRecord
 	chatOrder     []string
 	resolvedNames map[string]string
 	resolving     map[string]bool
+	consuming     map[Client]struct{}
 }
 
 func NewController(cfg ControllerConfig) *Controller {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Controller{
 		auth: cfg.Authenticator, factory: cfg.NewClient, onChange: cfg.OnChange,
+		store: cfg.Store, onNewMessage: cfg.OnNewMessage,
 		ctx: ctx, cancel: cancel,
 		state:         State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
 		chats:         map[string]*chatRecord{},
 		resolvedNames: map[string]string{},
 		resolving:     map[string]bool{},
+		consuming:     map[Client]struct{}{},
 	}
 	return c
 }
@@ -263,23 +282,82 @@ func transcriptOf(lines []string) string {
 	return strings.Join(lines, "\n")
 }
 
+func messageLine(accountID string, message coremodel.Message, sent bool) string {
+	if sent || message.SenderID == accountID {
+		return "You: " + message.Text
+	}
+	return message.SenderID + ": " + message.Text
+}
+
+func rebuildChatLines(rec *chatRecord, accountID string) {
+	rec.lines = make([]string, 0, len(rec.log))
+	for _, message := range rec.log {
+		rec.lines = append(rec.lines, messageLine(accountID, message, false))
+	}
+}
+
+func earliestPosition(messages []coremodel.Message) int32 {
+	earliest := int32(0)
+	for _, message := range messages {
+		if message.Position > 0 && (earliest <= 0 || message.Position < earliest) {
+			earliest = message.Position
+		}
+	}
+	return earliest
+}
+
+func mergeMessages(batches ...[]coremodel.Message) []coremodel.Message {
+	merged := make([]coremodel.Message, 0)
+	seen := make(map[string]struct{})
+	for _, batch := range batches {
+		for _, message := range batch {
+			key := message.ID
+			if key == "" {
+				key = fmt.Sprintf("position:%d", message.Position)
+			}
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			merged = append(merged, message)
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool {
+		if merged[i].Position == merged[j].Position {
+			return merged[i].ID < merged[j].ID
+		}
+		return merged[i].Position < merged[j].Position
+	})
+	if len(merged) > maxChatLogLines {
+		merged = merged[len(merged)-maxChatLogLines:]
+	}
+	return merged
+}
+
 // scheduleChatResolveLocked 为未解析名称的会话安排一次 cmd 64 名称解析；
 // 并发去重，解析结果（含空名）缓存避免重复请求。
-func (c *Controller) scheduleChatResolveLocked(id string, client Client) {
+func (c *Controller) scheduleChatResolveLocked(id string, client Client, accountID string, generation uint64) {
 	if _, resolved := c.resolvedNames[id]; resolved || c.resolving[id] {
 		return
 	}
 	c.resolving[id] = true
-	go c.resolveChat(id, client)
+	go c.resolveChat(id, client, accountID, generation)
 }
 
-func (c *Controller) resolveChat(id string, client Client) {
+func (c *Controller) resolveChat(id string, client Client, accountID string, generation uint64) {
 	if c.ctx.Err() != nil {
 		c.mu.Lock()
 		delete(c.resolving, id)
 		c.mu.Unlock()
 		return
 	}
+	c.mu.Lock()
+	rec := c.chats[id]
+	chatType := coremodel.ChatTypeUnknown
+	if rec != nil {
+		chatType = rec.chatType
+	}
+	c.mu.Unlock()
 	infos, err := client.PullChats(c.ctx, []string{id})
 	name := ""
 	if err == nil {
@@ -289,9 +367,14 @@ func (c *Controller) resolveChat(id string, client Client) {
 			}
 		}
 	}
+	if err == nil && name != "" && c.store != nil {
+		// 已解析名称写回存储，重启 hydrate 时无需再次请求 cmd 64。
+		_ = c.store.UpsertChat(c.ctx, accountID, id, name, int(chatType))
+	}
 	c.mu.Lock()
 	delete(c.resolving, id)
-	if err == nil {
+	current := c.client == client && c.generation == generation && c.accountID == accountID
+	if err == nil && current {
 		// 名称解析成功即缓存（空名也缓存，回退显示 id），避免重复拉取。
 		c.resolvedNames[id] = name
 		if rec, ok := c.chats[id]; ok && name != "" {
@@ -300,7 +383,7 @@ func (c *Controller) resolveChat(id string, client Client) {
 		c.commitLocked()
 	}
 	c.mu.Unlock()
-	if err == nil && name != "" {
+	if err == nil && current && name != "" {
 		c.changed()
 	}
 }
@@ -356,7 +439,88 @@ func (c *Controller) LoginWith(ctx context.Context, login func(context.Context) 
 	return c.install(data)
 }
 
+type hydratedChat struct {
+	id         string
+	name       string
+	chatType   coremodel.ChatType
+	log        []coremodel.Message
+	unread     int
+	hasEarlier bool
+}
+
+// loadStorePage 查询最新一页，并在缺口导致不足一页时额外探测更早游标。
+func (c *Controller) loadStorePage(ctx context.Context, accountID, chatID string, before int64, limit int) ([]coremodel.Message, bool, error) {
+	rows, err := c.store.Messages(ctx, accountID, chatID, before, int64(limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	hasMore := len(rows) > limit
+	messages := make([]coremodel.Message, 0, len(rows))
+	for _, row := range rows {
+		message, err := messageFromStore(row)
+		if err != nil {
+			return nil, false, err
+		}
+		messages = append(messages, message)
+	}
+	if !hasMore && len(messages) > 0 {
+		oldest := int64(messages[0].Position)
+		if oldest > 1 {
+			older, err := c.store.Messages(ctx, accountID, chatID, oldest, 1)
+			if err != nil {
+				return nil, false, err
+			}
+			hasMore = len(older) > 0
+		}
+	}
+	if len(messages) > limit {
+		messages = messages[len(messages)-limit:]
+	}
+	return messages, hasMore, nil
+}
+
+func (c *Controller) hydrateStore(accountID string) ([]hydratedChat, bool) {
+	if c.store == nil {
+		return nil, false
+	}
+	chats, err := c.store.RecentChats(c.ctx, accountID, 100)
+	if err != nil {
+		return nil, true
+	}
+	result := make([]hydratedChat, 0, len(chats))
+	failed := false
+	for _, chat := range chats {
+		messages, hasEarlier, err := c.loadStorePage(c.ctx, accountID, chat.ChatID, 0, maxChatLogLines)
+		if err != nil {
+			failed = true
+			continue
+		}
+		name := strings.TrimSpace(chat.Name)
+		if name == "" {
+			name = chat.ChatID
+		}
+		result = append(result, hydratedChat{
+			id: chat.ChatID, name: name, chatType: coremodel.ChatType(chat.ChatType),
+			log: messages, unread: chat.UnreadCount, hasEarlier: hasEarlier,
+		})
+	}
+	return result, failed
+}
+
+func (c *Controller) startConsumeLocked(client Client) {
+	if _, active := c.consuming[client]; active {
+		return
+	}
+	c.consuming[client] = struct{}{}
+	go c.consume(client)
+}
+
 func (c *Controller) install(data coremodel.SessionData) error {
+	accountID := strings.TrimSpace(data.User.ID)
+	if c.store != nil && accountID == "" {
+		c.update(func(s *State) { s.Busy = false; s.Status = "Session needs a fresh sign-in." })
+		return errors.New("account identity is unavailable")
+	}
 	client, err := c.newClient(data)
 	if err != nil {
 		c.update(func(s *State) { s.Busy = false; s.Status = "Session needs a fresh sign-in." })
@@ -368,8 +532,16 @@ func (c *Controller) install(data coremodel.SessionData) error {
 		_ = client.Disconnect()
 		return context.Canceled
 	}
+	c.generation++
+	generation := c.generation
+	oldClient := c.client
+	if c.runCancel != nil {
+		c.runCancel()
+		c.runCancel = nil
+	}
 	c.session = data
 	c.client = client
+	c.accountID = accountID
 	identity := strings.TrimSpace(data.User.Name)
 	if identity == "" {
 		identity = "Signed in"
@@ -383,8 +555,52 @@ func (c *Controller) install(data coremodel.SessionData) error {
 	c.state.Transcript = initialTranscript
 	c.resetChatsLocked()
 	c.mu.Unlock()
+	if oldClient != nil && oldClient != client {
+		_ = oldClient.Disconnect()
+	}
+
+	hydrated, hydrateFailed := c.hydrateStore(accountID)
+	c.mu.Lock()
+	current := c.client == client && c.generation == generation && c.accountID == accountID
+	if current {
+		for _, chat := range hydrated {
+			rec := c.chatLocked(chat.id)
+			rec.name = chat.name
+			rec.chatType = chat.chatType
+			rec.log = append([]coremodel.Message(nil), chat.log...)
+			rebuildChatLines(rec, accountID)
+			rec.unread = chat.unread
+			rec.hasEarlier = chat.hasEarlier
+			rec.historyBefore = int64(earliestPosition(rec.log))
+			if len(rec.log) > 0 {
+				last := rec.log[len(rec.log)-1]
+				rec.lastMessage = last.Text
+				rec.atMe = last.AtMe
+			}
+			if chat.name != chat.id {
+				c.resolvedNames[chat.id] = chat.name
+			}
+		}
+		c.chatOrder = c.chatOrder[:0]
+		for _, chat := range hydrated {
+			c.chatOrder = append(c.chatOrder, chat.id)
+		}
+		if hydrateFailed {
+			c.state.Status = "Signed in. Local history could not be loaded."
+		}
+		c.commitLocked()
+	}
+	c.mu.Unlock()
+	if !current {
+		_ = client.Disconnect()
+		return context.Canceled
+	}
 	c.changed()
-	go c.consume(client)
+	c.mu.Lock()
+	if c.client == client && c.generation == generation {
+		c.startConsumeLocked(client)
+	}
+	c.mu.Unlock()
 	return nil
 }
 
@@ -413,8 +629,54 @@ func (c *Controller) markRead(client Client, chatID string, message coremodel.Me
 	}()
 }
 
-// consume 接收消息并更新会话展示。
+func (c *Controller) connectionCurrentLocked(client Client, accountID string, generation uint64) bool {
+	return c.client == client && c.accountID == accountID && c.generation == generation
+}
+
+func (c *Controller) reportStoreFailure(client Client, accountID string, generation uint64) {
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	if current {
+		c.state.Status = "Message could not be saved. Please retry."
+	}
+	c.mu.Unlock()
+	if current {
+		c.changed()
+	}
+}
+
+func (c *Controller) persistMessage(ctx context.Context, accountID string, message coremodel.Message, origin string, stale bool) (coremodel.Message, bool, error) {
+	if c.store == nil {
+		return message, true, nil
+	}
+	row, err := messageToStore(accountID, message, origin, stale, time.Now().UTC())
+	if err != nil {
+		return coremodel.Message{}, false, err
+	}
+	result, err := c.store.Append(ctx, row)
+	if err != nil {
+		return coremodel.Message{}, false, err
+	}
+	if result.Error != nil {
+		return coremodel.Message{}, false, result.Error
+	}
+	if !result.Inserted {
+		return coremodel.Message{}, false, nil
+	}
+	stored, err := messageFromStore(result.Message)
+	if err != nil {
+		return coremodel.Message{}, false, err
+	}
+	return stored, true, nil
+}
+
+// consume 先落盘去重，再更新展示；重复或写失败不改变会话状态。
 func (c *Controller) consume(client Client) {
+	defer func() {
+		c.mu.Lock()
+		delete(c.consuming, client)
+		c.mu.Unlock()
+	}()
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -428,33 +690,69 @@ func (c *Controller) consume(client Client) {
 				c.mu.Unlock()
 				continue
 			}
+			accountID, generation := c.accountID, c.generation
+			if c.store == nil && msg.ID != "" {
+				if rec := c.chats[msg.ChatID]; rec != nil {
+					if _, sent := rec.sentIDs[msg.ID]; sent {
+						c.mu.Unlock()
+						continue
+					}
+				}
+			}
+			c.mu.Unlock()
+
+			stored, inserted, err := c.persistMessage(c.ctx, accountID, msg, store.OriginLive, false)
+			if err != nil {
+				c.reportStoreFailure(client, accountID, generation)
+				continue
+			}
+			if !inserted {
+				continue
+			}
+
+			c.mu.Lock()
+			if !c.connectionCurrentLocked(client, accountID, generation) {
+				c.mu.Unlock()
+				continue
+			}
 			state := client.State()
-			if msg.ChatID != "" {
-				rec := c.chatLocked(msg.ChatID)
-				rec.log = append(rec.log, msg)
+			if stored.ChatID != "" {
+				rec := c.chatLocked(stored.ChatID)
+				if stored.ChatType != coremodel.ChatTypeUnknown {
+					rec.chatType = stored.ChatType
+				}
+				rec.log = append(rec.log, stored)
 				if len(rec.log) > maxChatLogLines {
 					rec.log = rec.log[len(rec.log)-maxChatLogLines:]
 				}
-				rec.lines = appendBounded(rec.lines, msg.SenderID+": "+msg.Text)
-				rec.lastMessage = msg.Text
-				rec.atMe = msg.AtMe
-				c.touchChatLocked(msg.ChatID)
+				rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, false))
+				rec.lastMessage = stored.Text
+				rec.atMe = stored.AtMe
+				c.touchChatLocked(stored.ChatID)
 				// 首条消息或当前会话的新消息：跟随为活动会话并渲染；其余
 				// 会话只计未读，不打断当前视图。
-				if c.state.ActiveChatID == "" || c.state.ActiveChatID == msg.ChatID {
-					c.state.ActiveChatID = msg.ChatID
+				if c.state.ActiveChatID == "" || c.state.ActiveChatID == stored.ChatID {
+					c.state.ActiveChatID = stored.ChatID
 					c.state.Transcript = transcriptOf(rec.lines)
-					c.state.CanLoadEarlier = hasEarlierMessages(rec)
-					c.markRead(client, msg.ChatID, msg)
+					c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
+					c.markRead(client, stored.ChatID, stored)
 				} else {
 					rec.unread++
 				}
-				c.scheduleChatResolveLocked(msg.ChatID, client)
+				c.scheduleChatResolveLocked(stored.ChatID, client, accountID, generation)
 			}
 			c.state.Connection = state
 			c.commitLocked()
 			c.mu.Unlock()
 			c.changed()
+			if stored.ChatID != "" && stored.SenderID != accountID && c.onNewMessage != nil {
+				c.mu.Lock()
+				current := c.connectionCurrentLocked(client, accountID, generation)
+				c.mu.Unlock()
+				if current {
+					c.onNewMessage(stored)
+				}
+			}
 		}
 	}
 }
@@ -474,7 +772,11 @@ func (c *Controller) SelectChat(chatID string) error {
 		c.state.Transcript = initialTranscript
 	}
 	c.state.ActiveChatID = chatID
-	c.state.CanLoadEarlier = hasEarlierMessages(rec)
+	if c.store != nil {
+		c.state.CanLoadEarlier = ok && rec.hasEarlier
+	} else {
+		c.state.CanLoadEarlier = hasEarlierMessages(rec)
+	}
 	c.commitLocked()
 	client := c.client
 	c.mu.Unlock()
@@ -498,48 +800,105 @@ func hasEarlierMessages(rec *chatRecord) bool {
 	return earliest > 1
 }
 
-// LoadEarlierMessages 加载活动会话最早缓存位置之前的至多 50 条历史，
-// 按 ID 去重并合并到该会话；活动会话与另一会话的展示不被改变。
+// LoadEarlierMessages 优先查询数据库游标，仅对缺口请求网络历史；合并不去重
+// 之外的未读、通知或名称解析副作用。
 func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 	c.mu.Lock()
 	client := c.client
 	chatID := c.state.ActiveChatID
 	rec := c.chats[chatID]
+	accountID, generation := c.accountID, c.generation
 	if client == nil || rec == nil || len(rec.log) == 0 {
 		c.mu.Unlock()
 		return errors.New("select a conversation with cached messages first")
 	}
-	history, ok := client.(HistoryClient)
-	if !ok {
-		c.mu.Unlock()
-		return errors.New("history loading is unavailable")
+	earliest := earliestPosition(rec.log)
+	before := rec.historyBefore
+	if before <= 0 {
+		before = int64(earliest)
 	}
-	earliest := rec.log[0].Position
-	for _, message := range rec.log {
-		if message.Position > 0 && (earliest <= 0 || message.Position < earliest) {
-			earliest = message.Position
-		}
+	if c.store != nil && !rec.hasEarlier {
+		c.mu.Unlock()
+		return nil
 	}
 	if earliest <= 1 {
 		c.mu.Unlock()
 		return nil
 	}
-	start := earliest - 1
-	if start > 50 {
-		start = 50
-	}
-	positions := make([]int32, start)
-	for i := range positions {
-		positions[i] = earliest - 1 - int32(i)
+	history, hasHistory := client.(HistoryClient)
+	if c.store == nil && !hasHistory {
+		c.mu.Unlock()
+		return errors.New("history loading is unavailable")
 	}
 	c.mu.Unlock()
 
-	messages, err := history.PullHistoryMessages(ctx, chatID, positions)
-	if err != nil {
-		return err
+	var dbMessages []coremodel.Message
+	var hasMore bool
+	if c.store != nil {
+		messages, more, err := c.loadStorePage(ctx, accountID, chatID, before, 50)
+		if err != nil {
+			return err
+		}
+		dbMessages, hasMore = messages, more
 	}
+
+	positions := make([]int32, 0, 50)
+	if c.store != nil {
+		present := make(map[int32]struct{}, len(dbMessages))
+		for _, message := range dbMessages {
+			present[message.Position] = struct{}{}
+		}
+		start := before - 1
+		if start > 50 {
+			start = 50
+		}
+		for i := int64(0); i < start; i++ {
+			position := int32(before - 1 - i)
+			if _, ok := present[position]; !ok {
+				positions = append(positions, position)
+			}
+		}
+		if len(positions) > 0 && !hasHistory {
+			return errors.New("history loading is unavailable")
+		}
+	} else {
+		start := earliest - 1
+		if start > 50 {
+			start = 50
+		}
+		positions = make([]int32, start)
+		for i := range positions {
+			positions[i] = earliest - 1 - int32(i)
+		}
+	}
+
+	var networkMessages []coremodel.Message
+	var saveErr error
+	if len(positions) > 0 {
+		messages, err := history.PullHistoryMessages(ctx, chatID, positions)
+		if err != nil {
+			return err
+		}
+		for _, message := range messages {
+			if c.store == nil {
+				networkMessages = append(networkMessages, message)
+				continue
+			}
+			stored, inserted, err := c.persistMessage(ctx, accountID, message, store.OriginHistory, false)
+			if err != nil {
+				if saveErr == nil {
+					saveErr = errors.New("message history could not be saved")
+				}
+				continue
+			}
+			if inserted {
+				networkMessages = append(networkMessages, stored)
+			}
+		}
+	}
+
 	c.mu.Lock()
-	if c.client != client {
+	if !c.connectionCurrentLocked(client, accountID, generation) {
 		c.mu.Unlock()
 		return context.Canceled
 	}
@@ -548,38 +907,31 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 		c.mu.Unlock()
 		return context.Canceled
 	}
-	merged := make([]coremodel.Message, 0, len(messages)+len(rec.log))
-	seen := map[string]bool{}
-	for _, batch := range [][]coremodel.Message{messages, rec.log} {
-		for _, message := range batch {
-			key := message.ID
-			if key == "" {
-				key = fmt.Sprintf("%d", message.Position)
-			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			merged = append(merged, message)
-		}
-	}
-	sort.SliceStable(merged, func(i, j int) bool { return merged[i].Position < merged[j].Position })
-	if len(merged) > maxChatLogLines {
-		merged = merged[len(merged)-maxChatLogLines:]
-	}
+	merged := mergeMessages(dbMessages, networkMessages, rec.log)
 	rec.log = merged
-	rec.lines = make([]string, 0, len(merged))
-	for _, message := range merged {
-		rec.lines = append(rec.lines, message.SenderID+": "+message.Text)
+	rebuildChatLines(rec, accountID)
+	if c.store != nil {
+		rec.hasEarlier = hasMore
+		if saveErr == nil {
+			if before > 50 {
+				rec.historyBefore = before - 50
+			} else {
+				rec.historyBefore = 1
+			}
+		}
 	}
 	if c.state.ActiveChatID == chatID {
 		c.state.Transcript = transcriptOf(rec.lines)
+		if c.store != nil {
+			c.state.CanLoadEarlier = rec.hasEarlier
+		} else {
+			c.state.CanLoadEarlier = hasEarlierMessages(rec)
+		}
 	}
-	c.state.CanLoadEarlier = c.state.ActiveChatID == chatID && hasEarlierMessages(rec)
 	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()
-	return nil
+	return saveErr
 }
 
 // ChatMessages 返回一个会话收到的消息记录副本（含元数据），供历史与
@@ -609,6 +961,7 @@ func (c *Controller) Connect(ctx context.Context) error {
 		return nil
 	}
 	session := c.session
+	generation := c.generation
 	c.mu.Unlock()
 	client, err := c.newClient(session)
 	if err != nil {
@@ -616,7 +969,7 @@ func (c *Controller) Connect(ctx context.Context) error {
 		return err
 	}
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.generation != generation {
 		c.mu.Unlock()
 		_ = client.Disconnect()
 		return context.Canceled
@@ -636,7 +989,11 @@ func (c *Controller) Connect(ctx context.Context) error {
 	c.connecting = true
 	c.mu.Unlock()
 	c.changed()
-	go c.consume(client)
+	c.mu.Lock()
+	if c.client == client {
+		c.startConsumeLocked(client)
+	}
+	c.mu.Unlock()
 	go c.monitor(runCtx, client)
 
 	go func() {
@@ -702,6 +1059,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.mu.Lock()
 	client := c.client
 	chatID := c.state.ActiveChatID
+	accountID, generation := c.accountID, c.generation
 	text := strings.TrimSpace(c.state.Draft)
 	connected := client != nil && client.State() == coremodel.Connected && chatID != ""
 	c.mu.Unlock()
@@ -720,15 +1078,114 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.state.Status = "Sending…"
 	c.mu.Unlock()
 	c.changed()
-	if _, err := client.SendText(ctx, chatID, text); err != nil {
-		c.update(func(s *State) { s.Busy = false; s.Status = "Message was not sent." })
+	confirmedID, err := client.SendText(ctx, chatID, text)
+	if err != nil {
+		c.mu.Lock()
+		current := c.connectionCurrentLocked(client, accountID, generation)
+		if current {
+			c.state.Busy = false
+			c.state.Status = "Message was not sent."
+		}
+		c.mu.Unlock()
+		if current {
+			c.changed()
+		}
 		return errors.New("message was not sent")
 	}
+	confirmedID = strings.TrimSpace(confirmedID)
 	c.mu.Lock()
-	// 发送记录也进入该会话的展示行与列表末条，保持与收到的消息一致。
-	rec := c.chatLocked(chatID)
-	rec.lines = appendBounded(rec.lines, "You: "+text)
-	rec.lastMessage = text
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	rec := c.chats[chatID]
+	chatType := coremodel.ChatTypeP2P
+	if rec != nil {
+		chatType = rec.chatType
+	}
+	position := int32(0)
+	if rec != nil {
+		position = earliestPosition(rec.log)
+		for _, message := range rec.log {
+			if message.Position > position {
+				position = message.Position
+			}
+		}
+		if position > 0 {
+			position++
+		}
+	}
+	c.mu.Unlock()
+
+	outgoing := coremodel.Message{
+		ID: confirmedID, ChatID: chatID, SenderID: accountID, Text: text, CreatedAt: time.Now().UTC(),
+		ChatType: chatType, Position: position, Status: coremodel.MessageStatusNormal, Kind: coremodel.MessageKindText,
+	}
+	if outgoing.ChatType == coremodel.ChatTypeP2P {
+		outgoing.P2P = true
+	}
+	stored, inserted, err := c.persistMessage(c.ctx, accountID, outgoing, store.OriginSent, false)
+	if err == nil && !inserted && c.store != nil {
+		// 回显可能先于合成记录提交；使用已落盘的同一确认 ID，不再新增一行。
+		var row store.Message
+		var ok bool
+		row, ok, err = c.store.GetMessage(c.ctx, accountID, chatID, confirmedID)
+		if err == nil && ok {
+			row.Origin = store.OriginSent
+			row.IsSelf = true
+			row.UpdatedAt = time.Now().UTC()
+			err = c.store.UpdateMessage(c.ctx, row)
+			if err == nil {
+				stored, err = messageFromStore(row)
+			}
+		} else if err == nil {
+			err = errors.New("confirmed message is unavailable")
+		}
+	}
+	if err != nil {
+		c.mu.Lock()
+		current := c.connectionCurrentLocked(client, accountID, generation)
+		if current {
+			c.state.Busy = false
+			c.state.Status = "Message was sent, but could not be saved."
+		}
+		c.mu.Unlock()
+		if current {
+			c.changed()
+		}
+		return errors.New("message was sent but could not be saved")
+	}
+
+	c.mu.Lock()
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	rec = c.chatLocked(chatID)
+	if rec.chatType == coremodel.ChatTypeUnknown {
+		rec.chatType = stored.ChatType
+	}
+	if rec.sentIDs == nil {
+		rec.sentIDs = map[string]struct{}{}
+	}
+	if stored.ID != "" {
+		rec.sentIDs[stored.ID] = struct{}{}
+	}
+	found := false
+	for _, message := range rec.log {
+		if stored.ID != "" && message.ID == stored.ID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		rec.log = append(rec.log, stored)
+		if len(rec.log) > maxChatLogLines {
+			rec.log = rec.log[len(rec.log)-maxChatLogLines:]
+		}
+		rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, true))
+	}
+	rec.lastMessage = stored.Text
 	rec.atMe = false
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)
@@ -776,8 +1233,10 @@ func (c *Controller) SignOut(ctx context.Context) error {
 		return err
 	}
 	c.mu.Lock()
+	c.generation++
 	c.client = nil
 	c.session = coremodel.SessionData{}
+	c.accountID = ""
 	c.state.SignedIn = false
 	c.state.Identity = initialIdentity
 	c.state.Transcript = initialTranscript

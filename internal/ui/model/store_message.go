@@ -1,0 +1,91 @@
+package model
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
+)
+
+// storedMessageContent 保存核心消息模型没有独立数据库列的展示字段。
+type storedMessageContent struct {
+	Kind         coremodel.MessageKind `json:"kind,omitempty"`
+	ChatType     coremodel.ChatType    `json:"chat_type,omitempty"`
+	P2P          bool                  `json:"p2p,omitempty"`
+	SenderName   string                `json:"sender_name,omitempty"`
+	SenderAvatar string                `json:"sender_avatar,omitempty"`
+}
+
+// storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
+type storedMessageMedia struct {
+	ImageKey    string        `json:"image_key,omitempty"`
+	ImageURL    string        `json:"image_url,omitempty"`
+	FileName    string        `json:"file_name,omitempty"`
+	FileSize    int64         `json:"file_size,omitempty"`
+	FileMIME    string        `json:"file_mime,omitempty"`
+	Duration    time.Duration `json:"duration,omitempty"`
+	CardSummary string        `json:"card_summary,omitempty"`
+}
+
+func messageToStore(accountID string, message coremodel.Message, origin string, stale bool, receivedAt time.Time) (store.Message, error) {
+	content, err := json.Marshal(storedMessageContent{
+		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
+		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
+	})
+	if err != nil {
+		return store.Message{}, fmt.Errorf("编码消息内容失败: %w", err)
+	}
+	media, err := json.Marshal(storedMessageMedia{
+		ImageKey: message.ImageKey, ImageURL: message.ImageURL, FileName: message.FileName,
+		FileSize: message.FileSize, FileMIME: message.FileMIME, Duration: message.Duration, CardSummary: message.CardSummary,
+	})
+	if err != nil {
+		return store.Message{}, fmt.Errorf("编码媒体元数据失败: %w", err)
+	}
+	if receivedAt.IsZero() {
+		receivedAt = time.Now().UTC()
+	}
+	return store.Message{
+		AccountID: accountID, ChatID: message.ChatID, MessageID: message.ID, SenderID: message.SenderID,
+		TextSummary: message.Text, ContentJSON: string(content), Position: int64(message.Position),
+		RootID: message.RootID, ParentID: message.ParentID, ThreadID: message.ThreadID,
+		Status: int(message.Status), AtMe: message.AtMe, Origin: origin, Stale: stale,
+		IsSelf: message.SenderID == accountID, CreatedAt: message.CreatedAt, ReceivedAt: receivedAt, UpdatedAt: receivedAt,
+		MediaJSON: string(media),
+	}, nil
+}
+
+func messageFromStore(row store.Message) (coremodel.Message, error) {
+	message := coremodel.Message{
+		ID: row.MessageID, ChatID: row.ChatID, SenderID: row.SenderID, Text: row.TextSummary,
+		CreatedAt: row.CreatedAt, Position: int32(row.Position), Status: coremodel.MessageStatus(row.Status),
+		RootID: row.RootID, ParentID: row.ParentID, ThreadID: row.ThreadID, AtMe: row.AtMe,
+	}
+	if row.ContentJSON != "" {
+		var content storedMessageContent
+		if err := json.Unmarshal([]byte(row.ContentJSON), &content); err != nil {
+			return coremodel.Message{}, fmt.Errorf("解码消息内容失败: %w", err)
+		}
+		message.Kind = content.Kind
+		message.ChatType = content.ChatType
+		message.P2P = content.P2P
+		message.SenderName = content.SenderName
+		message.SenderAvatar = content.SenderAvatar
+	}
+	if row.MediaJSON != "" {
+		var media storedMessageMedia
+		if err := json.Unmarshal([]byte(row.MediaJSON), &media); err != nil {
+			return coremodel.Message{}, fmt.Errorf("解码媒体元数据失败: %w", err)
+		}
+		message.ImageKey = media.ImageKey
+		message.ImageURL = media.ImageURL
+		message.FileName = media.FileName
+		message.FileSize = media.FileSize
+		message.FileMIME = media.FileMIME
+		message.Duration = media.Duration
+		message.CardSummary = media.CardSummary
+	}
+	return message, nil
+}

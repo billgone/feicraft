@@ -14,6 +14,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
 	"github.com/egoist/mygo"
@@ -30,6 +31,8 @@ type Options struct {
 	LoginManualPacing bool
 	// NewLoginWindow 创建登录窗口；nil 使用原生窗口（生产）。测试注入以捕获展示器。
 	NewLoginWindow func(app.LoginPresenter) LoginWindow
+	// Store 为可选消息存储；nil 时在 MyGo 用户数据目录打开生产 SQLite。
+	Store store.MessageStore
 }
 
 // LoginWindow 是登录窗口的受控边界：展示状态变化时刷新，收尾时关闭。
@@ -45,6 +48,8 @@ type App struct {
 	service        *auth.Service
 	manualPacing   bool
 	newLoginWindow func(app.LoginPresenter) LoginWindow
+	store          store.MessageStore
+	ownsStore      bool
 }
 
 // New constructs the production session/protocol controller and native shell.
@@ -53,12 +58,30 @@ func New(opts Options) (*App, error) {
 	if opts.Region.Name == "" {
 		opts.Region = auth.DefaultRegion()
 	}
+	mygo.App.SetName(app.AppName)
+	mygo.App.SetVersion(app.Version)
+	messageStore := opts.Store
+	ownsStore := false
+	if messageStore == nil {
+		userDataDir, err := mygo.App.Path(mygo.PathUserData)
+		if err != nil {
+			return nil, fmt.Errorf("locate user data directory: %w", err)
+		}
+		messageStore, err = store.OpenSQLite(store.DefaultDatabasePath(userDataDir))
+		if err != nil {
+			return nil, fmt.Errorf("initialize message store: %w", err)
+		}
+		ownsStore = true
+	}
 	authOptions := auth.Options{Vault: opts.Vault, HTTP: opts.HTTP, Region: opts.Region}
 	if authOptions.Vault == nil {
 		authOptions.Vault = newSecretVault()
 	}
 	service, err := auth.New(authOptions)
 	if err != nil {
+		if ownsStore {
+			_ = messageStore.Close()
+		}
 		return nil, fmt.Errorf("initialize authentication service: %w", err)
 	}
 	clientOptions := feishu.Options{}
@@ -68,6 +91,7 @@ func New(opts Options) (*App, error) {
 	}
 	controller := uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: service,
+		Store:         messageStore,
 		NewClient: func(session coremodel.SessionData) (uimodel.Client, error) {
 			options := clientOptions
 			options.Session = session
@@ -77,12 +101,13 @@ func New(opts Options) (*App, error) {
 	shell, err := app.NewWithController(app.Config{}, controller)
 	if err != nil {
 		_ = controller.Close()
+		if ownsStore {
+			_ = messageStore.Close()
+		}
 		return nil, err
 	}
-	a := &App{window: shell, service: service, manualPacing: opts.LoginManualPacing, newLoginWindow: opts.NewLoginWindow}
+	a := &App{window: shell, service: service, manualPacing: opts.LoginManualPacing, newLoginWindow: opts.NewLoginWindow, store: messageStore, ownsStore: ownsStore}
 	shell.SetLoginHandler(a.login)
-	mygo.App.SetName(app.AppName)
-	mygo.App.SetVersion(app.Version)
 	return a, nil
 }
 
@@ -90,7 +115,14 @@ func New(opts Options) (*App, error) {
 func (a *App) Controller() *uimodel.Controller { return a.window.Controller() }
 
 // Run starts the native UI and must be called by the application's main goroutine.
-func (a *App) Run() error { return a.window.Run() }
+func (a *App) Run() error {
+	defer func() {
+		if a.ownsStore && a.store != nil {
+			_ = a.store.Close()
+		}
+	}()
+	return a.window.Run()
+}
 
 // login 驱动二维码扫码登录：先进入控制器（保持与测试注入一致的形状），
 // 打开原生登录窗口展示二维码，校验通过后写入凭据库。

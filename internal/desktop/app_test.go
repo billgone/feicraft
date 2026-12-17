@@ -3,13 +3,32 @@ package desktop
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/qiangyt/FeiCraft/internal/auth"
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
 )
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "feicraft-desktop-test-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	mygo.App.SetPath(mygo.PathUserData, dir)
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 type memoryVault struct {
 	value   []byte
@@ -108,6 +127,41 @@ func TestDesktopSignOutClearsInjectedVault(t *testing.T) {
 	}
 	if state := a.Controller().State(); state.SignedIn {
 		t.Fatalf("退出登录后仍为已登录: %+v", state)
+	}
+}
+
+// 生产装配注入临时 SQLite，登录后直接恢复会话名称与消息且不触发通知。
+func TestDesktopInjectsStoreAndHydratesOnLogin(t *testing.T) {
+	messageStore, err := store.OpenSQLite(filepath.Join(t.TempDir(), "messages.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer messageStore.Close()
+	created := time.Date(2026, time.December, 18, 1, 0, 0, 0, time.UTC)
+	if _, err := messageStore.Append(context.Background(), store.Message{
+		AccountID: "ou_d", ChatID: "oc_desktop", MessageID: "om_desktop", SenderID: "ou_peer",
+		TextSummary: "重启恢复消息", Position: 7, Origin: store.OriginHistory, CreatedAt: created,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := messageStore.UpsertChat(context.Background(), "ou_d", "oc_desktop", "桌面测试群", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	factory, _ := captureFactory()
+	a, err := New(Options{Vault: &memoryVault{}, HTTP: gatewayHTTP{}, NewLoginWindow: factory, Store: messageStore})
+	if err != nil {
+		t.Fatalf("桌面装配失败: %v", err)
+	}
+	defer a.Controller().Close()
+	if err := a.login(context.Background()); err != nil {
+		t.Fatalf("二维码登录失败: %v", err)
+	}
+	if err := a.Controller().SelectChat("oc_desktop"); err != nil {
+		t.Fatal(err)
+	}
+	state := a.Controller().State()
+	if len(state.Chats) != 1 || state.Chats[0].Name != "桌面测试群" || !strings.Contains(state.Transcript, "重启恢复消息") {
+		t.Fatalf("登录后未从注入存储恢复: %+v", state)
 	}
 }
 
