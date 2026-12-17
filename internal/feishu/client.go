@@ -304,13 +304,19 @@ func (c *Client) runOnce(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		if frame.PayloadEncoding != "" && frame.PayloadEncoding != "pb" {
-			continue
+		if strings.EqualFold(frame.PayloadEncoding, "json") {
+			continue // json 帧不是消息推送，也不带 sid，直接跳过。
 		}
 		if frame.PayloadType != "" && frame.PayloadType != "pb" {
 			continue
 		}
-		packet, err := proto.ParsePacket(frame.Payload)
+		// 服务端在 accept_encoding=gzip 下可能压缩推送；先解压再解 Packet，
+		// 否则压缩帧会被当成坏帧整条丢失。未认识的编码按坏帧跳过。
+		packetBytes, err := proto.FramePayload(frame)
+		if err != nil {
+			continue
+		}
+		packet, err := proto.ParsePacket(packetBytes)
 		if err != nil {
 			continue
 		}

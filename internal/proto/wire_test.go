@@ -2,6 +2,8 @@ package proto
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"testing"
 	"time"
 
@@ -213,5 +215,101 @@ func TestPutMessageResponse(t *testing.T) {
 	id, err := ParsePutMessageResponse(raw)
 	if err != nil || id != "om_confirmed" {
 		t.Fatalf("id = %q, err = %v", id, err)
+	}
+}
+
+// gzipBytesForTest 生成标准 gzip 字节流，作为压缩帧夹具。
+func gzipBytesForTest(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	if _, err := w.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// zlibBytesForTest 生成标准 zlib 字节流，作为压缩帧夹具。
+func zlibBytesForTest(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zlib.NewWriter(&buf)
+	if _, err := w.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// 官方 web 客户端在 accept_encoding=gzip 下可能把帧 payload 压缩后再发
+// （payloadEncoding=gzip 或 deflate/zlib；无编码但以 1f 8b 开头同样按 gzip 解）。
+// FramePayload 必须先解压再交 ParsePacket，否则整条推送被当成坏帧丢掉。
+func TestFramePayloadDecompressesGzipAndZlib(t *testing.T) {
+	packet := Packet{SID: "sid_z", PayloadType: PayloadPB, Command: CommandPush, Payload: syntheticTextPush()}
+	for _, tc := range []struct {
+		name     string
+		encoding string
+		payload  []byte
+	}{
+		{name: "gzip 编码", encoding: "gzip", payload: gzipBytesForTest(t, MarshalPacket(packet))},
+		{name: "zlib 编码", encoding: "zlib", payload: zlibBytesForTest(t, MarshalPacket(packet))},
+		{name: "deflate 编码", encoding: "deflate", payload: zlibBytesForTest(t, MarshalPacket(packet))},
+		{name: "无编码带 gzip 魔数", encoding: "", payload: gzipBytesForTest(t, MarshalPacket(packet))},
+		{name: "identity 编码原样", encoding: "identity", payload: MarshalPacket(packet)},
+		{name: "pb 编码原样", encoding: "pb", payload: MarshalPacket(packet)},
+		{name: "空编码原样", encoding: "", payload: MarshalPacket(packet)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := Frame{PayloadEncoding: tc.encoding, Payload: tc.payload}
+			raw, err := FramePayload(frame)
+			if err != nil {
+				t.Fatalf("FramePayload(%q) error = %v", tc.encoding, err)
+			}
+			got, err := ParsePacket(raw)
+			if err != nil {
+				t.Fatalf("解压后的 payload 解不出 Packet: %v", err)
+			}
+			if got.SID != "sid_z" || got.Command != CommandPush {
+				t.Fatalf("packet = %+v", got)
+			}
+			messages, err := ParseTextPushes(got.Payload)
+			if err != nil || len(messages) != 1 || messages[0].Text != "hello from synthetic frame" {
+				t.Fatalf("messages = %+v, err = %v", messages, err)
+			}
+		})
+	}
+}
+
+// json 帧不是 Packet 推送（由调用方跳过）；不认识的编码必须显式报错，
+// 不能把原始压缩字节悄悄当 Packet 解。
+func TestFramePayloadRejectsUnknownEncoding(t *testing.T) {
+	if _, err := FramePayload(Frame{PayloadEncoding: "json", Payload: []byte("{}")}); err == nil {
+		t.Fatal("json 帧应交由调用方跳过，FramePayload 不应原样返回")
+	}
+	if _, err := FramePayload(Frame{PayloadEncoding: "brotli", Payload: []byte{0x01}}); err == nil {
+		t.Fatal("未认识的 payloadEncoding 必须报错")
+	}
+}
+
+// 解压输出必须有上限，防止解压炸弹撑爆内存。
+func TestFramePayloadRejectsOversizedDecompressedPayload(t *testing.T) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	junk := bytes.Repeat([]byte{0x00}, 1<<20)
+	for i := 0; i < 40; i++ { // 40 MiB 全零，压缩后只有 KB 级
+		if _, err := w.Write(junk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FramePayload(Frame{PayloadEncoding: "gzip", Payload: buf.Bytes()}); err == nil {
+		t.Fatal("超过解压上限的帧应报错")
 	}
 }

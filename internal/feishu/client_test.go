@@ -2,6 +2,8 @@ package feishu
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"errors"
 	"io"
@@ -178,6 +180,95 @@ func TestClientSyntheticPushParses(t *testing.T) {
 	messages, err := proto.ParseTextPushes(syntheticPush())
 	if err != nil || len(messages) != 1 || messages[0].Text != "synthetic message" || !messages[0].P2P {
 		t.Fatalf("messages = %+v, err = %v", messages, err)
+	}
+}
+
+// compressFrameForTest 把 push 帧 payload 按 gzip/zlib 压缩，payloadEncoding
+// 标注编码；模拟服务端在 accept_encoding=gzip 下推送压缩帧。
+func compressFrameForTest(t *testing.T, packet proto.Packet, encoding string) []byte {
+	t.Helper()
+	frame := proto.Frame{PayloadEncoding: encoding, PayloadType: "pb"}
+	switch encoding {
+	case "gzip":
+		var buf bytes.Buffer
+		w := gzip.NewWriter(&buf)
+		if _, err := w.Write(proto.MarshalPacket(packet)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		frame.Payload = buf.Bytes()
+	case "zlib":
+		var buf bytes.Buffer
+		w := zlib.NewWriter(&buf)
+		if _, err := w.Write(proto.MarshalPacket(packet)); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		frame.Payload = buf.Bytes()
+	default:
+		t.Fatalf("不支持的测试编码 %q", encoding)
+	}
+	return proto.MarshalFrame(frame)
+}
+
+// 声明 accept_encoding=gzip 后服务端可能把推送压缩；gzip/zlib 帧必须解压解码，
+// 而不是像旧实现那样按"编码不是 pb"整帧丢弃。
+func TestRunDecodesGzipAndZlibCompressedPushes(t *testing.T) {
+	gzipFrame := compressFrameForTest(t, proto.Packet{SID: "sid_gz", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: syntheticPush()}, "gzip")
+	zlibFrame := compressFrameForTest(t, proto.Packet{SID: "sid_z", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: syntheticPush()}, "zlib")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for _, frame := range [][]byte{gzipFrame, zlibFrame} {
+			if err := ws.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+				return
+			}
+		}
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, Dial: dialFunc(func(ctx context.Context, _ string) (WebSocketConn, error) {
+		d := websocket.Dialer{}
+		conn, _, err := d.DialContext(ctx, wsURL, nil)
+		return conn, err
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	for i := 0; i < 2; i++ {
+		select {
+		case msg := <-client.Messages():
+			if msg.ID != "om_synthetic" || msg.Text != "synthetic message" || !msg.P2P {
+				t.Fatalf("compressed push message = %+v", msg)
+			}
+		case err := <-done:
+			t.Fatalf("Run stopped before compressed pushes: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("compressed push #%d was not received", i+1)
+		}
+	}
+	if err := client.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run error = %v, want context.Canceled", err)
 	}
 }
 

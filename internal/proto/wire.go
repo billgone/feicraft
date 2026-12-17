@@ -11,9 +11,14 @@
 package proto
 
 import (
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
+	"strings"
 	"time"
 
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -34,6 +39,11 @@ const (
 	ChatP2P           = 1
 )
 
+// maxDecompressedFrameBytes 限制单帧解压输出的上限：连接声明
+// accept_encoding=gzip 后服务端可压缩推送，解压输出必须有界，
+// 防止解压炸弹撑爆内存。压缩输入本身另有 8 MiB 读限制。
+const maxDecompressedFrameBytes = 16 << 20
+
 type Entry struct{ Key, Value string }
 
 type Frame struct {
@@ -51,6 +61,9 @@ type Packet struct {
 	Status      uint32
 	Payload     []byte
 	CID         string
+	// CompactedSids 对应官方 schema 字段 13（repeated int64）：cmd 6000
+	// 把多个推送 sid 合并在一条推送里，客户端必须逐个补拉。
+	CompactedSids []int64
 }
 
 var errWire = errors.New("invalid protobuf wire data")
@@ -113,6 +126,7 @@ func MarshalPacket(p Packet) []byte {
 	if p.Status != 0 {
 		pp.Status = goproto.Uint32(p.Status)
 	}
+	pp.CompactedSids = append(pp.CompactedSids, p.CompactedSids...)
 	raw, err := goproto.Marshal(pp)
 	if err != nil {
 		panic(err)
@@ -136,7 +150,56 @@ func ParsePacket(b []byte) (Packet, error) {
 	}
 	p.Payload = pp.GetPayload()
 	p.CID = pp.GetCid()
+	for _, sid := range pp.GetCompactedSids() {
+		p.CompactedSids = append(p.CompactedSids, sid)
+	}
 	return p, nil
+}
+
+// FramePayload 解出帧里的 Packet 字节。连接声明 accept_encoding=gzip 后服务端
+// 可能把推送压缩再发（官方 web 客户端行为）：
+//   - payloadEncoding=gzip（或无编码但以 1f 8b 魔数开头）按 gzip 解压；
+//   - payloadEncoding=deflate/zlib 按 zlib 解压；
+//   - identity/pb/空编码原样返回。
+//
+// json 帧不是 Packet 推送，未认识的编码一律显式报错，调用方据此跳帧，
+// 不能把原始压缩字节悄悄当 Packet 解。
+func FramePayload(f Frame) ([]byte, error) {
+	switch enc := strings.ToLower(f.PayloadEncoding); enc {
+	case "gzip":
+		return decompress(f.Payload, func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) })
+	case "":
+		if len(f.Payload) >= 2 && f.Payload[0] == 0x1f && f.Payload[1] == 0x8b {
+			return decompress(f.Payload, func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) })
+		}
+		return f.Payload, nil
+	case "deflate", "zlib":
+		return decompress(f.Payload, func(r io.Reader) (io.Reader, error) { return zlib.NewReader(r) })
+	case "identity", "pb":
+		return f.Payload, nil
+	default:
+		return nil, fmt.Errorf("%w: 未认识的 payloadEncoding %q", errWire, f.PayloadEncoding)
+	}
+}
+
+// decompress 以给定构造函数解压并强制输出上限，超限立即报错而不是读完全量。
+func decompress(payload []byte, open func(io.Reader) (io.Reader, error)) ([]byte, error) {
+	if len(payload) == 0 {
+		return nil, fmt.Errorf("%w: 空 payload 无法解压", errWire)
+	}
+	reader, err := open(bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("%w: 打开解压器失败: %v", errWire, err)
+	}
+	// 多读 1 字节以便区分"恰好等于上限"与"超过上限"。
+	data, err := io.ReadAll(io.LimitReader(reader, maxDecompressedFrameBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: 解压失败: %v", errWire, err)
+	}
+	if len(data) > maxDecompressedFrameBytes {
+		return nil, fmt.Errorf("%w: 解压输出 %d 字节超过上限 %d", errWire, len(data), maxDecompressedFrameBytes)
+	}
+	return data, nil
 }
 
 func Heartbeat(now time.Time) []byte {
