@@ -1,0 +1,139 @@
+// genproto 把飞书桌面客户端自带的官方 FileDescriptorSet（pb_server.desc 与
+// pb.desc）完整合并，调用 protoc-gen-go 一次性生成 internal/pb 下的 Go 类型。
+//
+// 用法（在 app 根目录执行）：
+//
+//	go run ./tools/genproto -server <pb_server.desc 路径> -client <pb.desc 路径>
+//
+// 合并与生成规则见 merge.go / generate.go / batch.go 的注释。
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"google.golang.org/protobuf/types/descriptorpb"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "genproto 失败:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	server := flag.String("server", "", "pb_server.desc 路径（长连接网关协议，冲突时优先保留）")
+	client := flag.String("client", "", "pb.desc 路径（客户端 im/v1 业务对象）")
+	out := flag.String("out", "internal/pb", "输出目录（相对模块根，整个目录由本工具托管）")
+	batchSize := flag.Int("batch", 40, "每批最多生成的文件数")
+	flag.Parse()
+
+	start := time.Now()
+	if *server == "" || *client == "" {
+		return fmt.Errorf("必须同时提供 -server 与 -client 两个 FileDescriptorSet 文件")
+	}
+	if *batchSize <= 0 {
+		return fmt.Errorf("-batch 必须为正整数")
+	}
+
+	moduleRoot, err := FindModuleRoot(".")
+	if err != nil {
+		return err
+	}
+	modulePath, err := ReadModulePath(moduleRoot)
+	if err != nil {
+		return err
+	}
+	cfg := Config{ImportPrefix: modulePath + "/" + filepath.ToSlash(*out), ModulePath: modulePath}
+
+	srvFiles, err := LoadFiles(*server)
+	if err != nil {
+		return err
+	}
+	cliFiles, err := LoadFiles(*client)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("输入：%s（%d 个 proto 文件）+ %s（%d 个 proto 文件）\n",
+		*server, len(srvFiles), *client, len(cliFiles))
+
+	merged, err := Merge(srvFiles, cliFiles)
+	if err != nil {
+		return err
+	}
+	msgs, enums := CountSymbols(merged.Files)
+	fmt.Printf("合并结果：%d 个文件（消息 %d、枚举 %d），同名文件冲突 %d 处，符号冲突排除 %d 个文件\n",
+		len(merged.Files), msgs, enums, len(merged.Conflicts), len(merged.Excluded))
+	for _, c := range merged.Conflicts {
+		fmt.Printf("  同名冲突：%s 保留集合 %d 的版本，放弃集合 %v 的版本\n", c.Name, c.KeepFrom, c.Dropped)
+	}
+	for _, e := range merged.Excluded {
+		fmt.Printf("  排除文件：%s（%s）\n", e.Name, e.Reason)
+	}
+
+	if err := CleanOutput(filepath.Join(moduleRoot, *out)); err != nil {
+		return err
+	}
+
+	batches := SplitBatches(merged.Files, cfg, *batchSize)
+	fmt.Printf("生成：%d 个文件分 %d 批调用 protoc-gen-go（每批最多 %d 个）\n",
+		len(merged.Files), len(batches), *batchSize)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	var totalBytes int
+	for i, batch := range batches {
+		param := BuildParameter(merged.Files, cfg)
+		req, err := BuildRequest(merged.Files, batch, param)
+		if err != nil {
+			return err
+		}
+		resp, err := RunPlugin(ctx, req, moduleRoot)
+		if err != nil {
+			return fmt.Errorf("第 %d/%d 批（%s …）: %w", i+1, len(batches), batch[0].GetName(), err)
+		}
+		written, err := WriteGenerated(moduleRoot, cfg, batch, resp)
+		if err != nil {
+			return fmt.Errorf("第 %d/%d 批写出失败: %w", i+1, len(batches), err)
+		}
+		for _, out := range resp.GetFile() {
+			totalBytes += len(out.GetContent())
+		}
+		fmt.Printf("  批 %d/%d 完成：%d 个文件\n", i+1, len(batches), len(written))
+	}
+
+	fmt.Printf("完成：写出 %d 个 .pb.go，共 %d 字节，耗时 %s\n",
+		len(merged.Files), totalBytes, time.Since(start).Round(time.Second))
+	fmt.Printf("输出目录：%s（Go 包根：%s）\n", filepath.Join(moduleRoot, *out), cfg.ImportPrefix)
+	return nil
+}
+
+// CountSymbols 递归统计文件集合中的消息与枚举个数。
+func CountSymbols(files []*descriptorpb.FileDescriptorProto) (msgs, enums int) {
+	for _, f := range files {
+		msgs += len(f.GetMessageType())
+		enums += len(f.GetEnumType())
+		for _, m := range f.GetMessageType() {
+			cm, ce := countInMessage(m)
+			msgs += cm
+			enums += ce
+		}
+	}
+	return msgs, enums
+}
+
+func countInMessage(m *descriptorpb.DescriptorProto) (msgs, enums int) {
+	msgs++
+	enums += len(m.GetEnumType())
+	for _, nested := range m.GetNestedType() {
+		nm, ne := countInMessage(nested)
+		msgs += nm
+		enums += ne
+	}
+	return msgs, enums
+}

@@ -14,4 +14,7 @@ require (
 	golang.org/x/image v0.46.0 // indirect
 	golang.org/x/net v0.59.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
+	google.golang.org/protobuf v1.36.5 // indirect
 )
+
+tool google.golang.org/protobuf/cmd/protoc-gen-go
