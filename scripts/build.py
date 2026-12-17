@@ -5,6 +5,7 @@ import argparse
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
@@ -16,11 +17,27 @@ TARGET_MATRIX = {
     "darwin": ("darwin", "arm64"),
     "linux": ("linux", "amd64"),
 }
+HOST_SYSTEMS = {
+    "Windows": "windows",
+    "Darwin": "darwin",
+    "Linux": "linux",
+}
 DEFAULT_GOPROXY = "https://goproxy.cn,direct"
 
 
 class BuildError(RuntimeError):
     """表示构建命令无法执行或返回失败。"""
+
+
+def default_target() -> str:
+    """把当前主机系统映射为默认构建目标。"""
+    system = platform.system()
+    try:
+        return HOST_SYSTEMS[system]
+    except KeyError as error:
+        raise BuildError(
+            f"无法识别当前主机平台：{system}，请使用 --target 明确指定 windows、darwin、linux 或 all"
+        ) from error
 
 
 @dataclass(frozen=True)
@@ -40,7 +57,7 @@ def _validate_name(value: str) -> str:
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    """解析命令行参数，默认只构建 Windows amd64。"""
+    """解析命令行参数，默认构建当前主机平台。"""
     parser = argparse.ArgumentParser(
         description="使用 vendor 依赖跨平台构建 FeiCraft 可执行文件。",
         epilog="需要 Python 3.9 或更高版本，以及已加入 PATH 的 Go 工具链。",
@@ -49,8 +66,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         "-t",
         "--target",
         choices=("windows", "darwin", "linux", "all"),
-        default="windows",
-        help="选择构建目标，all 表示构建全部平台（默认：windows）",
+        default=default_target(),
+        help="选择构建目标，all 表示构建全部平台（默认：当前主机平台）",
     )
     parser.add_argument(
         "-o",
@@ -146,8 +163,8 @@ def build_targets(name: str, output_dir: Path, executable: str) -> list[Path]:
 
 def main(argv=None) -> int:
     """运行构建入口，并将失败转换为非零退出码。"""
-    args = parse_args(argv)
     try:
+        args = parse_args(argv)
         build_targets(args.target, args.output_dir, args.name)
     except (BuildError, OSError) as error:
         print(f"错误：{error}", file=sys.stderr)

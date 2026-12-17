@@ -61,6 +61,7 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 
 - tracked `build.ps1` 已删除；替代入口使用 Python 标准库脚本。
 - 在 app 根目录执行 `python -I scripts/build.py --target all` 构建全部目标；参数名为 `--target`，不是 `--platform`。
+- 省略 `--target` 时默认构建当前主机平台（`platform.system()` 推导）；无法识别的主机平台在任何构建前报简体中文错误并退出非零。
 - 支持 `windows/amd64`、`darwin/arm64`、`linux/amd64` 和 `all`。
 - 默认输出保持 `bin/<goos>-<goarch>/feicraft[.exe]`。
 - 使用 `CGO_ENABLED=0`、`-mod=vendor`、`-trimpath`、`mygo_noinspector`、`-ldflags "-s -w"`。

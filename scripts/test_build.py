@@ -12,8 +12,9 @@ import build
 
 
 class ArgumentTests(unittest.TestCase):
-    def test_default_arguments_preserve_windows_layout(self):
-        args = build.parse_args([])
+    def test_default_arguments_follow_windows_host(self):
+        with mock.patch("build.platform.system", return_value="Windows"):
+            args = build.parse_args([])
 
         self.assertEqual(args.target, "windows")
         self.assertEqual(args.output_dir, build.PROJECT_ROOT / "bin")
@@ -60,6 +61,62 @@ class ArgumentTests(unittest.TestCase):
                 build.parse_args(["--help"])
 
         self.assertIn("Python 3.9", output.getvalue())
+
+    def test_help_declares_host_platform_default(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            with self.assertRaises(SystemExit):
+                build.parse_args(["--help"])
+
+        self.assertIn("当前主机平台", output.getvalue())
+
+
+class HostDefaultTargetTests(unittest.TestCase):
+    def test_default_target_maps_host_system_to_target(self):
+        for system, expected in (
+            ("Windows", "windows"),
+            ("Darwin", "darwin"),
+            ("Linux", "linux"),
+        ):
+            with self.subTest(system=system):
+                with mock.patch("build.platform.system", return_value=system):
+                    self.assertEqual(build.default_target(), expected)
+
+    def test_parse_args_selects_host_platform_when_target_omitted(self):
+        for system, expected in (
+            ("Windows", "windows"),
+            ("Darwin", "darwin"),
+            ("Linux", "linux"),
+        ):
+            with self.subTest(system=system):
+                with mock.patch("build.platform.system", return_value=system):
+                    args = build.parse_args([])
+                self.assertEqual(args.target, expected)
+
+    def test_explicit_target_overrides_host_platform(self):
+        with mock.patch("build.platform.system", return_value="Windows"):
+            args = build.parse_args(["--target", "linux"])
+
+        self.assertEqual(args.target, "linux")
+
+    def test_unsupported_host_fails_before_building_anything(self):
+        stderr = io.StringIO()
+        with mock.patch("build.platform.system", return_value="FreeBSD"):
+            with self.assertRaisesRegex(build.BuildError, "主机平台"):
+                build.default_target()
+            with contextlib.redirect_stderr(stderr):
+                with mock.patch.object(build, "build_targets") as build_targets:
+                    exit_code = build.main([])
+
+        build_targets.assert_not_called()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("主机平台", stderr.getvalue())
+
+    def test_all_target_is_independent_of_host_platform(self):
+        with mock.patch("build.platform.system", return_value="Darwin"):
+            args = build.parse_args(["--target", "all"])
+
+        self.assertEqual(args.target, "all")
 
 
 class TargetTests(unittest.TestCase):

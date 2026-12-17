@@ -134,7 +134,19 @@ type fakeGateway struct {
 	closeOnce sync.Once
 }
 
+// gatewayConfig 描述场景测试所需的网关行为变体；零值即默认成功路径。
+type gatewayConfig struct {
+	sendHTTPStatus int      // 非 0 时发送接口返回该状态码，用于发送失败场景
+	extraPushes    [][]byte // 在首条文本消息前推送的额外帧，用于非文本/未知消息场景
+	dropAfterPush  bool     // 推送首条文本后立即异常关闭连接，用于重连场景
+}
+
 func newFakeGateway(t *testing.T) *fakeGateway {
+	t.Helper()
+	return newFakeGatewayWith(t, gatewayConfig{})
+}
+
+func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 	t.Helper()
 	g := &fakeGateway{connected: make(chan struct{}), closed: make(chan struct{})}
 	mux := http.NewServeMux()
@@ -155,6 +167,10 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		if r.Method != http.MethodPost || r.Header.Get("X-Command") != "5" {
 			t.Errorf("unexpected send request: %s command=%q", r.Method, r.Header.Get("X-Command"))
 			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if cfg.sendHTTPStatus != 0 {
+			http.Error(w, "send rejected", cfg.sendHTTPStatus)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -181,8 +197,16 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		g.once.Do(func() { close(g.connected) })
 		defer conn.Close()
 		defer g.closeOnce.Do(func() { close(g.closed) })
+		for _, extra := range cfg.extraPushes {
+			if err := conn.WriteMessage(websocket.BinaryMessage, extra); err != nil {
+				return
+			}
+		}
 		if err := conn.WriteMessage(websocket.BinaryMessage, incomingMessage()); err != nil {
 			return
+		}
+		if cfg.dropAfterPush {
+			return // 模拟网关异常关闭，触发客户端自动重连。
 		}
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
