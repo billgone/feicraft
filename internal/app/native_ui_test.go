@@ -1,0 +1,153 @@
+package app_test
+
+import (
+	"context"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qiangyt/FeiCraft/internal/app"
+	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/qiangyt/FeiCraft/internal/model"
+	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// 驱动与生产窗口相同的内容视图，不创建窗口，也不访问真实飞书服务。
+func TestNativeHeadlessUIE2E(t *testing.T) {
+	g := newFakeGateway(t)
+	vault := newMemoryVault()
+	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: vault, HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session model.SessionData) (uimodel.Client, error) {
+			return feishu.New(feishu.Options{
+				Session: session, Tickets: service, HTTP: g.http,
+				Dial:       localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"},
+				GatewayURL: g.server.URL + "/im/gateway/",
+			})
+		},
+	})
+	defer controller.Close()
+	a, err := app.NewWithController(app.Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Restore(context.Background()); err == nil {
+		t.Fatal("空凭据库不应恢复登录")
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.UseScreenReader()
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return !s.SignedIn && s.Identity == "Not signed in" && s.Status == "Sign in to connect. Saved credentials are unavailable or expired."
+	})
+	if got := tester.Now(); !got.Equal(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("UI 起始时钟 = %v", got)
+	}
+	tester.Advance(time.Second)
+	if tester.HasText("Connect") || !tester.HasText("Sign in") {
+		t.Fatalf("未登录视图控件错误: %v", tester.Texts())
+	}
+
+	clickNativeUI(t, tester, "Sign in")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.SignedIn && s.Identity == "Test User" })
+	if !tester.HasText("Test User") || !tester.HasText("Connect") || tester.HasText("Sign in") {
+		t.Fatalf("登录后视图未切换: %v", tester.Texts())
+	}
+	if _, err := vault.Get(context.Background(), auth.CredentialKey); err != nil {
+		t.Fatalf("登录未保存凭据: %v", err)
+	}
+
+	clickNativeUI(t, tester, "Connect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" && !s.Busy
+	})
+	if !nativeAnnouncementContains(tester, "ou_peer: fake-hello") {
+		t.Fatalf("原生视图未宣告收到的 P2P 消息: %v", tester.Texts())
+	}
+
+	clickNativeUI(t, tester, "Message text")
+	tester.Type("fake-reply")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Draft == "fake-reply" })
+	clickNativeUI(t, tester, "Send")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Draft == "" && strings.HasSuffix(s.Transcript, "You: fake-reply") && s.Status == "Message sent."
+	})
+	if !nativeAnnouncementContains(tester, "You: fake-reply") {
+		t.Fatalf("原生视图未宣告发送消息: %v", tester.Texts())
+	}
+	g.http.sendMu.Lock()
+	sends, upgrades := len(g.http.sendBodies), g.http.upgrades
+	g.http.sendMu.Unlock()
+	if sends != 1 || upgrades != 1 {
+		t.Fatalf("假网关请求数错误: sends=%d upgrades=%d", sends, upgrades)
+	}
+
+	clickNativeUI(t, tester, "Disconnect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Disconnected && s.Status == "Disconnected."
+	})
+	select {
+	case <-g.closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("点击断开后假 WebSocket 未关闭")
+	}
+
+	// 再次连接后退出登录，验证退出登录同时断开并清除凭据。
+	clickNativeUI(t, tester, "Connect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && !s.Busy })
+	clickNativeUI(t, tester, "Sign out")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return !s.SignedIn && s.Identity == "Not signed in" && s.Connection == model.Disconnected && s.Status == "Signed out."
+	})
+	if !tester.HasText("Not signed in") || !tester.HasText("Sign in") || tester.HasText("ou_peer: fake-hello") {
+		t.Fatalf("退出登录后视图未复位: %v", tester.Texts())
+	}
+	if !nativeAnnouncementContains(tester, "Chat messages will appear here.") {
+		t.Fatal("退出登录后原生消息视图未复位")
+	}
+	if _, err := vault.Get(context.Background(), auth.CredentialKey); err == nil {
+		t.Fatal("退出登录后仍保留凭据")
+	}
+}
+
+func nativeAnnouncementContains(tester *ui.Tester, text string) bool {
+	tester.Frame()
+	for _, announcement := range tester.Announcements() {
+		if strings.Contains(announcement, text) {
+			return true
+		}
+	}
+	return false
+}
+
+func clickNativeUI(t *testing.T, tester *ui.Tester, text string) {
+	t.Helper()
+	if err := tester.Click(text); err != nil {
+		t.Fatalf("点击 %q: %v", text, err)
+	}
+}
+
+// Frame 与状态条件协调，不用固定睡眠等待业务完成。
+func waitNativeUI(t *testing.T, tester *ui.Tester, controller *uimodel.Controller, predicate func(uimodel.State) bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if predicate(controller.State()) {
+			tester.Frame()
+			return
+		}
+		tester.Frame()
+		runtime.Gosched()
+	}
+	t.Fatalf("未达到原生 UI 状态: %+v; 视图=%v", controller.State(), tester.Texts())
+}

@@ -117,6 +117,9 @@ func (a *App) SetLoginHandler(handler func(context.Context) error) {
 
 func (a *App) Controller() *uimodel.Controller { return a.controller }
 
+// NativeView 返回生产窗口使用的内容视图，供 ui.Tester 在无窗口环境中挂载。
+func (a *App) NativeView() func(*ui.Context) { return a.view }
+
 func (a *App) refresh(state uimodel.State) {
 	a.stateMu.Lock()
 	a.state = nativeState{
@@ -174,7 +177,7 @@ func (a *App) Run() error {
 		window := mygo.NewWindow(mygo.WindowOptions{
 			Title: a.config.Title, Width: a.config.Width, Height: a.config.Height,
 			MinWidth: a.config.MinWidth, MinHeight: a.config.MinHeight,
-			Content: ui.View(a.view), StateKey: a.config.StateKey,
+			Content: ui.View(a.NativeView()), StateKey: a.config.StateKey,
 		})
 		a.windowMu.Lock()
 		a.window = window
@@ -210,10 +213,10 @@ func (a *App) view(c *ui.Context) {
 		})
 		ui.Text(c, state.identity).FontSize(12).TextColor(theme.TextMuted)
 		ui.Text(c, state.status).FontSize(12).TextColor(theme.TextMuted)
-		ui.TextArea(c, &state.messages).ReadOnly(true).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
+		ui.TextArea(c, &state.messages).ReadOnly(true).Role(ui.RoleStatus).Label(state.messages).Grow(1).Padding(16).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Placeholder("Chat messages will appear here.")
 		ui.Row(c).Gap(8).Children(func() {
 			draft := state.draft
-			input := ui.TextInput(c, &draft).FillWidth().Placeholder("Message text")
+			input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
 			if input.Changed() {
 				_ = a.controller.SetDraft(draft)
 			}
