@@ -1,0 +1,361 @@
+package auth
+
+// 二维码扫码登录协议层。
+//
+// 协议事实来自 D:\rea_feishu\scripts\probe_qrlogin_init.py 的实测探测与
+// D:\rea_feishu\refer\LarkAgentX\larkx\auth.py 的行为观察（仅架构参考，未复制代码）：
+//   - POST {accounts}/accounts/qrlogin/init，body {"redirect_uri": ...}；
+//     响应 code=0、data.step_info.token，响应头 x-flow-key。
+//   - POST {accounts}/accounts/qrlogin/polling，请求头 X-Flow-Key；
+//     data.step_info.status：0=成功 1=等待扫码 2=已扫码待确认 3=已取消 4=错误 5=已过期。
+//   - 用户在手机上确认后，session cookie 通过轮询响应的 Set-Cookie 下发给轮询方。
+//
+// 本层不依赖 GUI，HTTP 客户端与时钟均可注入，测试完全不访问真实飞书。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/qiangyt/FeiCraft/internal/model"
+)
+
+const (
+	qrMaxJSONBytes = 2 << 20
+	// QrMaxRefreshes 是二维码过期后自动重新 Init 的最大次数，超过后报错。
+	QrMaxRefreshes = 2
+)
+
+// QrPollStatus 是轮询响应中 step_info.status 的类型安全包装。
+type QrPollStatus int
+
+const (
+	QrStatusSuccess  QrPollStatus = 0 // 登录成功
+	QrStatusWaiting  QrPollStatus = 1 // 等待扫码
+	QrStatusScanned  QrPollStatus = 2 // 已扫码待确认
+	QrStatusCanceled QrPollStatus = 3 // 用户在手机上取消
+	QrStatusError    QrPollStatus = 4 // 轮询错误
+	QrStatusExpired  QrPollStatus = 5 // 二维码已过期
+)
+
+// QrLoginOptions 是 StartQrLogin 的注入点。Region 为空时使用默认区域（feishu）。
+type QrLoginOptions struct {
+	Region Region
+	HTTP   HTTPDoer
+	Now    func() time.Time
+}
+
+// QrLogin 是一次二维码登录流程：Init 拿到 token 与 flowKey，之后轮询推进状态。
+// 对象可复用：过期刷新（Refresh）会就地替换令牌与二维码内容。
+type QrLogin struct {
+	region    Region
+	http      HTTPDoer
+	now       func() time.Time
+	jar       map[string]model.StoredCookie // name+domain+path → cookie，最新覆盖
+	token     string
+	flowKey   string
+	refreshes int
+}
+
+// StartQrLogin 执行 Init，创建登录流程。
+func StartQrLogin(ctx context.Context, opts QrLoginOptions) (*QrLogin, error) {
+	if opts.Region.Name == "" {
+		opts.Region = DefaultRegion()
+	}
+	if opts.HTTP == nil {
+		opts.HTTP = &http.Client{Timeout: 15 * time.Second}
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	q := &QrLogin{region: opts.Region, http: opts.HTTP, now: opts.Now}
+	if err := q.init(ctx); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+// QRText 返回需要编码为二维码的文本：{"qrlogin":{"token":"..."}}（紧凑 JSON）。
+func (q *QrLogin) QRText() string { return qrContent(q.token) }
+
+// Refreshes 返回已经发生的过期刷新次数。
+func (q *QrLogin) Refreshes() int { return q.refreshes }
+
+// Region 返回本流程使用的区域。
+func (q *QrLogin) Region() Region { return q.region }
+
+func qrContent(token string) string {
+	var payload struct {
+		QrLogin struct {
+			Token string `json:"token"`
+		} `json:"qrlogin"`
+	}
+	payload.QrLogin.Token = token
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "" // token 来自 JSON 字符串字段，不会触发编组失败
+	}
+	return string(raw)
+}
+
+// init 请求 qrlogin/init，解析 token 与 x-flow-key，并收集响应 cookie。
+func (q *QrLogin) init(ctx context.Context) error {
+	body := `{"redirect_uri":` + mustJSONString(q.region.QrRedirectURI()) + `}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.region.AccountsOrigin()+"/accounts/qrlogin/init", strings.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build QR init request: %w", err)
+	}
+	q.applyQrHeaders(req, "")
+	resp, err := q.http.Do(req)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return errors.New("QR login init request failed")
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, qrMaxJSONBytes))
+	if err != nil {
+		return fmt.Errorf("read QR init response: %w", err)
+	}
+	q.collectCookies(resp)
+	var out struct {
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			NextStep string `json:"next_step"`
+			StepInfo struct {
+				Token string `json:"token"`
+			} `json:"step_info"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return fmt.Errorf("decode QR init response: %w", err)
+	}
+	if out.Code == nil || *out.Code != 0 {
+		return errors.New("QR login init was rejected")
+	}
+	token := strings.TrimSpace(out.Data.StepInfo.Token)
+	if token == "" {
+		return errors.New("QR login init returned no token")
+	}
+	q.token = token
+	q.flowKey = resp.Header.Get("X-Flow-Key")
+	if q.flowKey == "" {
+		return errors.New("QR login init returned no flow key")
+	}
+	return nil
+}
+
+// Refresh 在二维码过期后就地重新 Init，最多 QrMaxRefreshes 次。
+func (q *QrLogin) Refresh(ctx context.Context) error {
+	if q.refreshes >= QrMaxRefreshes {
+		return errors.New("QR login expired after the maximum number of refreshes")
+	}
+	q.refreshes++
+	return q.init(ctx)
+}
+
+// Poll 执行一次轮询：带上 X-Flow-Key 与已收集 cookie，返回当前状态。
+// 成功判据：轮询会话中出现 session cookie，或 step_info.status==0。
+func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.region.AccountsOrigin()+"/accounts/qrlogin/polling", strings.NewReader("{}"))
+	if err != nil {
+		return 0, fmt.Errorf("build QR polling request: %w", err)
+	}
+	q.applyQrHeaders(req, q.flowKey)
+	resp, err := q.http.Do(req)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, ctxErr
+		}
+		return 0, errors.New("QR login polling request failed")
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, qrMaxJSONBytes))
+	if err != nil {
+		return 0, fmt.Errorf("read QR polling response: %w", err)
+	}
+	q.collectCookies(resp)
+	var out struct {
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			NextStep string `json:"next_step"`
+			StepInfo struct {
+				Status *int `json:"status"`
+			} `json:"step_info"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return 0, fmt.Errorf("decode QR polling response: %w", err)
+	}
+	if out.Code == nil || *out.Code != 0 {
+		return 0, errors.New("QR login polling was rejected")
+	}
+	if q.hasSessionCookie() {
+		return QrStatusSuccess, nil
+	}
+	if out.Data.NextStep != "" && out.Data.NextStep != "qr_login_polling" {
+		// 流程跳出了轮询步骤却没有下发 session：按协议异常处理。
+		return QrStatusError, nil
+	}
+	if out.Data.StepInfo.Status == nil {
+		return QrStatusWaiting, nil
+	}
+	status := QrPollStatus(*out.Data.StepInfo.Status)
+	switch status {
+	case QrStatusSuccess, QrStatusWaiting, QrStatusScanned, QrStatusCanceled, QrStatusError, QrStatusExpired:
+		return status, nil
+	default:
+		// 未知状态按等待处理，保持与网页端行为一致。
+		return QrStatusWaiting, nil
+	}
+}
+
+// Session 在登录成功后收集 cookie jar 中的全部 cookie；缺少 session cookie 时报错。
+// 返回的数据还没有经过 ticket/user-info 校验，调用方必须继续走 Service.Validate。
+func (q *QrLogin) Session() (model.SessionData, error) {
+	if !q.hasSessionCookie() {
+		return model.SessionData{}, errors.New("QR login finished without a session cookie")
+	}
+	cookies := make([]model.StoredCookie, 0, len(q.jar))
+	for _, c := range q.jar {
+		cookies = append(cookies, c)
+	}
+	sort.Slice(cookies, func(i, j int) bool {
+		a, b := cookies[i], cookies[j]
+		if a.Domain != b.Domain {
+			return a.Domain < b.Domain
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return a.Name < b.Name
+	})
+	data := model.SessionData{Cookies: cookies, SavedAt: q.now()}
+	data.DeviceID = cookieValueForPath(cookies, "passport_web_did", "accounts."+q.region.Domain, "/")
+	data.CSRFToken = cookieValueForPath(cookies, "swp_csrf_token", "accounts."+q.region.Domain, "/")
+	return data, nil
+}
+
+// QrRunOptions 驱动 Run 循环。Pacer 在每两次轮询之间调用（生产为真实等待，
+// 测试注入推进虚拟时钟或计数器）；Deadline 为零值表示不设轮询截止时间。
+type QrRunOptions struct {
+	Deadline  time.Time
+	Pacer     func(context.Context)
+	OnStatus  func(QrPollStatus)
+	OnRefresh func()
+}
+
+// Run 轮询直到成功、取消、错误或超时。二维码过期时自动 Refresh（最多 2 次）。
+// 成功时返回 jar 中收集到的完整会话数据（尚未校验）。
+func (q *QrLogin) Run(ctx context.Context, opts QrRunOptions) (model.SessionData, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return model.SessionData{}, err
+		}
+		if !opts.Deadline.IsZero() && q.now().After(opts.Deadline) {
+			return model.SessionData{}, errors.New("QR login timed out without a session")
+		}
+		status, err := q.Poll(ctx)
+		if err != nil {
+			return model.SessionData{}, err
+		}
+		if opts.OnStatus != nil {
+			opts.OnStatus(status)
+		}
+		switch status {
+		case QrStatusSuccess:
+			return q.Session()
+		case QrStatusExpired:
+			if err := q.Refresh(ctx); err != nil {
+				return model.SessionData{}, err
+			}
+			if opts.OnRefresh != nil {
+				opts.OnRefresh()
+			}
+		case QrStatusCanceled:
+			return model.SessionData{}, errors.New("QR login was canceled on the phone")
+		case QrStatusError:
+			return model.SessionData{}, errors.New("QR login failed")
+		default: // 等待扫码 / 已扫码待确认
+		}
+		if opts.Pacer != nil {
+			opts.Pacer(ctx)
+		}
+	}
+}
+
+func (q *QrLogin) applyQrHeaders(req *http.Request, flowKey string) {
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("X-App-Id", "1")
+	req.Header.Set("X-Api-Version", "1.0.8")
+	req.Header.Set("X-Device-Info", "platform=websdk")
+	req.Header.Set("X-Terminal-Type", "2")
+	req.Header.Set("Origin", q.region.AccountsOrigin())
+	req.Header.Set("Referer", q.region.AccountsOrigin()+"/accounts/page/login?app_id=1")
+	if flowKey != "" {
+		req.Header.Set("X-Flow-Key", flowKey)
+	}
+}
+
+func (q *QrLogin) collectCookies(resp *http.Response) {
+	if q.jar == nil {
+		q.jar = map[string]model.StoredCookie{}
+	}
+	now := q.now()
+	for _, c := range resp.Cookies() {
+		name, value := strings.TrimSpace(c.Name), strings.TrimSpace(c.Value)
+		if name == "" || value == "" {
+			continue
+		}
+		expires := time.Time{}
+		if c.Expires.After(now) {
+			expires = c.Expires
+		}
+		q.jar[c.Name+"\x00"+c.Domain+"\x00"+c.Path] = model.StoredCookie{
+			Name: name, Value: value, Domain: c.Domain, Path: c.Path,
+			Expires: expires, Secure: c.Secure, HTTPOnly: c.HttpOnly, SameSite: sameSiteText(c.SameSite),
+		}
+	}
+}
+
+func (q *QrLogin) hasSessionCookie() bool {
+	for _, c := range q.jar {
+		if c.Name == "session" && CookieBelongsToFeishu(c.Domain) && c.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func mustJSONString(s string) string {
+	payload, err := json.Marshal(s)
+	if err != nil {
+		return `""` // 输入为普通字符串，实际不会到达
+	}
+	return string(payload)
+}
+
+// sameSiteText 把 http.SameSite 映射为存储字段文本；未知值保持为空。
+func sameSiteText(s http.SameSite) string {
+	switch s {
+	case http.SameSiteLaxMode:
+		return "Lax"
+	case http.SameSiteStrictMode:
+		return "Strict"
+	case http.SameSiteNoneMode:
+		return "None"
+	default:
+		return ""
+	}
+}
