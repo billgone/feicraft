@@ -28,39 +28,29 @@ type Config struct {
 	ModulePath   string // 当前 Go 模块路径，如 github.com/qiangyt/FeiCraft
 }
 
-// ImportPathFor 返回一个 proto 文件映射到的 Go 导入路径：proto 包名点号转目录；
-// 无包文件回退到 proto 文件所在目录（占位文件没有包名）。
+// ImportPathFor 返回无环 proto 文件的整包 Go 导入路径（供 PlanLayout 使用）：
+// proto 包名点号转目录；无包文件回退到 proto 文件所在目录（占位文件没有包名）。
 func ImportPathFor(f *descriptorpb.FileDescriptorProto, cfg Config) string {
-	pkgPath := f.GetPackage()
-	if pkgPath == "" {
-		dir := path.Dir(f.GetName())
-		if dir == "." || dir == "/" {
-			pkgPath = ""
-		} else {
-			pkgPath = dir
-		}
-	}
-	p := strings.ReplaceAll(pkgPath, ".", "/")
-	if p == "" {
-		return cfg.ImportPrefix
-	}
-	return cfg.ImportPrefix + "/" + p
+	return importPathForDir(packageDir(f), cfg)
 }
 
 // ResponseName 是一个 proto 文件对应的插件输出文件名（相对模块根）。
-func ResponseName(f *descriptorpb.FileDescriptorProto, cfg Config) string {
+// impPath 为该文件在 LayoutPlan 中映射到的 Go 导入路径。
+func ResponseName(f *descriptorpb.FileDescriptorProto, impPath string, cfg Config) string {
 	base := strings.TrimSuffix(path.Base(f.GetName()), ".proto")
-	return path.Join(strings.TrimPrefix(ImportPathFor(f, cfg), cfg.ModulePath+"/"), base+".pb.go")
+	return path.Join(strings.TrimPrefix(impPath, cfg.ModulePath+"/"), base+".pb.go")
 }
 
 // BuildParameter 构造 CodeGeneratorRequest 的 Parameter：把每个 proto 文件用
-// M 标记映射到其 proto 包对应的 Go 导入路径，并附带 module 标记让插件输出
-// 相对模块根的文件名。protoc 插件参数以逗号分隔；顺序与输入一致，
-// 保证同一输入得到同一参数串。
-func BuildParameter(files []*descriptorpb.FileDescriptorProto, cfg Config) string {
+// M 标记映射到 LayoutPlan 分配的 Go 导入路径，并附带 module 标记让插件输出
+// 相对模块根的文件名。M 值还带 ;包名 后缀，统一覆盖源文件 go_package 里
+// 各不相同的包名（否则 protogen 的一致性检查会因同名导入路径下包名不一致而失败）。
+// protoc 插件参数以逗号分隔；顺序与输入一致，保证同一输入得到同一参数串。
+func BuildParameter(files []*descriptorpb.FileDescriptorProto, plan *LayoutPlan, cfg Config) string {
 	var parts []string
 	for _, f := range files {
-		parts = append(parts, "M"+f.GetName()+"="+ImportPathFor(f, cfg))
+		imp := plan.ImportPaths[f.GetName()]
+		parts = append(parts, "M"+f.GetName()+"="+imp+";"+path.Base(imp))
 	}
 	parts = append(parts, "module="+cfg.ModulePath)
 	return strings.Join(parts, ",")
@@ -164,10 +154,10 @@ func execCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 // 响应名形如 internal/pb/messages/messages.pb.go，直接拼接到 outDir 下。
 // 每个响应文件必须精确对应本批一个 proto 文件；同名目标出现两次说明存在
 // 生成布局冲突，直接报错而不是静默覆盖。
-func WriteGenerated(outDir string, cfg Config, batch []*descriptorpb.FileDescriptorProto, resp *pluginpb.CodeGeneratorResponse) (map[string]string, error) {
+func WriteGenerated(outDir string, cfg Config, plan *LayoutPlan, batch []*descriptorpb.FileDescriptorProto, resp *pluginpb.CodeGeneratorResponse) (map[string]string, error) {
 	expected := map[string]string{} // 期望响应名 -> proto 文件名
 	for _, f := range batch {
-		expected[ResponseName(f, cfg)] = f.GetName()
+		expected[ResponseName(f, plan.ImportPaths[f.GetName()], cfg)] = f.GetName()
 	}
 	written := map[string]string{}
 	seen := map[string]bool{}

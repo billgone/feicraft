@@ -17,7 +17,7 @@ func TestBatchSeparatesSameResponseNames(t *testing.T) {
 		samePkgBase("a"), samePkgBase("b"), samePkgBase("c"),
 		syntheticFile("frame.proto", "frame", nil, nil),
 	}
-	batches := SplitBatches(files, cfg, 0)
+	batches := SplitBatches(files, PlanLayout(files, cfg), cfg, 0)
 	if len(batches) != 3 {
 		t.Fatalf("三个同名输出应分成三批，实际 %d 批: %v", len(batches), batches)
 	}
@@ -33,7 +33,7 @@ func TestBatchKeepsDifferentPackagesTogether(t *testing.T) {
 		syntheticFile("im/v1/chats.proto", "im.v1", nil, nil),
 		syntheticFile("im/v2/chats.proto", "im.v2", nil, nil),
 	}
-	batches := SplitBatches(files, cfg, 0)
+	batches := SplitBatches(files, PlanLayout(files, cfg), cfg, 0)
 	if len(batches) != 1 {
 		t.Fatalf("不同包的同名基名应同批（输出目录不同），实际 %d 批", len(batches))
 	}
@@ -45,7 +45,7 @@ func TestBatchHonorsMaxFiles(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		files = append(files, syntheticFile(string(rune('a'+i))+".proto", "demo", nil, nil))
 	}
-	batches := SplitBatches(files, cfg, 2)
+	batches := SplitBatches(files, PlanLayout(files, cfg), cfg, 2)
 	if len(batches) != 3 {
 		t.Fatalf("5 个文件按每批 2 个应分 3 批，实际 %d 批", len(batches))
 	}
@@ -61,7 +61,7 @@ func TestBatchKeepsInputOrderWithinBatch(t *testing.T) {
 		syntheticFile("a.proto", "demo", nil, nil),
 		syntheticFile("x/c.proto", "demo", nil, nil),
 	}
-	batches := SplitBatches(files, cfg, 0)
+	batches := SplitBatches(files, PlanLayout(files, cfg), cfg, 0)
 	if len(batches) != 1 {
 		t.Fatalf("输出名唯一时应只有一批，实际 %d", len(batches))
 	}
@@ -78,8 +78,8 @@ func TestBatchDeterministicForSameInput(t *testing.T) {
 		syntheticFile("contact/v1/edu.proto", "contact.v1", nil, nil),
 		syntheticFile("misc.proto", "demo", nil, nil),
 	}
-	first := SplitBatches(files, cfg, 2)
-	second := SplitBatches(files, cfg, 2)
+	first := SplitBatches(files, PlanLayout(files, cfg), cfg, 2)
+	second := SplitBatches(files, PlanLayout(files, cfg), cfg, 2)
 	if len(first) != len(second) {
 		t.Fatal("同一输入的分批数量应稳定")
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -83,7 +84,7 @@ func TestImportPathForMapsPackageToDirectory(t *testing.T) {
 func TestResponseNameUsesPackageDirectory(t *testing.T) {
 	cfg := testConfig()
 	f := syntheticFile("im/v1/chats.proto", "im.v1", nil, nil)
-	if got := ResponseName(f, cfg); got != "internal/pb/im/v1/chats.pb.go" {
+	if got := ResponseName(f, ImportPathFor(f, cfg), cfg); got != "internal/pb/im/v1/chats.pb.go" {
 		t.Fatalf("ResponseName = %s", got)
 	}
 }
@@ -94,9 +95,10 @@ func TestBuildParameterMapsEveryFileToItsPackage(t *testing.T) {
 		syntheticFile("frame.proto", "frame", nil, nil),
 		syntheticFile("im/v1/chats.proto", "im.v1", nil, nil),
 	}
-	param := BuildParameter(files, cfg)
+	param := BuildParameter(files, PlanLayout(files, cfg), cfg)
 	for _, f := range files {
-		want := "M" + f.GetName() + "=" + ImportPathFor(f, cfg)
+		imp := ImportPathFor(f, cfg)
+		want := "M" + f.GetName() + "=" + imp + ";" + path.Base(imp)
 		if !strings.Contains(param, want) {
 			t.Fatalf("参数缺少 %s: %s", want, param)
 		}
@@ -171,7 +173,7 @@ func TestRunPluginGeneratesSyntheticFile(t *testing.T) {
 		MessageType: []*descriptorpb.DescriptorProto{syntheticMessage("Widget", syntheticStringField("text", 1))},
 	}
 	req, err := BuildRequest([]*descriptorpb.FileDescriptorProto{a}, []*descriptorpb.FileDescriptorProto{a},
-		BuildParameter([]*descriptorpb.FileDescriptorProto{a}, cfg))
+		BuildParameter([]*descriptorpb.FileDescriptorProto{a}, PlanLayout([]*descriptorpb.FileDescriptorProto{a}, cfg), cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +213,7 @@ func TestWriteGeneratedPlacesByResponseName(t *testing.T) {
 		{Name: proto.String("internal/pb/im/v1/chats.pb.go"), Content: proto.String("// chats")},
 		{Name: proto.String("internal/pb/frame/frame.pb.go"), Content: proto.String("// frame")},
 	}}
-	written, err := WriteGenerated(outDir, cfg, batch, resp)
+	written, err := WriteGenerated(outDir, cfg, PlanLayout(batch, cfg), batch, resp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +235,7 @@ func TestWriteGeneratedRejectsUnknownResponseName(t *testing.T) {
 	resp := &pluginpb.CodeGeneratorResponse{File: []*pluginpb.CodeGeneratorResponse_File{
 		{Name: proto.String("mystery.pb.go"), Content: proto.String("x")},
 	}}
-	if _, err := WriteGenerated(outDir, cfg, batch, resp); err == nil {
+	if _, err := WriteGenerated(outDir, cfg, PlanLayout(batch, cfg), batch, resp); err == nil {
 		t.Fatal("未知响应文件名应报错")
 	}
 }
@@ -250,7 +252,7 @@ func TestWriteGeneratedRejectsDuplicateTargets(t *testing.T) {
 		{Name: proto.String("internal/pb/demo/chats.pb.go"), Content: proto.String("// 一次")},
 		{Name: proto.String("internal/pb/demo/chats.pb.go"), Content: proto.String("// 两次")},
 	}}
-	if _, err := WriteGenerated(outDir, cfg, batch, resp); err == nil {
+	if _, err := WriteGenerated(outDir, cfg, PlanLayout(batch, cfg), batch, resp); err == nil {
 		t.Fatal("重复输出目标应报错")
 	}
 }
