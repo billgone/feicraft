@@ -14,7 +14,7 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 - 二进制：`feicraft`，Windows 为 `feicraft.exe`
 - MyGo：`github.com/egoist/mygo v0.11.1`
 - 依赖：`go.mod`、`go.sum`、`vendor/` 同步并提交；构建和测试使用 `-mod=vendor`；禁止本地 `replace`
-- protobuf：`internal/pb` 由 `tools/genproto` 从官方描述符（`pb_server.desc` / `pb.desc`）生成，禁止手工编辑；修改协议类型一律改工具输入或重新生成（`go run ./tools/genproto`），生成物随源描述符版本一起提交；收发路径编码解码委托生成类型，手写 wire 编码器仅保留给测试夹具（见工程规范 5.1 节、测试规范 5.7 节）
+- protobuf：`internal/pb` 由 `tools/genproto` 从官方描述符快照（按飞书版本存于 `D:\rea_feishu\desc\<版本>\`，含 `pb_server.desc` / `pb.desc` / `manifest.json`）生成，禁止手工编辑；修改协议类型一律改工具输入或重新生成（`python -I scripts/genproto.py`，缺省取版本号最大的快照），生成物随源描述符版本一起提交；收发路径编码解码委托生成类型，手写 wire 编码器仅保留给测试夹具（见工程规范 5.1 节、测试规范 5.7 节）
 - 核心聊天、联系人、会话界面与登录窗口全部使用 MyGo 原生 UI；登录为二维码扫码 + 轮询单一方案（桌面为原生二维码窗口，另有 `feicraft login` 无桌面终端登录，均不用 WebView），后续复杂模块如需引入 WebView 必须先评审
 
 ## 2. 文档闭环
