@@ -15,32 +15,6 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
 
-func TestOriginPolicyRejectsUserInfoAndNonDefaultPorts(t *testing.T) {
-	for _, raw := range []string{
-		"https://user@open-dev.feishu.cn/messenger/",
-		"https://open-dev.feishu.cn:444/messenger/",
-		"https://open-dev.feishu.cn:444@feishu.cn/messenger/",
-	} {
-		if AllowedLoginOrigin(raw) {
-			t.Errorf("unsafe login origin accepted: %s", raw)
-		}
-	}
-	if !AllowedLoginOrigin("https://open-dev.feishu.cn:443/messenger/") {
-		t.Fatal("default HTTPS port was rejected")
-	}
-	for _, raw := range []string{
-		"https://user@open-dev.feishu.cn/messenger/",
-		"https://open-dev.feishu.cn:444/messenger/",
-	} {
-		if CanReadStorage(raw) {
-			t.Errorf("unsafe storage origin accepted: %s", raw)
-		}
-	}
-	if !CanReadStorage("https://open-dev.feishu.cn:443/messenger/") {
-		t.Fatal("default HTTPS storage port was rejected")
-	}
-}
-
 func TestCookiePathMatchFollowsRFCBoundary(t *testing.T) {
 	tests := []struct {
 		cookiePath  string
@@ -63,51 +37,42 @@ func TestCookiePathMatchFollowsRFCBoundary(t *testing.T) {
 	}
 }
 
-func TestCaptureRejectsInapplicableSessionCookies(t *testing.T) {
+// 无效的 session cookie 形状在解码阶段被拒绝：路径不可应用、值为空、已过期、域外。
+func TestDecodeRejectsInapplicableSessionCookies(t *testing.T) {
 	tests := []struct {
 		name   string
 		cookie model.StoredCookie
 	}{
 		{"path", model.StoredCookie{Name: "session", Value: "synthetic", Domain: ".feishu.cn", Path: "/other"}},
 		{"empty value", model.StoredCookie{Name: "session", Value: "", Domain: ".feishu.cn", Path: "/"}},
-		{"foreign tenant", model.StoredCookie{Name: "session", Value: "synthetic", Domain: ".larksuite.com", Path: "/"}},
+		{"foreign tenant", model.StoredCookie{Name: "session", Value: "synthetic", Domain: "sso.example.com", Path: "/"}},
 		{"expired", model.StoredCookie{Name: "session", Value: "synthetic", Domain: ".feishu.cn", Path: "/", Expires: time.Unix(1, 0)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			browser := validBrowser()
-			browser.cookies = []model.StoredCookie{tt.cookie}
-			service, err := New(Options{Browser: browser, Vault: &memoryVault{}, HTTP: validHTTP()})
+			data := model.SessionData{Cookies: []model.StoredCookie{tt.cookie}}
+			raw, err := EncodeCredentials(data)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := service.Capture(context.Background()); !errors.Is(err, ErrNotReady) {
-				t.Fatalf("Capture error = %v, want ErrNotReady", err)
+			if _, err := DecodeCredentials(raw); !errors.Is(err, ErrInvalidSession) {
+				t.Fatalf("DecodeCredentials error = %v, want ErrInvalidSession", err)
 			}
 		})
 	}
 }
 
-func TestCaptureAcceptsDefaultPathAndIgnoresStorageFailure(t *testing.T) {
-	browser := validBrowser()
-	browser.cookies[0].Path = ""
-	browser.storageErr = errors.New("synthetic storage failure")
-	service, err := New(Options{Browser: browser, Vault: &memoryVault{}, HTTP: validHTTP(), StorageKeys: []string{"one", "two"}})
+// 二维码会话的域级 session cookie（路径 /）应被接受，保证扫码登录可用。
+func TestDecodeAcceptsDomainScopedSessionCookie(t *testing.T) {
+	data := model.SessionData{Cookies: []model.StoredCookie{
+		{Name: "session", Value: "synthetic", Domain: ".feishu.cn", Path: "/", Secure: true, HTTPOnly: true},
+	}}
+	raw, err := EncodeCredentials(data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := service.Capture(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(data.Cookies) != 3 || !data.Cookies[2].HTTPOnly {
-		t.Fatal("valid HttpOnly cookies were discarded with the storage fallback")
-	}
-	if len(data.Storage) != 0 {
-		t.Fatal("failed storage read produced data")
-	}
-	if len(browser.readKeys) != 2 || browser.readKeys[0] != "one" || browser.readKeys[1] != "two" {
-		t.Fatal("storage fallback did not use the configured key allowlist")
+	if _, err := DecodeCredentials(raw); err != nil {
+		t.Fatalf("domain-scoped session cookie rejected: %v", err)
 	}
 }
 
@@ -118,7 +83,7 @@ func TestValidateFiltersCookiesBeforeRequests(t *testing.T) {
 		{Name: "foreign", Value: "foreign-value", Domain: "example.com", Path: "/"},
 		{Name: "passport_web_did", Value: "synthetic-device", Domain: ".feishu.cn", Path: "/"},
 	}}
-	service, err := New(Options{Browser: validBrowser(), Vault: &memoryVault{}, HTTP: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	service, err := New(Options{Vault: &memoryVault{}, HTTP: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if strings.Contains(req.Header.Get("Cookie"), "expired-session") || strings.Contains(req.Header.Get("Cookie"), "foreign-value") {
 			return nil, errors.New("invalid cookie reached validation request")
 		}
@@ -144,7 +109,7 @@ func TestValidateFiltersCookiesBeforeRequests(t *testing.T) {
 
 func TestValidateRejectsSessionWithoutUsableCookieBeforeHTTP(t *testing.T) {
 	var calls atomic.Int32
-	service, err := New(Options{Browser: validBrowser(), Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	service, err := New(Options{Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		calls.Add(1)
 		return response(200, `{"code":0,"ticket":"synthetic-ticket"}`), nil
 	}), Now: func() time.Time { return time.Unix(1000, 0) }})
@@ -174,7 +139,7 @@ func TestTicketRequiresExplicitSuccessAndNonBlankTicket(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			service, err := New(Options{Browser: validBrowser(), Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			service, err := New(Options{Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return response(200, tt.body), nil
 			})})
 			if err != nil {
@@ -208,7 +173,7 @@ func TestUserInfoRequiresExplicitSuccessAndIdentity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			service, err := New(Options{Browser: validBrowser(), Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			service, err := New(Options{Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return response(200, tt.body), nil
 			})})
 			if err != nil {
@@ -230,7 +195,7 @@ func TestUserInfoRequiresExplicitSuccessAndIdentity(t *testing.T) {
 
 func TestTransportErrorsDoNotExposeRequestURL(t *testing.T) {
 	const secretDevice = "synthetic-device-that-must-not-leak"
-	service, err := New(Options{Browser: validBrowser(), Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	service, err := New(Options{Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("Get \"https://login.feishu.cn/suite/passport/frontier_ticket/?local_device_id=%s\": dial failed", secretDevice)
 	})})
 	if err != nil {
@@ -250,7 +215,7 @@ func TestTransportErrorsDoNotExposeRequestURL(t *testing.T) {
 }
 
 func TestTransportErrorPreservesContextCancellation(t *testing.T) {
-	service, err := New(Options{Browser: validBrowser(), Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	service, err := New(Options{Vault: &memoryVault{}, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, context.Canceled
 	})})
 	if err != nil {
@@ -274,7 +239,9 @@ func TestSaveAndDecodeRejectMalformedCredentials(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			vault := &memoryVault{}
-			service, err := New(Options{Browser: validBrowser(), Vault: vault, HTTP: validHTTP()})
+			service, err := New(Options{Vault: vault, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return response(200, `<script>appKey: "synthetic-app"; teaAppId: "161471"</script>`), nil
+			})})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,82 +268,33 @@ func TestDecodeRejectsOversizedPayload(t *testing.T) {
 	}
 }
 
-func TestLoginWaitsForNavigationEventBeforeStoring(t *testing.T) {
-	browser := validBrowser()
-	browser.cookies = nil
-	vault := &memoryVault{}
-	service, err := New(Options{Browser: browser, Vault: vault, HTTP: validHTTP()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	type result struct {
-		data model.SessionData
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		data, err := service.Login(ctx)
-		done <- result{data, err}
-	}()
-	select {
-	case got := <-done:
-		t.Fatalf("Login returned before DOMReady: %v", got.err)
-	case <-time.After(50 * time.Millisecond):
-	}
-	browser.mu.Lock()
-	browser.cookies = validBrowser().cookies
-	browser.mu.Unlock()
-	browser.events <- "DOMReady"
-	select {
-	case got := <-done:
-		if got.err != nil {
-			t.Fatal(got.err)
-		}
-		if vault.value == nil {
-			t.Fatal("successful login was not stored")
-		}
-	case <-ctx.Done():
-		t.Fatal("Login did not observe DOMReady")
-	}
-}
-
-func TestLoginStopsWhenBrowserEventsClose(t *testing.T) {
-	browser := validBrowser()
-	browser.cookies = nil
-	close(browser.events)
-	service, err := New(Options{Browser: browser, Vault: &memoryVault{}, HTTP: validHTTP()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	if _, err := service.Login(ctx); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("Login error = %v, want ErrNotReady", err)
-	}
-}
-
-func TestSignOutClearsBrowserEvenWhenVaultDeleteFails(t *testing.T) {
-	deleteErr := errors.New("synthetic delete failure")
-	vault := &memoryVault{value: []byte(`{}`), deleteErr: deleteErr}
-	browser := validBrowser()
-	service, err := New(Options{Browser: browser, Vault: vault, HTTP: validHTTP()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := service.SignOut(context.Background()); !errors.Is(err, deleteErr) {
-		t.Fatalf("SignOut error = %v, want delete failure", err)
-	}
-	if browser.URL() != "about:blank" {
-		t.Fatal("browser session was not cleared after sign-out")
-	}
-}
-
-func TestLocalHTTPServerEndToEndLoginRestoreAndSignOut(t *testing.T) {
-	var ticketCalls, userCalls, gatewayCalls atomic.Int32
+// 本地假服务器端到端：二维码登录 → 校验 → 存储 → 恢复 → 退出登录。
+func TestLocalHTTPServerEndToEndQrLoginRestoreAndSignOut(t *testing.T) {
+	var ticketCalls, userCalls, gatewayCalls, initCalls, pollCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
+			initCalls.Add(1)
+			buf := make([]byte, 512)
+			n, _ := r.Body.Read(buf)
+			if string(buf[:n]) != `{"redirect_uri":"https://open-dev.feishu.cn/next/messenger"}` {
+				http.Error(w, "bad redirect", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("X-Flow-Key", "synthetic-flow")
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"synthetic-token"}}}`)
+		case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
+			pollCalls.Add(1)
+			if r.Header.Get("X-Flow-Key") != "synthetic-flow" {
+				http.Error(w, `{"code":1}`, http.StatusBadRequest)
+				return
+			}
+			w.Header().Add("Set-Cookie", "session=synthetic-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
+			w.Header().Add("Set-Cookie", "passport_web_did=synthetic-device; Domain=.feishu.cn; Path=/; Secure")
+			w.Header().Add("Set-Cookie", "swp_csrf_token=synthetic-csrf; Domain=.feishu.cn; Path=/; Secure")
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`)
 		case strings.Contains(r.URL.Path, "frontier_ticket"):
 			ticketCalls.Add(1)
 			if r.URL.Query().Get("local_device_id") != "synthetic-device" {
@@ -415,9 +333,8 @@ func TestLocalHTTPServerEndToEndLoginRestoreAndSignOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	forwarder := localHTTPForwarder{client: server.Client(), target: target}
-	browser := validBrowser()
 	vault := &memoryVault{}
-	service, err := New(Options{Browser: browser, Vault: vault, HTTP: forwarder, Now: func() time.Time { return time.Unix(1000, 0) }})
+	service, err := New(Options{Vault: vault, HTTP: forwarder, Now: func() time.Time { return time.Unix(1000, 0) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +352,14 @@ func TestLocalHTTPServerEndToEndLoginRestoreAndSignOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.User.ID != "ou_synthetic" || len(stored.Cookies) != 3 || !stored.Cookies[2].HTTPOnly {
+	sessionCookie := (*model.StoredCookie)(nil)
+	for i := range stored.Cookies {
+		if stored.Cookies[i].Name == "session" {
+			sessionCookie = &stored.Cookies[i]
+			break
+		}
+	}
+	if stored.User.ID != "ou_synthetic" || len(stored.Cookies) != 3 || sessionCookie == nil || !sessionCookie.HTTPOnly {
 		t.Fatal("stored session did not retain validated identity and HttpOnly cookies")
 	}
 	restored, err := service.Restore(context.Background())
@@ -445,14 +369,15 @@ func TestLocalHTTPServerEndToEndLoginRestoreAndSignOut(t *testing.T) {
 	if restored.User.ID != "ou_synthetic" || vault.getKey != CredentialKey {
 		t.Fatal("saved session was not restored and revalidated")
 	}
-	if ticketCalls.Load() != 2 || userCalls.Load() != 2 || gatewayCalls.Load() != 1 {
-		t.Fatalf("unexpected validation calls: ticket=%d user=%d gateway=%d", ticketCalls.Load(), userCalls.Load(), gatewayCalls.Load())
+	if initCalls.Load() != 1 || pollCalls.Load() != 1 || ticketCalls.Load() != 2 || userCalls.Load() != 2 || gatewayCalls.Load() != 1 {
+		t.Fatalf("unexpected calls: init=%d poll=%d ticket=%d user=%d gateway=%d",
+			initCalls.Load(), pollCalls.Load(), ticketCalls.Load(), userCalls.Load(), gatewayCalls.Load())
 	}
 	if err := service.SignOut(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !vault.deleted || vault.deleteKey != CredentialKey || vault.value != nil || browser.URL() != "about:blank" {
-		t.Fatal("sign-out did not remove the credential and clear the browser session")
+	if !vault.deleted || vault.deleteKey != CredentialKey || vault.value != nil {
+		t.Fatal("sign-out did not remove the credential")
 	}
 }
 

@@ -20,7 +20,7 @@ import (
 func TestNativeHeadlessUIE2E(t *testing.T) {
 	g := newFakeGateway(t)
 	vault := newMemoryVault()
-	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: vault, HTTP: g.http})
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
 	if err != nil {
 		t.Fatal(err)
 	}

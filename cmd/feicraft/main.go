@@ -15,7 +15,7 @@ func main() {
 }
 
 func start() error {
-	a, err := desktop.New()
+	a, err := desktop.New(desktop.Options{})
 	if err != nil {
 		return err
 	}

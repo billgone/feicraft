@@ -1,9 +1,12 @@
-// Package auth owns the WebView-assisted Feishu login and its credential lifecycle.
-// It has no dependency on a GUI toolkit; the desktop package supplies Browser and Vault.
+// Package auth owns the QR-code Feishu login and its credential lifecycle.
+// It has no dependency on a GUI toolkit; the desktop package supplies Vault.
+// 登录已改为二维码扫码 + 轮询单一方案，WebView 登录路径已移除。
 package auth
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,23 +25,17 @@ const (
 	CredentialKey = "feishu.web-session.v1"
 	maxJSONBytes  = 2 << 20
 	maxSecretSize = 2560 // mygo.Secrets.MaxSecretSize
+
+	// qrPollInterval 是生产环境的轮询间隔；测试通过注入 Pacer 消除真实等待。
+	qrPollInterval = 2 * time.Second
+	// loginTimeout 是无 session 时的轮询截止时间。
+	loginTimeout = 180 * time.Second
 )
 
 var (
 	ErrInvalidSession = errors.New("Feishu session is invalid or expired")
 	ErrNoCredentials  = errors.New("no saved Feishu credentials")
-	ErrNotReady       = errors.New("Feishu login is not ready yet")
 )
-
-// Browser is the subset of the dedicated persistent WebView session needed by auth.
-// Implementations must serialize native calls as required by their GUI toolkit.
-type Browser interface {
-	URL() string
-	ListCookies() ([]model.StoredCookie, error)
-	ReadLocalStorage(context.Context, []string) (map[string]string, error)
-	Events() <-chan string // non-blocking notifications for DOMReady/didNavigate
-	Navigate(context.Context, string) error
-}
 
 // Vault stores one small JSON credential in the OS credential manager.
 type Vault interface {
@@ -57,131 +54,114 @@ type HTTPDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
+// LoginHooks 允许桌面适配器观察二维码登录进度（用于登录窗口状态迁移）。
+type LoginHooks struct {
+	OnStatus  func(QrPollStatus)
+	OnRefresh func(flow *QrLogin)
+}
+
 type Options struct {
-	Browser     Browser
-	Vault       Vault
-	HTTP        HTTPDoer
-	LoginURL    string
-	Now         func() time.Time
-	StorageKeys []string
+	Vault Vault
+	HTTP  HTTPDoer
+	Now   func() time.Time
+	// Region 决定登录与校验链路的域名；零值使用默认区域（feishu）。
+	Region Region
+	// LoginPacer 在两次轮询之间调用；nil 使用真实 2 秒等待（测试必须注入）。
+	LoginPacer func(context.Context)
+	// LoginTimeout 覆盖无 session 时的轮询截止时间；0 使用默认 180 秒。
+	LoginTimeout time.Duration
 }
 
 type Service struct {
-	browser     Browser
-	vault       Vault
-	http        HTTPDoer
-	loginURL    string
-	now         func() time.Time
-	storageKeys []string
+	vault        Vault
+	http         HTTPDoer
+	now          func() time.Time
+	region       Region
+	loginPacer   func(context.Context)
+	loginTimeout time.Duration
 }
 
 func New(opts Options) (*Service, error) {
-	if opts.Browser == nil || opts.Vault == nil {
-		return nil, errors.New("auth: browser and vault are required")
+	if opts.Vault == nil {
+		return nil, errors.New("auth: vault is required")
 	}
 	if opts.HTTP == nil {
 		opts.HTTP = &http.Client{Timeout: 15 * time.Second}
 	}
-	if opts.LoginURL == "" {
-		opts.LoginURL = LoginURL
-	}
-	if !AllowedLoginOrigin(opts.LoginURL) {
-		return nil, errors.New("auth: login URL must be an HTTPS Feishu/Lark origin")
+	if opts.Region.Name == "" {
+		opts.Region = DefaultRegion()
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if len(opts.StorageKeys) == 0 {
-		// Only named keys are read; never dump all localStorage into the vault.
-		opts.StorageKeys = []string{"LARK_WEB_CLIENT_STORAGE", "LARK_SESSION_STORAGE", "lark_session"}
+	if opts.LoginPacer == nil {
+		opts.LoginPacer = defaultLoginPacer
 	}
-	return &Service{opts.Browser, opts.Vault, opts.HTTP, opts.LoginURL, opts.Now, opts.StorageKeys}, nil
+	if opts.LoginTimeout <= 0 {
+		opts.LoginTimeout = loginTimeout
+	}
+	return &Service{opts.Vault, opts.HTTP, opts.Now, opts.Region, opts.LoginPacer, opts.LoginTimeout}, nil
 }
 
-// Capture collects cookies (including HttpOnly) from the named browser session.
-// localStorage is an optional fallback and failures never discard valid cookies.
-func (s *Service) Capture(ctx context.Context) (model.SessionData, error) {
-	if err := validateStorageOrigin(s.browser.URL()); err != nil {
-		return model.SessionData{}, ErrNotReady
+func defaultLoginPacer(ctx context.Context) {
+	timer := time.NewTimer(qrPollInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
 	}
-	cookies, err := s.browser.ListCookies()
+}
+
+// Login 执行二维码扫码登录：Init → 轮询（过期自动重新 Init，最多 2 次）→
+// 校验 ticket 与用户信息 → 写入凭据库。登录过程不依赖任何 WebView。
+func (s *Service) Login(ctx context.Context) (model.SessionData, error) {
+	return s.LoginWithHooks(ctx, nil)
+}
+
+// LoginWithHooks 在 Login 的基础上向调用方（桌面登录窗口）暴露状态迁移。
+func (s *Service) LoginWithHooks(ctx context.Context, hooks *LoginHooks) (model.SessionData, error) {
+	flow, err := StartQrLogin(ctx, QrLoginOptions{Region: s.region, HTTP: s.http, Now: s.now})
 	if err != nil {
-		return model.SessionData{}, fmt.Errorf("read login cookies: %w", err)
+		return model.SessionData{}, err
 	}
-	filtered := make([]model.StoredCookie, 0, len(cookies))
-	now := s.now()
-	hasSession := false
-	for _, c := range cookies {
-		if !CookieBelongsToFeishu(c.Domain) || strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Value) == "" || (!c.Expires.IsZero() && !c.Expires.After(now)) {
-			continue
-		}
-		if c.Path != "" && !strings.HasPrefix(c.Path, "/") {
-			continue
-		}
-		filtered = append(filtered, c)
-		if c.Name == "session" && CookieAppliesToHost(c.Domain, webHost) && cookiePathMatches(c.Path, "/messenger/") {
-			hasSession = true
+	runOpts := QrRunOptions{
+		Deadline: s.now().Add(s.loginTimeout),
+		Pacer:    s.loginPacer,
+	}
+	if hooks != nil {
+		runOpts.OnStatus = hooks.OnStatus
+		if hooks.OnRefresh != nil {
+			runOpts.OnRefresh = func() { hooks.OnRefresh(flow) }
 		}
 	}
-	if !hasSession {
-		return model.SessionData{}, ErrNotReady
+	data, err := flow.Run(ctx, runOpts)
+	if err != nil {
+		return model.SessionData{}, err
 	}
-	sort.Slice(filtered, func(i, j int) bool {
-		a, b := filtered[i], filtered[j]
-		if a.Domain != b.Domain {
-			return a.Domain < b.Domain
+	if strings.TrimSpace(data.DeviceID) == "" {
+		// 二维码会话未下发设备 cookie 时生成随机本地设备标识（仅用于网关票据参数）。
+		deviceID, err := randomDeviceID()
+		if err != nil {
+			return model.SessionData{}, fmt.Errorf("generate local device id: %w", err)
 		}
-		if a.Path != b.Path {
-			return a.Path < b.Path
-		}
-		return a.Name < b.Name
-	})
-	data := model.SessionData{Cookies: filtered, SavedAt: now}
-	data.DeviceID = cookieValueForPath(filtered, "passport_web_did", webHost, "/messenger/")
-	data.CSRFToken = cookieValueForPath(filtered, "swp_csrf_token", webHost, "/messenger/")
-	if storage, err := s.browser.ReadLocalStorage(ctx, s.storageKeys); err == nil {
-		data.Storage = filterStorage(storage, s.storageKeys)
+		data.DeviceID = deviceID
+	}
+	data, err = s.Validate(ctx, data)
+	if err != nil {
+		return model.SessionData{}, err
+	}
+	if err := s.Save(ctx, data); err != nil {
+		return model.SessionData{}, err
 	}
 	return data, nil
 }
 
-// Login waits for DOMReady/navigation notifications, validates the session with
-// Feishu, and persists it only after both ticket and user-info checks succeed.
-func (s *Service) Login(ctx context.Context) (model.SessionData, error) {
-	if err := s.browser.Navigate(ctx, s.loginURL); err != nil {
-		return model.SessionData{}, err
+func randomDeviceID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
 	}
-	events := s.browser.Events()
-	var lastErr error
-	for {
-		data, err := s.Capture(ctx)
-		if err == nil {
-			data, err = s.Validate(ctx, data)
-			if err == nil {
-				if err := s.Save(ctx, data); err != nil {
-					return model.SessionData{}, err
-				}
-				return data, nil
-			}
-		}
-		if err != nil && !errors.Is(err, ErrNotReady) {
-			lastErr = err
-		}
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return model.SessionData{}, fmt.Errorf("%w: %v", ctx.Err(), lastErr)
-			}
-			return model.SessionData{}, ctx.Err()
-		case _, ok := <-events:
-			if !ok {
-				if lastErr != nil {
-					return model.SessionData{}, lastErr
-				}
-				return model.SessionData{}, ErrNotReady
-			}
-		}
-	}
+	return hex.EncodeToString(buf), nil
 }
 
 // Restore loads and revalidates saved credentials. Missing credentials are a
@@ -205,10 +185,10 @@ func (s *Service) Validate(ctx context.Context, data model.SessionData) (model.S
 	if err != nil {
 		return data, err
 	}
-	if deviceID := cookieValueForPath(data.Cookies, "passport_web_did", webHost, "/messenger/"); deviceID != "" {
+	if deviceID := cookieValueForPath(data.Cookies, "passport_web_did", s.webHost(), "/messenger/"); deviceID != "" {
 		data.DeviceID = deviceID
 	}
-	if csrfToken := cookieValueForPath(data.Cookies, "swp_csrf_token", webHost, "/messenger/"); csrfToken != "" {
+	if csrfToken := cookieValueForPath(data.Cookies, "swp_csrf_token", s.webHost(), "/messenger/"); csrfToken != "" {
 		data.CSRFToken = csrfToken
 	}
 	if strings.TrimSpace(data.DeviceID) == "" {
@@ -227,19 +207,27 @@ func (s *Service) Validate(ctx context.Context, data model.SessionData) (model.S
 	return data, nil
 }
 
+func (s *Service) webHost() string {
+	u, err := url.Parse(s.region.WebOrigin())
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
 // Ticket returns a short-lived gateway ticket. It is never persisted or logged.
 func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, error) {
 	deviceID := strings.TrimSpace(data.DeviceID)
 	if deviceID == "" {
 		return "", fmt.Errorf("%w: missing device identity", ErrInvalidSession)
 	}
-	u := "https://login.feishu.cn/suite/passport/frontier_ticket/?" + url.Values{"local_device_id": {deviceID}}.Encode()
+	u := s.region.TicketURL() + "?" + url.Values{"local_device_id": {deviceID}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Accept", "application/json")
-	s.applyWebHeaders(req, data, "https://open-dev.feishu.cn/")
+	s.applyWebHeaders(req, data, s.region.WebOrigin()+"/")
 	var out struct {
 		Code    *int   `json:"code"`
 		Ticket  string `json:"ticket"`
@@ -255,12 +243,12 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 }
 
 func (s *Service) UserInfo(ctx context.Context, data model.SessionData) (model.User, error) {
-	u := "https://internal-api-lark-api.feishu.cn/accounts/web/user?" + url.Values{"app_id": {"12"}, "_t": {fmt.Sprint(s.now().UnixMilli())}}.Encode()
+	u := s.region.UserInfoURL() + "?" + url.Values{"app_id": {"12"}, "_t": {fmt.Sprint(s.now().UnixMilli())}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return model.User{}, err
 	}
-	s.applyWebHeaders(req, data, "https://open-dev.feishu.cn/")
+	s.applyWebHeaders(req, data, s.region.WebOrigin()+"/")
 	var out struct {
 		Code *int `json:"code"`
 		Data struct {
@@ -286,11 +274,11 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 	if data.AppKey != "" && data.WebAppID != "" {
 		return data.AppKey, data.WebAppID
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://open-dev.feishu.cn/messenger/", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.region.MessengerPageURL(), nil)
 	if err != nil {
 		return "", ""
 	}
-	s.applyWebHeaders(req, data, "https://open-dev.feishu.cn/messenger/")
+	s.applyWebHeaders(req, data, s.region.MessengerPageURL())
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return "", ""
@@ -309,15 +297,15 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 		webAppID = string(m[1])
 	}
 	if webAppID == "" {
-		webAppID = "161471"
-	} // Feishu web SDK fallback, not a credential.
+		webAppID = s.region.WebAppID
+	} // web SDK fallback, not a credential.
 	return appKey, webAppID
 }
 
 func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, referer string) {
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Origin", "https://open-dev.feishu.cn")
+	req.Header.Set("Origin", s.region.WebOrigin())
 	req.Header.Set("Referer", referer)
 	req.Header.Set("X-App-Id", "12")
 	req.Header.Set("X-Api-Version", "1.0.8")
@@ -393,10 +381,9 @@ func (s *Service) Save(ctx context.Context, data model.SessionData) error {
 	return nil
 }
 
+// SignOut clears persisted credentials. The WebView login window no longer exists.
 func (s *Service) SignOut(ctx context.Context) error {
-	deleteErr := s.vault.Delete(ctx, CredentialKey)
-	navigateErr := s.browser.Navigate(ctx, "about:blank")
-	return errors.Join(deleteErr, navigateErr)
+	return s.vault.Delete(ctx, CredentialKey)
 }
 
 // EncodeCredentials and DecodeCredentials are separate so tests never need a vault.
@@ -443,7 +430,9 @@ func validateCredentialShape(data model.SessionData) error {
 			return fmt.Errorf("%w: duplicate cookie", ErrInvalidSession)
 		}
 		seen[key] = struct{}{}
-		if c.Name == "session" && CookieAppliesToHost(c.Domain, webHost) && cookiePathMatches(c.Path, "/messenger/") {
+		// 二维码会话的 session cookie 通常是域级（.feishu.cn 或 .larksuite.com）、路径 /；
+		// 只要域名属于飞书/Lark 且路径可应用到信使页即视为有效。
+		if c.Name == "session" && cookiePathMatches(c.Path, "/messenger/") {
 			hasSession = true
 		}
 	}
@@ -464,7 +453,7 @@ func sanitizeSession(data model.SessionData, now time.Time) (model.SessionData, 
 			continue
 		}
 		filtered = append(filtered, c)
-		if c.Name == "session" && CookieAppliesToHost(c.Domain, webHost) && cookiePathMatches(c.Path, "/messenger/") {
+		if c.Name == "session" && cookiePathMatches(c.Path, "/messenger/") {
 			hasSession = true
 		}
 	}
@@ -492,24 +481,4 @@ func cookieValueForPath(cookies []model.StoredCookie, name, host, requestPath st
 		}
 	}
 	return ""
-}
-
-func filterStorage(storage map[string]string, allowed []string) map[string]string {
-	if len(storage) == 0 {
-		return nil
-	}
-	allow := make(map[string]struct{}, len(allowed))
-	for _, key := range allowed {
-		allow[key] = struct{}{}
-	}
-	out := make(map[string]string, len(storage))
-	for key, value := range storage {
-		if _, ok := allow[key]; ok {
-			out[key] = value
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }

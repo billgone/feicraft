@@ -227,6 +227,6 @@ func (a *App) view(c *ui.Context) {
 				a.sendNow()
 			}
 		})
-		ui.Textf(c, "Native GPU UI · %s/%s · P2P text only · WebView for sign-in only", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
+		ui.Textf(c, "Native GPU UI · %s/%s · P2P text only · QR sign-in", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
 	})
 }

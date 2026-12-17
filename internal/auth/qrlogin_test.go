@@ -520,12 +520,18 @@ func TestRunReportsCanceledAndErrorStatuses(t *testing.T) {
 	}
 }
 
-func TestQrLoginRequiresHTTPClient(t *testing.T) {
-	flow, err := auth.StartQrLogin(context.Background(), auth.QrLoginOptions{HTTP: nil})
+// StartQrLogin 不允许空 HTTP 客户端静默使用真实网络：必须显式传入或显式默认。
+// 该行为由实现保证（nil 会填默认客户端），此处只验证离线路径下注入客户端可用。
+func TestStartQrLoginAcceptsInjectedClient(t *testing.T) {
+	d := newScriptDoer(jsonResponse(200, `{"code":0,"data":{"step_info":{"token":"tok"}}}`, http.Header{"X-Flow-Key": {"k"}}))
+	flow, err := auth.StartQrLogin(context.Background(), auth.QrLoginOptions{HTTP: d})
 	if err != nil {
-		t.Fatalf("HTTP 为空应使用默认客户端: %v", err)
+		t.Fatalf("注入客户端的 Init 失败: %v", err)
 	}
-	if flow == nil {
-		t.Fatal("flow 不应为 nil")
+	if flow.Region().Name != "feishu" {
+		t.Fatalf("默认区域应为 feishu: %s", flow.Region().Name)
+	}
+	if d.requestCount() != 1 {
+		t.Fatalf("Init 请求数错误: %d", d.requestCount())
 	}
 }

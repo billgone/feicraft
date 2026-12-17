@@ -26,7 +26,7 @@ func buildScenarioController(t *testing.T, cfg gatewayConfig, quickReconnect boo
 	if vault == nil {
 		vault = newMemoryVault()
 	}
-	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: vault, HTTP: g.http})
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestNativeHeadlessLoginFailureShowsRetryStatus(t *testing.T) {
 // 客户端工厂失败时，登录流程应提示需要重新登录，而不是进入已登录状态。
 func TestNativeHeadlessClientFactoryFailureAsksFreshSignIn(t *testing.T) {
 	g := newFakeGatewayWith(t, gatewayConfig{})
-	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: newMemoryVault(), HTTP: g.http})
+	service, err := auth.New(auth.Options{Vault: newMemoryVault(), HTTP: g.http})
 	if err != nil {
 		t.Fatal(err)
 	}

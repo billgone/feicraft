@@ -1,114 +1,113 @@
 // Package desktop adapts the decoupled auth and protocol packages to MyGo.
-// Only sign-in uses a WebView; the main application UI is native.
+// 登录已改为二维码扫码 + 轮询单一方案；应用界面保持 MyGo 原生 UI，
+// 不再创建任何 WebView 登录窗口。
 package desktop
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
+	"strings"
 
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
 	"github.com/egoist/mygo"
 )
 
-type App struct {
-	observer *browserObserver
-	window   *app.App
+// Options 允许测试注入凭据库、HTTP 客户端与区域；零值使用生产实现。
+type Options struct {
+	Region auth.Region
+	Vault  auth.Vault
+	HTTP   auth.HTTPDoer
+}
 
-	loginMu     sync.Mutex
-	loginWindow *mygo.Window
-	loginCancel context.CancelFunc
+type App struct {
+	window  *app.App
+	service *auth.Service
+	loginFn func(context.Context) (coremodel.SessionData, error)
 }
 
 // New constructs the production session/protocol controller and native shell.
 // It does not open a window, perform login, or start the event loop.
-func New() (*App, error) {
-	observer := newBrowserObserver()
-	authOptions := auth.Options{Browser: restoreBrowser{observer: observer}, Vault: newSecretVault()}
-	controller, err := uimodel.NewServiceController(authOptions, feishu.Options{})
-	if err != nil {
-		return nil, fmt.Errorf("initialize session controller: %w", err)
+func New(opts Options) (*App, error) {
+	if opts.Region.Name == "" {
+		opts.Region = auth.DefaultRegion()
 	}
+	authOptions := auth.Options{Vault: opts.Vault, HTTP: opts.HTTP, Region: opts.Region}
+	if authOptions.Vault == nil {
+		authOptions.Vault = newSecretVault()
+	}
+	service, err := auth.New(authOptions)
+	if err != nil {
+		return nil, fmt.Errorf("initialize authentication service: %w", err)
+	}
+	clientOptions := feishu.Options{}
+	clientOptions.Tickets = service
+	if clientOptions.HTTP == nil {
+		clientOptions.HTTP = authOptions.HTTP
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session coremodel.SessionData) (uimodel.Client, error) {
+			options := clientOptions
+			options.Session = session
+			return feishu.New(options)
+		},
+	})
 	shell, err := app.NewWithController(app.Config{}, controller)
 	if err != nil {
 		_ = controller.Close()
 		return nil, err
 	}
-	a := &App{observer: observer, window: shell}
+	a := &App{window: shell, service: service, loginFn: service.Login}
 	shell.SetLoginHandler(a.login)
 	mygo.App.SetName(app.AppName)
 	mygo.App.SetVersion(app.Version)
-	mygo.Bind(observer)
 	return a, nil
 }
-
-// Run starts the native UI and must be called by the application's main goroutine.
-func (a *App) Run() error { return a.window.Run() }
 
 // Controller exposes the headless integration boundary for tests and diagnostics.
 func (a *App) Controller() *uimodel.Controller { return a.window.Controller() }
 
-// restoreBrowser refuses login operations but permits session restoration and
-// sign-out navigation before a login window exists.
-type restoreBrowser struct{ observer *browserObserver }
+// Run starts the native UI and must be called by the application's main goroutine.
+func (a *App) Run() error { return a.window.Run() }
 
-func (restoreBrowser) URL() string { return "" }
-func (restoreBrowser) ListCookies() ([]model.StoredCookie, error) {
-	return nil, errors.New("no login window")
-}
-func (b restoreBrowser) ReadLocalStorage(context.Context, []string) (map[string]string, error) {
-	return nil, errors.New("no login window")
-}
-func (b restoreBrowser) Events() <-chan string { return b.observer.events }
-func (restoreBrowser) Navigate(_ context.Context, raw string) error {
-	if raw == "about:blank" {
-		return nil
-	}
-	return errors.New("no login window")
-}
-
-// login creates the dedicated persistent WebView session and waits for auth to
-// validate and persist its cookies. The main window never navigates to a URL.
+// login 驱动二维码扫码登录：先进入控制器（保持与测试注入一致的形状），
+// 底层登录由认证服务的二维码流程完成，校验通过后写入凭据库。
 func (a *App) login(ctx context.Context) error {
-	a.loginMu.Lock()
-	if a.loginWindow != nil {
-		a.loginMu.Unlock()
-		return errors.New("sign-in window is already open")
+	if a.loginFn == nil {
+		return errors.New("desktop: authentication service is unavailable")
 	}
-	loginCtx, cancel := context.WithCancel(ctx)
-	win := mygo.NewWindow(mygo.WindowOptions{Title: "Sign in to Feishu", Width: 520, Height: 720,
-		Page: mygo.PageOptions{Session: a.observer.session, PreloadScript: popupReadyScript}})
-	a.loginWindow = win
-	a.loginCancel = cancel
-	a.loginMu.Unlock()
-	a.observer.attach(win)
-	win.OnClosed(cancel)
+	return a.Controller().LoginWith(ctx, a.loginFn)
+}
 
-	service, err := auth.New(auth.Options{Browser: sessionBrowser{page: win.Page(), observer: a.observer}, Vault: newSecretVault()})
-	if err != nil {
-		cancel()
-		win.Close()
-		a.clearLoginWindow(win)
+// secretVault 是生产凭据库；测试通过 Options.Vault 注入替代实现。
+func newSecretVault() auth.Vault { return mygoSecretVault{} }
+
+type mygoSecretVault struct{ store mygo.SecretsModule }
+
+func (v mygoSecretVault) Get(ctx context.Context, key string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return v.store.Get(key)
+}
+func (v mygoSecretVault) Set(ctx context.Context, key string, value []byte) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err = a.Controller().LoginWith(loginCtx, service.Login)
-	cancel()
-	win.Close()
-	a.clearLoginWindow(win)
-	return err
-}
-
-func (a *App) clearLoginWindow(win *mygo.Window) {
-	a.loginMu.Lock()
-	if a.loginWindow == win {
-		a.loginWindow = nil
-		a.loginCancel = nil
+	if strings.ContainsRune(key, 0) {
+		return errors.New("invalid credential key")
 	}
-	a.loginMu.Unlock()
+	return v.store.Set(key, value)
+}
+func (v mygoSecretVault) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return v.store.Delete(key)
 }

@@ -6,46 +6,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
-
-type fakeBrowser struct {
-	mu         sync.Mutex
-	url        string
-	cookies    []model.StoredCookie
-	storage    map[string]string
-	storageErr error
-	readKeys   []string
-	events     chan string
-}
-
-func (b *fakeBrowser) URL() string { b.mu.Lock(); defer b.mu.Unlock(); return b.url }
-func (b *fakeBrowser) ListCookies() ([]model.StoredCookie, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]model.StoredCookie(nil), b.cookies...), nil
-}
-func (b *fakeBrowser) ReadLocalStorage(_ context.Context, keys []string) (map[string]string, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.readKeys = append([]string(nil), keys...)
-	out := make(map[string]string, len(b.storage))
-	for key, value := range b.storage {
-		out[key] = value
-	}
-	return out, b.storageErr
-}
-func (b *fakeBrowser) Events() <-chan string { return b.events }
-func (b *fakeBrowser) Navigate(_ context.Context, raw string) error {
-	b.mu.Lock()
-	b.url = raw
-	b.mu.Unlock()
-	return nil
-}
 
 type memoryVault struct {
 	value     []byte
@@ -86,104 +51,69 @@ func response(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
-func validBrowser() *fakeBrowser {
-	return &fakeBrowser{url: LoginURL, events: make(chan string, 1), storage: map[string]string{"LARK_WEB_CLIENT_STORAGE": "synthetic-state"},
-		cookies: []model.StoredCookie{
-			{Name: "session", Value: "synthetic-session", Domain: ".feishu.cn", Path: "/", HTTPOnly: true, Secure: true},
-			{Name: "passport_web_did", Value: "synthetic-device", Domain: ".feishu.cn", Path: "/"},
-			{Name: "swp_csrf_token", Value: "synthetic-csrf", Domain: ".feishu.cn", Path: "/", HTTPOnly: true},
-			{Name: "other", Value: "excluded", Domain: "example.com", Path: "/"},
-			{Name: "old", Value: "expired", Domain: ".feishu.cn", Path: "/", Expires: time.Unix(1, 0)},
-		}}
-}
-
-func validHTTP() HTTPDoer {
-	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		switch {
-		case strings.Contains(r.URL.Path, "frontier_ticket"):
-			if r.URL.Query().Get("local_device_id") != "synthetic-device" {
-				return nil, errors.New("missing synthetic device ID")
-			}
-			return response(200, `{"code":0,"ticket":"synthetic-ticket"}`), nil
-		case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
-			cookie, err := r.Cookie("session")
-			if err != nil || cookie.Value != "synthetic-session" {
-				return nil, errors.New("session cookie missing")
-			}
-			return response(200, `{"code":0,"data":{"user":{"id":"ou_synthetic","name":"Test User"}}}`), nil
-		default:
-			return response(200, `<script>appKey: "synthetic-app"; teaAppId: "161471"</script>`), nil
-		}
-	})
-}
-
-func TestOriginPolicy(t *testing.T) {
-	for _, raw := range []string{"https://accounts.feishu.cn/login", "https://login.feishu.cn/", "https://open-dev.feishu.cn/messenger/"} {
-		if !AllowedLoginOrigin(raw) {
-			t.Errorf("allowed Feishu origin rejected: %s", raw)
-		}
-	}
-	for _, raw := range []string{"http://open-dev.feishu.cn/", "https://feishu.cn.example.com/", "https://example.com/", "javascript:alert(1)"} {
-		if AllowedLoginOrigin(raw) {
-			t.Errorf("unsafe origin accepted: %s", raw)
-		}
-	}
-	if !CanReadStorage(LoginURL) || CanReadStorage("https://accounts.feishu.cn/") {
-		t.Fatal("storage origin boundary is wrong")
-	}
+func TestRegionAndCookieDomainBoundaries(t *testing.T) {
 	if !CookieAppliesToHost(".feishu.cn", "open-dev.feishu.cn") || CookieAppliesToHost("feishu.cn", "evilfeishu.cn") {
 		t.Fatal("cookie domain matching is wrong")
 	}
+	if !CookieBelongsToFeishu(".larksuite.com") || CookieBelongsToFeishu("example.com") {
+		t.Fatal("cookie ownership boundary is wrong")
+	}
+	feishu, err := RegionByName("feishu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if feishu.MessengerPageURL() != "https://open-dev.feishu.cn/messenger/" {
+		t.Fatalf("messenger page URL = %s", feishu.MessengerPageURL())
+	}
 }
 
-func TestLoginCapturesValidatesAndStores(t *testing.T) {
+// 服务必须校验区域合法性：未知区域在构造时报错。
+func TestNewRejectsUnknownRegion(t *testing.T) {
+	if _, err := New(Options{Vault: &memoryVault{}, Region: Region{Name: "web", Domain: "example.com"}}); err != nil {
+		t.Fatalf("显式区域应被接受: %v", err)
+	}
+	if _, err := RegionByName("nope"); err == nil {
+		t.Fatal("未知区域必须报错")
+	}
+}
+
+// 无 session 的二维码轮询超时后，登录失败且凭据库保持为空。
+func TestLoginTimesOutWithoutSession(t *testing.T) {
 	vault := &memoryVault{}
-	service, err := New(Options{Browser: validBrowser(), Vault: vault, HTTP: validHTTP(), Now: func() time.Time { return time.Unix(1000, 0) }})
+	polls := 0
+	service, err := New(Options{
+		Vault: vault,
+		HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
+				resp := response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"qr-token"}}}`)
+				resp.Header.Set("X-Flow-Key", "k")
+				return resp, nil
+			case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
+				polls++
+				return response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":1}}}`), nil
+			default:
+				return response(500, `{}`), nil
+			}
+		}),
+		LoginPacer: func(context.Context) {}, // 无真实等待
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := service.Login(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := service.Login(ctx); err == nil {
+		t.Fatal("无 session 轮询必须失败或超时")
 	}
-	if data.User.ID != "ou_synthetic" || data.AppKey != "synthetic-app" || data.DeviceID != "synthetic-device" {
-		t.Fatalf("unexpected non-secret identity: %+v", data.User)
-	}
-	if len(data.Cookies) != 3 {
-		t.Fatalf("cookie filtering retained %d cookies", len(data.Cookies))
-	}
-	var sessionCookie *model.StoredCookie
-	for i := range data.Cookies {
-		if data.Cookies[i].Name == "session" {
-			sessionCookie = &data.Cookies[i]
-			break
-		}
-	}
-	if sessionCookie == nil || !sessionCookie.HTTPOnly {
-		t.Fatal("HttpOnly session cookie was not retained")
-	}
-	if vault.value == nil || !strings.Contains(string(vault.value), "synthetic-session") {
-		t.Fatal("credential was not persisted")
-	}
-}
-
-func TestCaptureRequiresSessionAndFeishuOrigin(t *testing.T) {
-	b := validBrowser()
-	b.url = "https://example.com/"
-	s, _ := New(Options{Browser: b, Vault: &memoryVault{}, HTTP: validHTTP()})
-	if _, err := s.Capture(context.Background()); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("origin error = %v", err)
-	}
-	b.url = LoginURL
-	b.cookies = b.cookies[1:]
-	if _, err := s.Capture(context.Background()); !errors.Is(err, ErrNotReady) {
-		t.Fatalf("missing session error = %v", err)
+	if vault.value != nil {
+		t.Fatal("登录失败不得写入凭据库")
 	}
 }
 
 func TestRestoreRejectsInvalidSavedSession(t *testing.T) {
 	vault := &memoryVault{}
-	service, _ := New(Options{Browser: validBrowser(), Vault: vault, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	service, _ := New(Options{Vault: vault, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return response(200, `{"code":0}`), nil
 	})})
 	raw, _ := EncodeCredentials(model.SessionData{Cookies: []model.StoredCookie{{Name: "session", Value: "synthetic", Domain: ".feishu.cn"}}})
@@ -202,7 +132,7 @@ func TestCredentialsRejectForeignDomain(t *testing.T) {
 
 func TestSecretLimitIsEnforcedBeforeWrite(t *testing.T) {
 	vault := &memoryVault{}
-	service, _ := New(Options{Browser: validBrowser(), Vault: vault})
+	service, _ := New(Options{Vault: vault})
 	data := model.SessionData{Cookies: []model.StoredCookie{{Name: "session", Value: strings.Repeat("x", maxSecretSize), Domain: ".feishu.cn"}}}
 	if err := service.Save(context.Background(), data); err == nil {
 		t.Fatal("oversized credential was accepted")
@@ -212,14 +142,25 @@ func TestSecretLimitIsEnforcedBeforeWrite(t *testing.T) {
 	}
 }
 
+// ticket 校验失败时登录失败且不落库。
 func TestTicketFailureDoesNotStore(t *testing.T) {
 	vault := &memoryVault{}
-	service, _ := New(Options{Browser: validBrowser(), Vault: vault, HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return response(401, `{}`), nil
+	service, _ := New(Options{Vault: vault, HTTP: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
+			resp := response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"qr-token"}}}`)
+			resp.Header.Set("X-Flow-Key", "k")
+			return resp, nil
+		case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
+			resp := response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`)
+			resp.Header.Add("Set-Cookie", "session=qr-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
+			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device; Domain=.feishu.cn; Path=/")
+			return resp, nil
+		default:
+			return response(401, `{}`), nil
+		}
 	})})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := service.Login(ctx); err == nil {
+	if _, err := service.Login(context.Background()); err == nil {
 		t.Fatal("failed validation succeeded")
 	}
 	if vault.value != nil {

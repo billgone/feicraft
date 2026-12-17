@@ -51,33 +51,6 @@ func (v *memoryVault) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-type loginBrowser struct {
-	events chan string
-	url    string
-}
-
-func newLoginBrowser() *loginBrowser {
-	b := &loginBrowser{events: make(chan string, 1), url: "about:blank"}
-	b.events <- "ready"
-	return b
-}
-func (b *loginBrowser) URL() string { return b.url }
-func (b *loginBrowser) Navigate(_ context.Context, raw string) error {
-	b.url = raw
-	return nil
-}
-func (b *loginBrowser) ListCookies() ([]model.StoredCookie, error) {
-	return []model.StoredCookie{
-		{Name: "session", Value: "fake-session", Domain: ".feishu.cn", Path: "/messenger/", Secure: true, HTTPOnly: true},
-		{Name: "passport_web_did", Value: "fake-device", Domain: ".feishu.cn", Path: "/messenger/", Secure: true, HTTPOnly: true},
-		{Name: "swp_csrf_token", Value: "fake-csrf", Domain: ".feishu.cn", Path: "/messenger/", Secure: true, HTTPOnly: true},
-	}, nil
-}
-func (b *loginBrowser) ReadLocalStorage(context.Context, []string) (map[string]string, error) {
-	return nil, nil
-}
-func (b *loginBrowser) Events() <-chan string { return b.events }
-
 type routeHTTP struct {
 	base       *httptest.Server
 	sendMu     sync.Mutex
@@ -91,7 +64,7 @@ func (h *routeHTTP) Do(req *http.Request) (*http.Response, error) {
 	u.Scheme = "http"
 	u.Host = strings.TrimPrefix(h.base.URL, "http://")
 	clone.URL = &u
-	if req.Method == http.MethodPost {
+	if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/im/gateway/") {
 		body, err := io.ReadAll(req.Body)
 		if err != nil {
 			return nil, err
@@ -150,6 +123,31 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 	t.Helper()
 	g := &fakeGateway{connected: make(chan struct{}), closed: make(chan struct{})}
 	mux := http.NewServeMux()
+	// 二维码扫码登录端点：init 返回令牌，轮询立即成功并经 Set-Cookie 下发会话。
+	mux.HandleFunc("/accounts/qrlogin/init", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Header.Get("X-App-Id") != "1" {
+			t.Errorf("unexpected QR init request: %s x-app-id=%q", r.Method, r.Header.Get("X-App-Id"))
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("X-Flow-Key", "fake-flow")
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
+			"next_step": "qr_login_polling", "step_info": map[string]any{"token": "fake-qr-token"},
+		}})
+	})
+	mux.HandleFunc("/accounts/qrlogin/polling", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Flow-Key") != "fake-flow" {
+			t.Errorf("QR polling without flow key: %q", r.Header.Get("X-Flow-Key"))
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Add("Set-Cookie", "session=fake-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
+		w.Header().Add("Set-Cookie", "passport_web_did=fake-device; Domain=.feishu.cn; Path=/; Secure")
+		w.Header().Add("Set-Cookie", "swp_csrf_token=fake-csrf; Domain=.feishu.cn; Path=/; Secure")
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
+			"next_step": "qr_login_polling", "step_info": map[string]any{"status": 0},
+		}})
+	})
 	mux.HandleFunc("/suite/passport/frontier_ticket/", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("local_device_id"); got != "fake-device" {
 			t.Errorf("ticket device ID = %q", got)
@@ -272,7 +270,7 @@ func wireBytes(field int, value []byte) []byte {
 
 func TestMissingVaultSessionRestoresSignedOut(t *testing.T) {
 	g := newFakeGateway(t)
-	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: newMemoryVault(), HTTP: g.http})
+	service, err := auth.New(auth.Options{Vault: newMemoryVault(), HTTP: g.http})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +288,7 @@ func TestMissingVaultSessionRestoresSignedOut(t *testing.T) {
 func TestRestoreStateWithFakeVaultAndHTTPGateway(t *testing.T) {
 	g := newFakeGateway(t)
 	vault := newMemoryVault()
-	service, err := auth.New(auth.Options{Browser: newLoginBrowser(), Vault: vault, HTTP: g.http})
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,8 +313,7 @@ func TestRestoreStateWithFakeVaultAndHTTPGateway(t *testing.T) {
 func TestLoginReceiveSendDisconnectAndCloseE2E(t *testing.T) {
 	g := newFakeGateway(t)
 	vault := newMemoryVault()
-	browser := newLoginBrowser()
-	service, err := auth.New(auth.Options{Browser: browser, Vault: vault, HTTP: g.http})
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
 	if err != nil {
 		t.Fatal(err)
 	}
