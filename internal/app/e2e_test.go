@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"encoding/json"
 	"io"
@@ -19,6 +21,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
@@ -114,6 +117,11 @@ type gatewayConfig struct {
 	sendHTTPStatus int      // 非 0 时发送接口返回该状态码，用于发送失败场景
 	extraPushes    [][]byte // 在首条文本消息前推送的额外帧，用于非文本/未知消息场景
 	dropAfterPush  bool     // 推送首条文本后立即异常关闭连接，用于重连场景
+	// pullBySids / pullByIds 分别接管 X-Command=12001（按 sid 补拉包）与
+	// X-Command=8（按 id 补拉消息）的网关响应；入参是请求信封字节，返回
+	// 响应信封字节。nil 时收到对应命令按意外请求报错。
+	pullBySids func(body []byte) []byte
+	pullByIds  func(body []byte) []byte
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
@@ -164,43 +172,65 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		_, _ = io.WriteString(w, `<script>var config = {appKey:"fake-app", teaAppId:"161471"};</script>`)
 	})
 	mux.HandleFunc("/im/gateway/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.Header.Get("X-Command") != "5" {
-			t.Errorf("unexpected send request: %s command=%q", r.Method, r.Header.Get("X-Command"))
+		if r.Method != http.MethodPost {
+			t.Errorf("unexpected gateway request: %s command=%q", r.Method, r.Header.Get("X-Command"))
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if cfg.sendHTTPStatus != 0 {
-			http.Error(w, "send rejected", cfg.sendHTTPStatus)
-			return
-		}
 		body, _ := io.ReadAll(r.Body)
-		packet, err := proto.ParsePacket(body)
-		if err != nil {
-			t.Errorf("invalid outgoing packet: %v", err)
-		} else if packet.Command != proto.CommandPutMessage {
-			t.Errorf("unexpected command %d", packet.Command)
-		} else {
-			// 断言改为生成类型解码：富文本必须在官方 schema 的字段 14。
-			var req pbmessages.PutMessageRequest
-			if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
-				t.Errorf("decode PutMessageRequest: %v", uerr)
+		switch r.Header.Get("X-Command") {
+		case "5":
+			if cfg.sendHTTPStatus != 0 {
+				http.Error(w, "send rejected", cfg.sendHTTPStatus)
+				return
+			}
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("invalid outgoing packet: %v", err)
+			} else if packet.Command != proto.CommandPutMessage {
+				t.Errorf("unexpected command %d", packet.Command)
 			} else {
-				rich := req.GetContent().GetRichText()
-				if rich == nil {
-					t.Errorf("PutMessageRequest 缺少 content.rich_text")
-				} else if rich.GetInnerText() != "fake-reply" {
-					t.Errorf("rich_text.inner_text = %q", rich.GetInnerText())
-				}
-				if req.GetContent().GetTitle() != "" {
-					t.Errorf("title 槽位应留空，实际 %q", req.GetContent().GetTitle())
-				}
-				if req.GetChatId() != "oc_chat" {
-					t.Errorf("chat_id = %q", req.GetChatId())
+				// 断言改为生成类型解码：富文本必须在官方 schema 的字段 14。
+				var req pbmessages.PutMessageRequest
+				if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+					t.Errorf("decode PutMessageRequest: %v", uerr)
+				} else {
+					rich := req.GetContent().GetRichText()
+					if rich == nil {
+						t.Errorf("PutMessageRequest 缺少 content.rich_text")
+					} else if rich.GetInnerText() != "fake-reply" {
+						t.Errorf("rich_text.inner_text = %q", rich.GetInnerText())
+					}
+					if req.GetContent().GetTitle() != "" {
+						t.Errorf("title 槽位应留空，实际 %q", req.GetContent().GetTitle())
+					}
+					if req.GetChatId() != "oc_chat" {
+						t.Errorf("chat_id = %q", req.GetChatId())
+					}
 				}
 			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(putMessageResponse("om_confirmed"))
+		case "12001":
+			if cfg.pullBySids == nil {
+				t.Errorf("场景未配置 12001 补拉响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.pullBySids(body))
+		case "8":
+			if cfg.pullByIds == nil {
+				t.Errorf("场景未配置 cmd 8 补拉响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.pullByIds(body))
+		default:
+			t.Errorf("unexpected gateway command %q", r.Header.Get("X-Command"))
+			http.Error(w, "bad request", http.StatusBadRequest)
 		}
-		w.Header().Set("Content-Type", "application/x-protobuf")
-		_, _ = w.Write(putMessageResponse("om_confirmed"))
 	})
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("ticket"); got != "fake-ticket" {
@@ -421,4 +451,240 @@ func waitState(t *testing.T, c *uimodel.Controller, predicate func(uimodel.State
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("state condition not reached: %+v", c.State())
+}
+
+// ---------- P0 接收路径场景夹具 ----------
+//
+// 以下夹具独立构造合成推送：cmd 6 文本推送沿用文件内手写 wire 助手
+// （wireBytes/wireVarint），信封沿用 proto.WrapFrame；补拉响应用生成
+// 类型构造，与实现互为对照。
+
+// buildTextPush 构造带自定义文本的 P2P 文本推送（cmd 6 payload）。
+func buildTextPush(id, sender, text string) []byte {
+	content := wireBytes(1, []byte(text))
+	message := wireBytes(1, []byte(id))
+	message = append(message, wireVarint(2, proto.MessageText)...)
+	message = append(message, wireBytes(3, []byte(sender))...)
+	message = append(message, wireVarint(4, 1)...)
+	message = append(message, wireBytes(5, content)...)
+	message = append(message, wireBytes(10, []byte("oc_chat"))...)
+	message = append(message, wireVarint(46, proto.ChatP2P)...)
+	entry := wireBytes(1, []byte(id))
+	entry = append(entry, wireBytes(2, message)...)
+	return wireBytes(1, entry)
+}
+
+// compressedPushFrame 构造压缩推送帧：帧 payload 是 Packet 信封（含
+// payload_type/cmd/payload），信封整体按指定编码压缩，模拟 accept_encoding
+// =gzip 下服务端的压缩推送。
+func compressedPushFrame(t *testing.T, encoding, sid string, pushPayload []byte) []byte {
+	t.Helper()
+	packet := proto.MarshalPacket(proto.Packet{SID: sid, PayloadType: proto.PayloadPB,
+		Command: proto.CommandPush, Payload: pushPayload})
+	var buf bytes.Buffer
+	var w io.WriteCloser
+	switch encoding {
+	case "gzip":
+		w = gzip.NewWriter(&buf)
+	case "zlib":
+		w = zlib.NewWriter(&buf)
+	default:
+		t.Fatalf("不支持的压缩编码 %q", encoding)
+	}
+	if _, err := w.Write(packet); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	frame := proto.Frame{PayloadEncoding: encoding, PayloadType: "pb", Payload: buf.Bytes()}
+	return proto.MarshalFrame(frame)
+}
+
+// pullPacketsResponse 构造 cmd 12001 响应信封：sid → 内层 Packet 映射。
+func pullPacketsResponse(t *testing.T, packets map[string]*pbimproto.Packet) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(&pbimproto.PullPacketsBySidsResponse{Packets: packets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+		Command: proto.CommandPullPacketsBySids, Payload: payload})
+}
+
+// pullMessagesResponse 构造 cmd 8 响应信封：消息 id → Message 映射。
+func pullMessagesResponse(t *testing.T, messages map[string]*pbentities.Message) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(&pbmessages.PullMessagesByIdsResponse{Messages: messages})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+		Command: proto.CommandPullMessagesByIds, Payload: payload})
+}
+
+// batchCopyPush 构造 cmd 134 推送 payload：id 列表 + 内联最后一条消息
+// （feed_card 为 proto2 required，必须携带）。
+func batchCopyPush(t *testing.T, ids []int64, last *pbentities.Message) []byte {
+	t.Helper()
+	push := pbmessages.PushBatchCopyMessages{
+		MessageIds:  ids,
+		FeedCard:    &pbentities.FeedCard{Id: goproto.String("card-batch"), Type: pbentities.FeedCard_CHAT.Enum()},
+		LastMessage: last,
+	}
+	payload, err := goproto.Marshal(&push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+// scenarioMessageFixture 用生成类型构造一条 P2P 文本消息实体。
+func scenarioMessageFixture(t *testing.T, id, text string, position int32) *pbentities.Message {
+	t.Helper()
+	rich := &pbentities.RichText{
+		ElementIds: []string{"element-1"},
+		InnerText:  goproto.String(text),
+		Elements: &pbentities.RichTextElements{
+			Dictionary: map[string]*pbentities.RichTextElement{
+				"element-1": {Tag: pbentities.RichTextElement_TEXT.Enum(), Property: []byte(text)},
+			},
+		},
+	}
+	content, err := goproto.Marshal(&pbentities.TextContent{RichText: rich})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &pbentities.Message{
+		Id:         goproto.String(id),
+		Type:       pbentities.Message_TEXT.Enum(),
+		FromId:     goproto.String("ou_peer"),
+		CreateTime: goproto.Int64(1),
+		Content:    content,
+		ChatId:     goproto.String("oc_chat"),
+		Position:   goproto.Int32(position),
+		ChatType:   pbentities.Message_P2P.Enum(),
+	}
+}
+
+// loginAndConnect 场景公共前置：登录、连接并等待已连接。
+func loginAndConnect(t *testing.T, cfg gatewayConfig) (*fakeGateway, *uimodel.Controller) {
+	t.Helper()
+	g := newFakeGatewayWith(t, cfg)
+	vault := newMemoryVault()
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session model.SessionData) (uimodel.Client, error) {
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http,
+				Dial:       localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"},
+				GatewayURL: g.server.URL + "/im/gateway/"})
+		},
+	})
+	t.Cleanup(func() { _ = controller.Close() })
+	if err := controller.Login(context.Background()); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if err := controller.Connect(context.Background()); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool { return s.Connection == model.Connected })
+	return g, controller
+}
+
+// 压缩推送必须解压后进入控制器会话记录：gzip 与 zlib 各一条。
+func TestFakeGatewayDecodesCompressedPushes(t *testing.T) {
+	cfg := gatewayConfig{
+		extraPushes: [][]byte{
+			compressedPushFrame(t, "gzip", "sid-e2e-gz", buildTextPush("om_gzip", "ou_peer", "压缩-您好")),
+			compressedPushFrame(t, "zlib", "sid-e2e-zl", buildTextPush("om_zlib", "ou_peer", "压缩-再见")),
+		},
+	}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		return strings.Contains(s.Transcript, "ou_peer: 压缩-您好") && strings.Contains(s.Transcript, "ou_peer: 压缩-再见")
+	})
+}
+
+// cmd 6000 sid-only 推送：客户端应按 sid 经 cmd 12001 补拉出完整 cmd 6 包。
+func TestFakeGatewayPullsPacketsForSidOnlyPush(t *testing.T) {
+	var pulledSids []string
+	var pullMu sync.Mutex
+	frame := proto.WrapFrame(proto.Packet{SID: "sid-e2e-6000", PayloadType: proto.PayloadPB,
+		Command: proto.CommandPushSid, CompactedSids: []int64{9001}}, time.Unix(1, 0))
+	cfg := gatewayConfig{
+		extraPushes: [][]byte{frame},
+		pullBySids: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("12001 请求信封解不开: %v", err)
+				return nil
+			}
+			var req pbimproto.PullPacketsBySidsRequest
+			if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+				t.Errorf("12001 请求载荷解不开: %v", uerr)
+				return nil
+			}
+			pullMu.Lock()
+			pulledSids = req.GetSids()
+			pullMu.Unlock()
+			inner := pbimproto.Packet{PayloadType: pbimproto.PayloadType(1).Enum(),
+				Cmd:     pbimproto.Command(proto.CommandPush).Enum(),
+				Payload: buildTextPush("om_by_sid", "ou_peer", "sid补拉-您好")}
+			return pullPacketsResponse(t, map[string]*pbimproto.Packet{"9001": &inner})
+		},
+	}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		return strings.Contains(s.Transcript, "ou_peer: sid补拉-您好")
+	})
+	pullMu.Lock()
+	defer pullMu.Unlock()
+	if strings.Join(pulledSids, ",") != "sid-e2e-6000,9001" {
+		t.Fatalf("12001 补拉 sids = %v, want [sid-e2e-6000 9001]", pulledSids)
+	}
+}
+
+// cmd 134 逐条转发批量推送：内联最后一条，其余按 id 补拉，按 position 升序送达。
+func TestFakeGatewaySurfacesBatchCopyPush(t *testing.T) {
+	var pulledIDs []string
+	var pullMu sync.Mutex
+	payload := batchCopyPush(t, []int64{88, 87}, scenarioMessageFixture(t, "88", "转发-后条", 2))
+	frame := proto.WrapFrame(proto.Packet{SID: "sid-e2e-134", PayloadType: proto.PayloadPB,
+		Command: proto.CommandPushBatchCopy, Payload: payload}, time.Unix(1, 0))
+	cfg := gatewayConfig{
+		extraPushes: [][]byte{frame},
+		pullByIds: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 8 请求信封解不开: %v", err)
+				return nil
+			}
+			var req pbmessages.PullMessagesByIdsRequest
+			if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+				t.Errorf("cmd 8 请求载荷解不开: %v", uerr)
+				return nil
+			}
+			pullMu.Lock()
+			pulledIDs = req.GetMessageIds()
+			pullMu.Unlock()
+			return pullMessagesResponse(t, map[string]*pbentities.Message{
+				"87": scenarioMessageFixture(t, "87", "转发-前条", 1),
+			})
+		},
+	}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		atFirst := strings.Index(s.Transcript, "ou_peer: 转发-前条")
+		atLast := strings.Index(s.Transcript, "ou_peer: 转发-后条")
+		return atFirst >= 0 && atLast > atFirst
+	})
+	pullMu.Lock()
+	defer pullMu.Unlock()
+	if strings.Join(pulledIDs, ",") != "87" {
+		t.Fatalf("cmd 8 补拉 ids = %v, want [87]（内联的 88 不重复拉）", pulledIDs)
+	}
 }
