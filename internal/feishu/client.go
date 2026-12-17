@@ -65,6 +65,9 @@ type Options struct {
 	HeartbeatInterval time.Duration
 	ReconnectDelay    time.Duration
 	MaxReconnectDelay time.Duration
+	// OnConnected 在每次成功进入 Connected 后异步触发，包含内部重连。
+	// 回调不得依赖同步返回；传 nil 时保持原有行为。
+	OnConnected func()
 }
 
 type Client struct {
@@ -79,6 +82,7 @@ type Client struct {
 	heartbeatInterval time.Duration
 	reconnectDelay    time.Duration
 	maxReconnectDelay time.Duration
+	onConnected       func()
 
 	mu      sync.Mutex
 	writeMu sync.Mutex
@@ -130,6 +134,7 @@ func New(opts Options) (*Client, error) {
 		messages: make(chan model.Message, opts.MessageBuffer), state: model.Disconnected,
 		gatewayURL: opts.GatewayURL, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
+		onConnected: opts.OnConnected,
 	}, nil
 }
 
@@ -274,6 +279,10 @@ func (c *Client) runOnce(ctx context.Context) error {
 	c.mu.Unlock()
 	defer c.closeConn()
 	c.setState(model.Connected)
+	if c.onConnected != nil {
+		// 补收可能进行网络等待；绝不能占用 WS 读循环。
+		go c.onConnected()
+	}
 	conn.SetReadLimit(maxFrameBytes + 1)
 
 	writeCtx, cancel := context.WithCancel(ctx)
