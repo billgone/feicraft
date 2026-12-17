@@ -138,6 +138,7 @@ type Controller struct {
 
 	catchupCancel context.CancelFunc
 	catchupClient Client
+	catchupWG     sync.WaitGroup
 	downAt        time.Time
 
 	mu         sync.Mutex
@@ -711,6 +712,7 @@ func (c *Controller) ConnectionReady(client Client) {
 	c.catchupCancel = cancel
 	c.catchupClient = client
 	accountID, generation, downAt := c.accountID, c.generation, c.downAt
+	c.catchupWG.Add(1)
 	go c.coordinateCatchup(ctx, client, accountID, generation, downAt)
 }
 
@@ -719,6 +721,7 @@ func (c *Controller) catchupCurrentLocked(client Client, accountID string, gener
 }
 
 func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accountID string, generation uint64, downAt time.Time) {
+	defer c.catchupWG.Done()
 	catchup, ok := client.(CatchupClient)
 	if !ok || c.store == nil {
 		return
@@ -748,7 +751,7 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 			}
 		}
 		var result *feishu.CatchUpResult
-		if err == nil {
+		if err == nil && ctx.Err() == nil {
 			result, err = catchup.CatchUp(ctx, input, opts)
 		}
 		c.mu.Lock()
@@ -782,6 +785,10 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 			case <-timer.C:
 			}
 		} else if err := opts.Sleep(ctx, delay); err != nil {
+			return
+		}
+		// 注入的退避实现可能在取消后仍返回 nil；每轮重新检查，不能继续存储查询或补收。
+		if ctx.Err() != nil {
 			return
 		}
 		delay = min(delay*2, opts.MaxBackoff)

@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,13 @@ type catchupChat struct {
 	err     error
 	inputs  chan feishu.CatchUpInput
 	started chan struct{}
+}
+
+// catchupStore 模拟已取消上下文仍可完成的存储查询；取消不能依赖存储层代为拒绝请求。
+type catchupStore struct{ store.MessageStore }
+
+func (s catchupStore) RecentChats(context.Context, string, int) ([]store.Chat, error) {
+	return s.MessageStore.RecentChats(context.Background(), "ou_self", 100)
 }
 
 func newCatchupChat() *catchupChat {
@@ -82,20 +90,25 @@ func TestCatchupRetriesAndCancellationIsGenerationSafe(t *testing.T) {
 	oldClient.state = coremodel.Connected
 	oldClient.err = errors.New("temporary")
 	sleeps := make(chan time.Duration, 4)
+	resumeSleep := make(chan struct{})
+	releaseSleep := sync.OnceFunc(func() { close(resumeSleep) })
+	defer releaseSleep()
 	opts := feishu.DefaultCatchupOptions()
 	opts.MaxAttempts = 1
 	opts.Sleep = func(ctx context.Context, d time.Duration) error {
 		select {
 		case sleeps <- d:
-			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+		// 强制让取消发生在退避函数返回之前，避免依赖 goroutine 调度运气。
+		<-resumeSleep
+		return nil
 	}
 	controller := NewController(ControllerConfig{
 		Authenticator: &fakeAuth{data: validSession()},
 		NewClient:     func(coremodel.SessionData) (Client, error) { return oldClient, nil },
-		Store:         newRecordingStore(t),
+		Store:         catchupStore{newRecordingStore(t)},
 		Catchup:       opts,
 	})
 	defer controller.Close()
@@ -110,6 +123,8 @@ func TestCatchupRetriesAndCancellationIsGenerationSafe(t *testing.T) {
 	}
 	controller.Disconnect()
 	<-oldClient.inputs
+	releaseSleep()
+	controller.catchupWG.Wait()
 	select {
 	case <-oldClient.inputs:
 		t.Fatal("取消后仍发起新一轮补收")
