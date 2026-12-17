@@ -14,7 +14,7 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 - 二进制：`feicraft`，Windows 为 `feicraft.exe`
 - MyGo：`github.com/egoist/mygo v0.11.1`
 - 依赖：`go.mod`、`go.sum`、`vendor/` 同步并提交；构建和测试使用 `-mod=vendor`；禁止本地 `replace`
-- 核心聊天、联系人、会话界面使用 MyGo 原生 UI；WebView 默认只用于登录，后续复杂模块必须先评审
+- 核心聊天、联系人、会话界面与登录窗口全部使用 MyGo 原生 UI；登录为二维码扫码 + 轮询单一方案（原生二维码窗口，不用 WebView），后续复杂模块如需引入 WebView 必须先评审
 
 ## 2. 文档闭环
 
@@ -55,7 +55,7 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 - 禁止固定 `sleep`、真实飞书、真实凭据和真实用户目录；
 - `ui.Render` 只能作为渲染冒烟，不能替代交互 E2E。
 
-无画面后端不能创建真实 WebView。登录 UI E2E 使用注入的假登录处理器；真实 WebView 另做受控桌面冒烟，并明确覆盖边界。
+无画面后端不能创建真实窗口。登录窗口 E2E 通过注入的假窗口工厂捕获生产登录会话展示器，用 `ui.Tester` 挂载登录视图并点击取消，底层登录走真实认证服务加脚本化假 HTTP，轮询等待通过手动节奏显式 `Poll()` 放行；真实登录窗口另做受控桌面冒烟，并明确覆盖边界。
 
 ## 5. Python 构建入口
 
