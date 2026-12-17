@@ -361,8 +361,9 @@ type scanner interface{ Scan(...any) error }
 func scanMessage(sc scanner) (Message, bool, error) {
 	var row Message
 	var content, created, received, updated, media sql.NullString
+	var atMe, stale, isSelf boolScanner
 	err := sc.Scan(&row.AccountID, &row.ChatID, &row.MessageID, &row.SenderID, &row.MessageType, &row.TextSummary, &content,
-		&row.Position, &row.RootID, &row.ParentID, &row.ThreadID, &row.Status, new(boolScanner), &row.Origin, new(boolScanner), new(boolScanner), &created, &received, &updated, &media)
+		&row.Position, &row.RootID, &row.ParentID, &row.ThreadID, &row.Status, &atMe, &row.Origin, &stale, &isSelf, &created, &received, &updated, &media)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Message{}, false, nil
 	}
@@ -370,6 +371,7 @@ func scanMessage(sc scanner) (Message, bool, error) {
 		return Message{}, false, err
 	}
 	row.ContentJSON, row.MediaJSON = content.String, media.String
+	row.AtMe, row.Stale, row.IsSelf = atMe.value, stale.value, isSelf.value
 	row.CreatedAt, _ = time.Parse(time.RFC3339Nano, created.String)
 	row.ReceivedAt, _ = time.Parse(time.RFC3339Nano, received.String)
 	row.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated.String)

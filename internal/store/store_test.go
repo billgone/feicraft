@@ -50,6 +50,27 @@ func mustAppend(t *testing.T, s MessageStore, rows ...Message) []AppendResult {
 	return results
 }
 
+func TestMessageBooleanFlagsRoundTrip(t *testing.T) {
+	s, _ := openTestStore(t)
+	row := testMessage("ou_self", "oc_a", "om_sent", 1)
+	row.SenderID = "ou_self"
+	row.Origin = OriginSent
+	row.IsSelf = true
+	row.AtMe = true
+	row.Stale = true
+	result, err := s.Append(context.Background(), row)
+	if err != nil || result.Error != nil || !result.Inserted {
+		t.Fatalf("追加 = %+v, %v", result, err)
+	}
+	got, ok, err := s.GetMessage(context.Background(), row.AccountID, row.ChatID, row.MessageID)
+	if err != nil || !ok {
+		t.Fatalf("读取存在性 = %v, %v", ok, err)
+	}
+	if !got.IsSelf || !got.AtMe || !got.Stale {
+		t.Fatalf("布尔标记往返丢失: IsSelf=%v AtMe=%v Stale=%v", got.IsSelf, got.AtMe, got.Stale)
+	}
+}
+
 func TestMigrationsWALAndReopen(t *testing.T) {
 	s, path := openTestStore(t)
 	if got := s.SchemaVersion(); got != schemaVersion {
