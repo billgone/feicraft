@@ -10,7 +10,8 @@
 - [迭代 001 设计](../docs/design/iter-001-engineering-standardization.md)
 - [工程规范](../docs/spec/engineering.md)
 - [测试规范](../docs/spec/testing.md)
-- [实施计划](../docs/plan/iter-001-engineering-standardization.md)
+- [迭代 001 实施计划](../docs/plan/iter-001-engineering-standardization.md)
+- [迭代 002 客户端完整性计划](../docs/plan/iter-002-client-completion.md)
 - 实施报告：`../docs/report/iter-XXX-*.md`
 
 ## 必须遵守
@@ -19,7 +20,7 @@
 2. MyGo 使用 `v0.11.1`；所有依赖通过 vendor 提交，构建和测试使用 `-mod=vendor`，禁止本地 `replace`。
 3. tracked `build.ps1` 已删除；替代入口使用 Python 标准库脚本，支持 windows/amd64、darwin/arm64、linux/amd64。省略参数时构建当前主机平台；全目标构建命令为 `python -I scripts/build.py --target all`（在 app 根目录执行）。
 4. 每个实现任务先写失败测试，再实现；每个阶段必须有确定性 E2E 或产物验收。UI 行为测试使用 MyGo `ui.Tester`，固定时钟并用 `Advance` 推进，禁止真实飞书和固定等待。
-5. 同一时刻最多一个活动子代理；每个子代理只负责一个部分，文件范围不重叠；前一项验收后再交接下一项。
+5. 同一时刻最多两个活动子代理；每个子代理只负责一个部分，文件范围不重叠；前一项验收后再交接下一项。只读调研可与一名写者并行。
 6. 核心聊天、联系人、会话界面与登录窗口全部使用 MyGo 原生 UI；登录为二维码扫码 + 轮询单一方案（桌面为原生二维码窗口，另有 `feicraft login` 无桌面终端登录，均不用 WebView），后续复杂模块如需引入 WebView 必须先评审。
 7. 新增文档、对话、注释和提交信息使用简体中文；既有英文可保留。
 8. 每次迭代必须完成需求、设计、规范、计划、实施报告闭环；规范随代码同步更新。
