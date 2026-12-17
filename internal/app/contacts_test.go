@@ -107,10 +107,10 @@ func (s *contactsPaneService) Contacts(context.Context, contacts.ContactsPageReq
 	s.contactN++
 	return s.page, s.err
 }
-func (s *contactsPaneService) PullDepartmentStructure(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+func (s *contactsPaneService) Department(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
 	return contacts.DepartmentPage{}, nil
 }
-func (s *contactsPaneService) PullVisibleDepartmentStructure(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+func (s *contactsPaneService) VisibleDepartment(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
 	return contacts.DepartmentPage{}, nil
 }
 func (s *contactsPaneService) Search(_ context.Context, request contacts.SearchRequest) (contacts.SearchPage, error) {
@@ -170,4 +170,38 @@ func waitContactsPane(t *testing.T, tester *ui.Tester, ready func() bool) {
 		runtime.Gosched()
 	}
 	t.Fatalf("联系人窗格未达到预期状态: 视图=%v", tester.Texts())
+}
+
+func TestNativeShellMountsContactsAndStartsP2PChat(t *testing.T) {
+	service := &contactsPaneService{page: contacts.ContactsPage{People: []contacts.Person{{ID: "ou_1", Name: "张三"}}}, details: map[string]contacts.Person{"ou_1": {ID: "ou_1", Name: "张三"}}}
+	a, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	a.SetContactsService(service)
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if err := tester.Click("Contacts"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("通讯录") {
+		t.Fatalf("通讯录未挂载到原生壳: %v", tester.Texts())
+	}
+	if err := tester.Click("加载联系人"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool { return service.contactCalls() == 1 })
+	if err := tester.Click("张三"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool {
+		a.contacts.mu.RLock()
+		defer a.contacts.mu.RUnlock()
+		return a.contacts.detail.ID == "ou_1"
+	})
+	if err := tester.Click("发起私聊"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool { return service.startedUser() == "ou_1" })
 }

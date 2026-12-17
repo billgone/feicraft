@@ -14,8 +14,8 @@ import (
 // ContactsService 是原生联系人窗格依赖的最小服务能力。
 type ContactsService interface {
 	Contacts(context.Context, contacts.ContactsPageRequest) (contacts.ContactsPage, error)
-	PullDepartmentStructure(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
-	PullVisibleDepartmentStructure(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
+	Department(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
+	VisibleDepartment(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
 	Search(context.Context, contacts.SearchRequest) (contacts.SearchPage, error)
 	Detail(context.Context, contacts.Person) (contacts.Person, error)
 	StartP2PChat(context.Context, string) (string, error)

@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/contacts"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/notify"
 	"github.com/qiangyt/FeiCraft/internal/store"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
@@ -33,6 +36,8 @@ type Options struct {
 	NewLoginWindow func(app.LoginPresenter) LoginWindow
 	// Store 为可选消息存储；nil 时在 MyGo 用户数据目录打开生产 SQLite。
 	Store store.MessageStore
+	// NewNotifier 允许无画面测试替换原生通知 sink；nil 使用 MyGo 通知。
+	NewNotifier func() (notify.Notifier, error)
 }
 
 // LoginWindow 是登录窗口的受控边界：展示状态变化时刷新，收尾时关闭。
@@ -89,16 +94,26 @@ func New(opts Options) (*App, error) {
 	if clientOptions.HTTP == nil {
 		clientOptions.HTTP = authOptions.HTTP
 	}
-	controller := uimodel.NewController(uimodel.ControllerConfig{
+	gateway := &desktopContactsGateway{}
+	var shell *app.App
+	var controller *uimodel.Controller
+	controller = uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: service,
 		Store:         messageStore,
 		NewClient: func(session coremodel.SessionData) (uimodel.Client, error) {
 			options := clientOptions
 			options.Session = session
-			return feishu.New(options)
+			var client *feishu.Client
+			var err error
+			options.OnConnected = func() { controller.ConnectionReady(client) }
+			client, err = feishu.New(options)
+			if err == nil {
+				gateway.set(client, session.User.ID)
+			}
+			return client, err
 		},
 	})
-	shell, err := app.NewWithController(app.Config{}, controller)
+	shell, err = app.NewWithController(app.Config{}, controller)
 	if err != nil {
 		_ = controller.Close()
 		if ownsStore {
@@ -108,6 +123,35 @@ func New(opts Options) (*App, error) {
 	}
 	a := &App{window: shell, service: service, manualPacing: opts.LoginManualPacing, newLoginWindow: opts.NewLoginWindow, store: messageStore, ownsStore: ownsStore}
 	shell.SetLoginHandler(a.login)
+	newNotifier := opts.NewNotifier
+	if newNotifier == nil {
+		newNotifier = func() (notify.Notifier, error) {
+			return notify.NewMyGo(notify.MyGoOptions{OnClick: func(click notify.Click) error {
+				shell.NotificationClick(click.ID)
+				return nil
+			}})
+		}
+	}
+	sink, err := newNotifier()
+	if err != nil {
+		_ = controller.Close()
+		if ownsStore {
+			_ = messageStore.Close()
+		}
+		return nil, fmt.Errorf("initialize notifications: %w", err)
+	}
+	shell.ConfigureNotifications(notify.NewService(notify.ServiceOptions{Sink: sink}))
+	contactService := contacts.NewService(gateway, storeProfileCache{store: messageStore, account: controller.AccountID}, func(ctx context.Context, userID string) (string, error) {
+		chatID, err := gateway.createP2PChat(ctx, userID)
+		if err != nil {
+			return "", err
+		}
+		if err := controller.OpenChat(chatID, userID); err != nil {
+			return "", err
+		}
+		return chatID, nil
+	})
+	shell.SetContactsService(contactService)
 	return a, nil
 }
 
@@ -242,4 +286,104 @@ func (v mygoSecretVault) Delete(ctx context.Context, key string) error {
 		return err
 	}
 	return v.store.Delete(key)
+}
+
+// desktopContactsGateway 始终委托当前账号的活动协议客户端，避免重连后
+// 通讯录继续使用旧 WS 客户端。
+type desktopContactsGateway struct {
+	mu      sync.RWMutex
+	client  *feishu.Client
+	account string
+}
+
+func (g *desktopContactsGateway) set(client *feishu.Client, account string) {
+	g.mu.Lock()
+	g.client, g.account = client, account
+	g.mu.Unlock()
+}
+
+func (g *desktopContactsGateway) active() (*feishu.Client, string, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if g.client == nil {
+		return nil, "", errors.New("请先登录并连接飞书")
+	}
+	return g.client, g.account, nil
+}
+
+func (g *desktopContactsGateway) Contacts(ctx context.Context, request contacts.ContactsPageRequest) (contacts.ContactsPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.ContactsPage{}, err
+	}
+	return client.PullContacts(ctx, request)
+}
+func (g *desktopContactsGateway) PullDepartmentStructure(ctx context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.DepartmentPage{}, err
+	}
+	return client.PullDepartmentStructure(ctx, request)
+}
+func (g *desktopContactsGateway) PullVisibleDepartmentStructure(ctx context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.DepartmentPage{}, err
+	}
+	return client.PullVisibleDepartmentStructure(ctx, request)
+}
+func (g *desktopContactsGateway) Search(ctx context.Context, request contacts.SearchRequest) (contacts.SearchPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.SearchPage{}, err
+	}
+	return client.UniversalSearch(ctx, request)
+}
+func (g *desktopContactsGateway) PullProfiles(ctx context.Context, ids []string) ([]contacts.Person, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return nil, err
+	}
+	return client.PullProfiles(ctx, ids)
+}
+func (g *desktopContactsGateway) createP2PChat(ctx context.Context, userID string) (string, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return "", err
+	}
+	chat, err := client.CreateP2PChat(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if chat == nil || strings.TrimSpace(chat.GetId()) == "" {
+		return "", errors.New("飞书未确认私聊会话")
+	}
+	return chat.GetId(), nil
+}
+
+// storeProfileCache 将资料 DTO 适配到已有用户缓存；账号键动态读取，退出后
+// 不会把旧账号资料写入新账号空间。
+type storeProfileCache struct {
+	store   store.MessageStore
+	account func() string
+}
+
+func (c storeProfileCache) GetProfile(ctx context.Context, userID string) (contacts.Person, bool, error) {
+	row, ok, err := c.store.GetUser(ctx, c.account(), userID)
+	if err != nil || !ok {
+		return contacts.Person{}, ok, err
+	}
+	person := contacts.Person{ID: row.UserID, Name: row.DisplayName, AvatarKey: row.AvatarKey, AvatarURL: row.AvatarURL, Type: int32(row.UserType), UpdateTime: row.FetchedAt.Unix()}
+	for _, id := range row.DepartmentIDs {
+		person.Departments = append(person.Departments, contacts.Department{ID: id})
+	}
+	return person, true, nil
+}
+
+func (c storeProfileCache) PutProfile(ctx context.Context, person contacts.Person) error {
+	departmentIDs := make([]string, 0, len(person.Departments))
+	for _, department := range person.Departments {
+		departmentIDs = append(departmentIDs, department.ID)
+	}
+	return c.store.UpsertUser(ctx, store.UserCache{AccountID: c.account(), UserID: person.ID, DisplayName: person.Name, AvatarKey: person.AvatarKey, AvatarURL: person.AvatarURL, UserType: int(person.Type), DepartmentIDs: departmentIDs, FetchedAt: time.Now().UTC()})
 }

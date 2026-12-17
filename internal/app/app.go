@@ -4,11 +4,14 @@ package app
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"runtime"
 	"sync"
 
 	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/notify"
+	"github.com/qiangyt/FeiCraft/internal/tray"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
 	"github.com/egoist/mygo"
@@ -19,6 +22,29 @@ const (
 	AppName = "FeiCraft"
 	Version = "0.1.0"
 )
+
+//go:embed assets/icon.png
+var trayIcon []byte
+
+//go:embed assets/unread.png
+var trayUnreadIcon []byte
+
+// NotificationService 是原生壳依赖的通知策略边界。
+type NotificationService interface {
+	Handle(context.Context, notify.Event) error
+	Close(string) error
+}
+
+type nativeWindow interface {
+	OnClose(func(*mygo.CloseEvent)) func()
+	OnClosed(func()) func()
+	Show()
+	Focus()
+	Hide()
+	Invalidate()
+	Close()
+	IsDestroyed() bool
+}
 
 type Config struct {
 	Title     string
@@ -105,12 +131,19 @@ type App struct {
 	controller  *uimodel.Controller
 	login       func(context.Context) error
 	messageList messageListState
+	contacts    *ContactsPane
 
-	stateMu   sync.RWMutex
-	state     nativeState
-	windowMu  sync.RWMutex
-	window    *mygo.Window
-	closeOnce sync.Once
+	stateMu          sync.RWMutex
+	contactsVisible  bool
+	notifications    NotificationService
+	notificationMu   sync.Mutex
+	notificationChat map[string]string
+	windowMu         sync.RWMutex
+	window           *mygo.Window
+	windowOps        nativeWindow
+	tray             *tray.MyGoController
+	quitting         bool
+	closeOnce        sync.Once
 }
 
 // New creates a shell suitable for headless smoke tests without auth or network.
@@ -144,18 +177,162 @@ func (a *App) SetLoginHandler(handler func(context.Context) error) {
 
 func (a *App) Controller() *uimodel.Controller { return a.controller }
 
+// ConfigureNotifications 将实时新增事件接入通知策略；重复配置不会叠加处理器。
+func (a *App) ConfigureNotifications(service NotificationService) {
+	if service == nil {
+		return
+	}
+	a.notifications = service
+	a.controller.SetNewMessageHandler(a.handleNewMessage)
+}
+
+func (a *App) handleNewMessage(message model.Message) {
+	service := a.notifications
+	if service == nil {
+		return
+	}
+	state := a.controller.State()
+	title := "新消息"
+	for _, chat := range state.Chats {
+		if chat.ID == message.ChatID {
+			title = chat.Name
+			break
+		}
+	}
+	accountID := a.controller.AccountID()
+	id := notify.NotificationIdentity(accountID, message.ChatID, message.ID)
+	a.notificationMu.Lock()
+	if a.notificationChat == nil {
+		a.notificationChat = map[string]string{}
+	}
+	a.notificationChat[id] = message.ChatID
+	a.notificationMu.Unlock()
+	_ = service.Handle(context.Background(), notify.Event{
+		AccountKey: accountID, ChatID: message.ChatID, MessageID: message.ID,
+		Title: title, Body: message.Text, Kind: string(message.Kind), Origin: notify.OriginRealtime,
+		CreatedAt: message.CreatedAt, Self: message.SenderID == accountID, Stale: false, AtMe: message.AtMe,
+	})
+}
+
+// NotificationClick 仅使用本地注册的会话映射，不解析通知载荷中的 URL。
+func (a *App) NotificationClick(id string) {
+	a.notificationMu.Lock()
+	chatID := a.notificationChat[id]
+	delete(a.notificationChat, id)
+	a.notificationMu.Unlock()
+	if a.notifications != nil {
+		_ = a.notifications.Close(id)
+	}
+	if chatID == "" {
+		return
+	}
+	a.ShowWindow()
+	_ = a.controller.SelectChat(chatID)
+	a.closeChatNotifications(chatID)
+}
+
+func (a *App) closeChatNotifications(chatID string) {
+	a.notificationMu.Lock()
+	ids := make([]string, 0)
+	for id, chat := range a.notificationChat {
+		if chat == chatID {
+			ids = append(ids, id)
+			delete(a.notificationChat, id)
+		}
+	}
+	a.notificationMu.Unlock()
+	for _, id := range ids {
+		if a.notifications != nil {
+			_ = a.notifications.Close(id)
+		}
+	}
+}
+
+// SetContactsService 挂载原生通讯录窗格；nil 时保留聊天主视图。
+func (a *App) SetContactsService(service ContactsService) {
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		return
+	}
+	a.contacts = pane
+}
+
+// ConfigureTray 注入桌面托盘；无托盘或创建失败时关闭策略保持原生退出。
+func (a *App) SetTrayController(controller *tray.MyGoController) { a.tray = controller }
+
+func (a *App) ShouldHideOnClose() bool {
+	a.windowMu.RLock()
+	defer a.windowMu.RUnlock()
+	return !a.quitting && a.tray != nil && a.tray.Available()
+}
+
+// ShowWindow 恢复并聚焦主窗口，供托盘和通知点击共用。
+func (a *App) ShowWindow() {
+	a.windowMu.RLock()
+	window := a.windowOps
+	a.windowMu.RUnlock()
+	if window == nil || window.IsDestroyed() {
+		return
+	}
+	window.Show()
+	window.Focus()
+}
+
+func (a *App) hideWindow() {
+	a.windowMu.RLock()
+	window := a.windowOps
+	a.windowMu.RUnlock()
+	if window != nil && !window.IsDestroyed() {
+		window.Hide()
+	}
+}
+
+func (a *App) shutdown() {
+	a.closeOnce.Do(func() {
+		if a.tray != nil {
+			_ = a.tray.Close(context.Background())
+		}
+		_ = a.controller.Close()
+	})
+}
+
+// Quit 是唯一主动退出路径：先禁用隐藏策略，再释放托盘/控制器并关闭窗口。
+func (a *App) Quit() {
+	a.windowMu.Lock()
+	a.quitting = true
+	window := a.windowOps
+	a.windowMu.Unlock()
+	a.shutdown()
+	if window != nil && !window.IsDestroyed() {
+		window.Close()
+	}
+}
+
+func (a *App) startTray() {
+	controller, err := tray.NewMyGo(tray.MyGoOptions{TrayOptions: tray.TrayOptions{ID: AppName, Icon: trayIcon, UnreadIcon: trayUnreadIcon}})
+	if err != nil {
+		return
+	}
+	a.tray = controller
+	_ = controller.Start(context.Background(), tray.Actions{Open: func(context.Context) error { a.ShowWindow(); return nil }, SignOut: func(context.Context) error { a.signOutNow(); return nil }, Quit: func(context.Context) error { a.Quit(); return nil }})
+}
+
 // NativeView 返回生产窗口使用的内容视图，供 ui.Tester 在无窗口环境中挂载。
 func (a *App) NativeView() func(*ui.Context) { return a.view }
 
 func (a *App) refresh(state uimodel.State) {
-	a.stateMu.Lock()
-	a.state = a.projectState(state)
-	a.stateMu.Unlock()
 	a.windowMu.RLock()
 	window := a.window
 	a.windowMu.RUnlock()
 	if window != nil {
 		window.Invalidate()
+	}
+	if a.tray != nil {
+		unread := 0
+		for _, chat := range state.Chats {
+			unread += chat.Unread
+		}
+		_ = a.tray.SetUnread(tray.Unread{Count: unread})
 	}
 }
 
@@ -207,7 +384,21 @@ func (a *App) loadEarlierNow() {
 func (a *App) signOutNow() { go func() { _ = a.controller.SignOut(context.Background()) }() }
 
 // selectChatNow 响应聊天列表点击，切换活动会话。
-func (a *App) selectChatNow(chatID string) { go func() { _ = a.controller.SelectChat(chatID) }() }
+func (a *App) selectChatNow(chatID string) {
+	go func() {
+		_ = a.controller.SelectChat(chatID)
+		a.closeChatNotifications(chatID)
+	}()
+}
+
+func (a *App) toggleContacts() {
+	a.stateMu.Lock()
+	a.contactsVisible = !a.contactsVisible
+	a.stateMu.Unlock()
+	if window := a.windowOps; window != nil {
+		window.Invalidate()
+	}
+}
 
 // Run starts MyGo's native event loop. It must be called by the main goroutine.
 func (a *App) Run() error {
@@ -221,8 +412,16 @@ func (a *App) Run() error {
 		})
 		a.windowMu.Lock()
 		a.window = window
+		a.windowOps = window
 		a.windowMu.Unlock()
-		window.OnClosed(func() { a.closeOnce.Do(func() { _ = a.controller.Close() }) })
+		window.OnClose(func(event *mygo.CloseEvent) {
+			if a.ShouldHideOnClose() {
+				event.PreventDefault()
+				a.hideWindow()
+			}
+		})
+		window.OnClosed(a.shutdown)
+		a.startTray()
 		a.restore()
 	})
 	return mygo.App.Run()
@@ -251,53 +450,65 @@ func (a *App) view(c *ui.Context) {
 					a.signOutNow()
 				}
 			}
+			if a.contacts != nil {
+				if ui.Button(c, "Contacts").Clicked() {
+					a.toggleContacts()
+				}
+			}
 		})
 		ui.Text(c, state.identity).FontSize(12).TextColor(theme.TextMuted)
 		ui.Text(c, state.status).FontSize(12).TextColor(theme.TextMuted)
-		ui.Row(c).Grow(1).Gap(12).Children(func() {
-			// 会话列表栏：点击切换活动会话。
-			ui.Column(c).Width(220).Padding(8).Gap(4).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
-				ui.Text(c, "Chats").FontSize(12).TextColor(theme.TextMuted)
-				if len(state.chats) == 0 {
-					ui.Text(c, "No conversations yet.").FontSize(12).TextColor(theme.TextMuted)
-				}
-				for _, chat := range state.chats {
-					if ui.Button(c, chatListLabel(chat)).Clicked() {
-						a.selectChatNow(chat.ID)
+		a.stateMu.RLock()
+		contactsVisible, contactsPane := a.contactsVisible, a.contacts
+		a.stateMu.RUnlock()
+		if contactsVisible && contactsPane != nil {
+			contactsPane.View(c)
+		} else {
+			ui.Row(c).Grow(1).Gap(12).Children(func() {
+				// 会话列表栏：点击切换活动会话。
+				ui.Column(c).Width(220).Padding(8).Gap(4).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
+					ui.Text(c, "Chats").FontSize(12).TextColor(theme.TextMuted)
+					if len(state.chats) == 0 {
+						ui.Text(c, "No conversations yet.").FontSize(12).TextColor(theme.TextMuted)
 					}
-				}
-			})
-			// 会话窗格：头部显示活动会话名，下面是消息区与输入行。
-			ui.Column(c).Grow(1).Gap(8).Children(func() {
-				header := activeChatName(state)
-				ui.Row(c).Gap(8).Children(func() {
-					if header == "" {
-						header = "Select a conversation"
-					}
-					ui.Text(c, header).FontSize(16).FontWeight(600)
-					ui.Spacer(c)
-					// 是否还有更早位置由控制器判定；已到最早位置时加载为无操作，
-					// 避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
-					if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
-						a.loadEarlierNow()
+					for _, chat := range state.chats {
+						if ui.Button(c, chatListLabel(chat)).Clicked() {
+							a.selectChatNow(chat.ID)
+						}
 					}
 				})
-				a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
-				ui.Row(c).Gap(8).Children(func() {
-					draft := state.draft
-					input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
-					if input.Changed() {
-						_ = a.controller.SetDraft(draft)
-					}
-					if input.Submitted() {
-						a.sendNow()
-					}
-					if ui.PrimaryButton(c, "Send").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
-						a.sendNow()
-					}
+				// 会话窗格：头部显示活动会话名，下面是消息区与输入行。
+				ui.Column(c).Grow(1).Gap(8).Children(func() {
+					header := activeChatName(state)
+					ui.Row(c).Gap(8).Children(func() {
+						if header == "" {
+							header = "Select a conversation"
+						}
+						ui.Text(c, header).FontSize(16).FontWeight(600)
+						ui.Spacer(c)
+						// 是否还有更早位置由控制器判定；已到最早位置时加载为无操作，
+						// 避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
+						if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+							a.loadEarlierNow()
+						}
+					})
+					a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
+					ui.Row(c).Gap(8).Children(func() {
+						draft := state.draft
+						input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
+						if input.Changed() {
+							_ = a.controller.SetDraft(draft)
+						}
+						if input.Submitted() {
+							a.sendNow()
+						}
+						if ui.PrimaryButton(c, "Send").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+							a.sendNow()
+						}
+					})
 				})
 			})
-		})
+		}
 		ui.Textf(c, "Native GPU UI · %s/%s · QR sign-in", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
 	})
 }

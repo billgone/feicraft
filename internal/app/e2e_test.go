@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
@@ -24,9 +25,11 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/model"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/qiangyt/FeiCraft/internal/store"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -130,6 +133,8 @@ type gatewayConfig struct {
 	// pullChats 接管 X-Command=64（会话详情）的网关响应；nil 时返回空
 	// 会话集（会话列表名称回退显示 id）。
 	pullChats func(body []byte) []byte
+	// catchupFeed 接管 cmd 1000；nil 返回空 feed，避免已连接场景额外补收。
+	catchupFeed func(body []byte) []byte
 	// markRead / pullHistory 接管 cmd 40/43；未配置时返回确定的空响应。
 	markRead    func(body []byte) []byte
 	pullHistory func(body []byte) []byte
@@ -241,6 +246,12 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(cfg.pullByIds(body))
+		case "1000":
+			if cfg.catchupFeed != nil {
+				_, _ = w.Write(cfg.catchupFeed(body))
+			} else {
+				_, _ = w.Write(actionTestResponse(1000, &pbfeed.PullFeedCardsResponse{}))
+			}
 		case "40":
 			if cfg.markRead != nil {
 				_, _ = w.Write(cfg.markRead(body))
@@ -1064,5 +1075,105 @@ func TestFakeGatewayRecordsAtMeFlag(t *testing.T) {
 	got := controller.ChatMessages("oc_atme")
 	if len(got) != 1 || !got[0].AtMe {
 		t.Fatalf("@我 标记应写入消息记录: %+v", got)
+	}
+}
+
+// buildStoredController 装配带 SQLite 与 OnConnected 补收钩子的本地假网关场景。
+func buildStoredController(t *testing.T, g *fakeGateway, events chan<- model.Message) (*uimodel.Controller, store.MessageStore) {
+	t.Helper()
+	vault := newMemoryVault()
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageStore, err := store.OpenSQLite(t.TempDir() + "/messages.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = messageStore.Close() })
+	var controller *uimodel.Controller
+	controller = uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service, Store: messageStore,
+		OnNewMessage: func(message model.Message) { events <- message },
+		NewClient: func(session model.SessionData) (uimodel.Client, error) {
+			options := feishu.Options{Session: session, Tickets: service, HTTP: g.http,
+				Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"}
+			var client *feishu.Client
+			var err error
+			options.OnConnected = func() { controller.ConnectionReady(client) }
+			client, err = feishu.New(options)
+			return client, err
+		},
+	})
+	t.Cleanup(func() { _ = controller.Close() })
+	return controller, messageStore
+}
+
+func TestStoredDuplicatePushHasSingleUIUnreadAndNotification(t *testing.T) {
+	g := newFakeGatewayWith(t, gatewayConfig{skipDefaultPush: true, extraPushes: [][]byte{incomingMessage(), incomingMessage()}})
+	events := make(chan model.Message, 4)
+	controller, _ := buildStoredController(t, g, events)
+	a, err := app.NewWithController(app.Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.UseScreenReader()
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "Connect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" })
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return len(controller.ChatMessages("oc_chat")) == 1 })
+	select {
+	case <-events:
+	case <-time.After(3 * time.Second):
+		t.Fatal("合格新增消息未产生事件")
+	}
+	select {
+	case duplicate := <-events:
+		t.Fatalf("重复推送产生额外事件: %+v", duplicate)
+	default:
+	}
+	if got := controller.State().Chats; len(got) != 1 || got[0].Unread != 0 {
+		t.Fatalf("重复推送改变未读: %+v", got)
+	}
+	announcements := strings.Join(tester.Announcements(), "\n")
+	if strings.Count(announcements, "ou_peer: fake-hello") != 1 {
+		t.Fatalf("重复推送导致重复 UI 行: %q", announcements)
+	}
+}
+
+func TestCatchupStaleE2ENeverMarksReadOrNotifies(t *testing.T) {
+	feed := actionTestResponse(1000, &pbfeed.PullFeedCardsResponse{Cards: []*pbentities.FeedCard{{Id: goproto.String("oc_catchup"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(time.Now().Unix())}}})
+	chats := actionTestResponse(64, &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{"oc_catchup": {Id: goproto.String("oc_catchup"), Name: goproto.String("补收会话"), LastMessagePosition: goproto.Int32(2)}}})
+	history := actionTestResponse(43, &pbmessages.PullMessagesByPositionsResponse{Messages: map[int32]*pbentities.Message{2: {
+		Id: goproto.String("om_gap"), ChatId: goproto.String("oc_catchup"), FromId: goproto.String("ou_peer"),
+		Type: pbentities.Message_TEXT.Enum(), Position: goproto.Int32(2), CreateTime: goproto.Int64(time.Now().Unix()), Content: wireBytes(1, []byte("补收正文")),
+	}}})
+	g := newFakeGatewayWith(t, gatewayConfig{skipDefaultPush: true, catchupFeed: func([]byte) []byte { return feed }, pullChats: func([]byte) []byte { return chats }, pullHistory: func([]byte) []byte { return history }})
+	events := make(chan model.Message, 4)
+	controller, messageStore := buildStoredController(t, g, events)
+	a, err := app.NewWithController(app.Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.UseScreenReader()
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "Connect")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_catchup" && len(controller.ChatMessages("oc_catchup")) == 1
+	})
+	commands := waitGatewayCommand(t, g, "43")
+	if commands["40"] != 0 {
+		t.Fatalf("补收误报已读: %v", commands)
+	}
+	select {
+	case event := <-events:
+		t.Fatalf("补收产生通知事件: %+v", event)
+	default:
+	}
+	rows, err := messageStore.Messages(context.Background(), "ou_self", "oc_catchup", 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].Origin != store.OriginCatchup || !rows[0].Stale {
+		t.Fatalf("补收持久化属性错误: rows=%+v err=%v", rows, err)
 	}
 }

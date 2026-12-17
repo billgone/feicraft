@@ -210,6 +210,29 @@ func (c *Controller) State() State {
 	return c.state
 }
 
+// SetNewMessageHandler 追加实时事件观察者，保留构造时配置的回调。
+func (c *Controller) SetNewMessageHandler(handler func(coremodel.Message)) {
+	if handler == nil {
+		return
+	}
+	c.mu.Lock()
+	previous := c.onNewMessage
+	c.onNewMessage = func(message coremodel.Message) {
+		handler(message)
+		if previous != nil {
+			previous(message)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// AccountID 返回当前本地非秘密账号键，供通知与资料缓存隔离使用。
+func (c *Controller) AccountID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.accountID
+}
+
 // SetChangeListener installs the native shell's notification callback.
 func (c *Controller) SetChangeListener(listener func(State)) {
 	c.mu.Lock()
@@ -367,7 +390,7 @@ func (c *Controller) scheduleChatResolveLocked(id string, client Client, account
 }
 
 func (c *Controller) resolveChat(id string, client Client, accountID string, generation uint64) {
-	if c.ctx.Err() != nil {
+	if client == nil || c.ctx.Err() != nil {
 		c.mu.Lock()
 		delete(c.resolving, id)
 		c.mu.Unlock()
@@ -788,7 +811,8 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		rebuildChatLines(rec, accountID)
 		rec.lastMessage = message.Text
 		rec.atMe = message.AtMe
-		if c.state.ActiveChatID == message.ChatID {
+		if c.state.ActiveChatID == "" || c.state.ActiveChatID == message.ChatID {
+			c.state.ActiveChatID = message.ChatID
 			c.state.Transcript = transcriptOf(rec.lines)
 		}
 	}
@@ -924,6 +948,30 @@ func (c *Controller) consume(client Client) {
 			}
 		}
 	}
+}
+
+// OpenChat 打开通讯录创建的 P2P 会话，并异步刷新官方会话详情。
+func (c *Controller) OpenChat(chatID, name string) error {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return errors.New("chat ID is required")
+	}
+	name = strings.TrimSpace(name)
+	c.mu.Lock()
+	rec := c.chatLocked(chatID)
+	if name != "" {
+		rec.name = name
+	}
+	rec.chatType = coremodel.ChatTypeP2P
+	client, accountID, generation := c.client, c.accountID, c.generation
+	c.scheduleChatResolveLocked(chatID, client, accountID, generation)
+	c.state.ActiveChatID = chatID
+	c.state.Transcript = transcriptOf(rec.lines)
+	c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+	return nil
 }
 
 // SelectChat 把会话切换为活动会话：清零未读并把消息区渲染成该会话的记录。
