@@ -1,4 +1,4 @@
-// Command feicraft 启动 FeiCraft 原生应用。
+// Command feicraft 启动 FeiCraft 原生应用；`feicraft login` 在无桌面终端完成扫码登录。
 package main
 
 import (
@@ -37,11 +37,25 @@ func run(args []string, stdout, stderr io.Writer, startApp func(auth.Region) err
 }
 
 func runWithSmoke(args []string, stdout, stderr io.Writer, startApp func(auth.Region) error, smokeApp func() error) int {
+	return runWithDeps(args, stdout, stderr, startApp, smokeApp, loginDeps{})
+}
+
+// runWithDeps 是顶层命令入口：解析全局参数后分发到 login 子命令或图形应用。
+// loginDeps 为 login 子命令的注入点，生产使用零值（真实时钟与 OS 凭据库）。
+func runWithDeps(args []string, stdout, stderr io.Writer, startApp func(auth.Region) error, smokeApp func() error, deps loginDeps) int {
 	region, rest, err := parseRegion(args)
 	if err != nil {
 		fmt.Fprintf(stderr, "feicraft: %v\n", err)
 		return 2
 	}
+	if len(rest) > 0 && rest[0] == "login" {
+		return runLogin(rest[1:], stdout, stderr, region, deps)
+	}
+	return runAppCommand(region, rest, stdout, stderr, startApp, smokeApp)
+}
+
+// runAppCommand 处理图形应用入口：版本、帮助、冒烟与启动。
+func runAppCommand(region auth.Region, rest []string, stdout, stderr io.Writer, startApp func(auth.Region) error, smokeApp func() error) int {
 	if len(rest) == 1 {
 		switch rest[0] {
 		case "-version", "--version":
@@ -59,8 +73,9 @@ func runWithSmoke(args []string, stdout, stderr io.Writer, startApp func(auth.Re
 			fmt.Fprintln(stdout, "smoke test passed")
 			return 0
 		case "-h", "--help", "help":
-			fmt.Fprintln(stdout, "Usage: feicraft [--region=feishu|lark] [-version|--help|--smoke-test]")
+			fmt.Fprintln(stdout, "Usage: feicraft [--region=feishu|lark] [login] [-version|--help|--smoke-test]")
 			fmt.Fprintln(stdout, "启动原生界面，使用飞书 App 扫码登录。")
+			fmt.Fprintln(stdout, "子命令 `feicraft login [--qr-png=<路径>]`：无桌面终端扫码登录（--qr-png 同时导出二维码图片）。")
 			fmt.Fprintln(stdout, "--region=feishu|lark 选择区域（默认 feishu；lark 为国际版）。")
 			return 0
 		}

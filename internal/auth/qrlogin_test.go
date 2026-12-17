@@ -375,6 +375,9 @@ func TestRunRefreshesAtMostTwiceThenFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("连续过期超过刷新上限必须报错")
 	}
+	if !errors.Is(err, auth.ErrQrRefreshBudgetExhausted) {
+		t.Fatalf("刷新预算用尽必须可用哨兵错误识别: %v", err)
+	}
 	if refreshes != 2 {
 		t.Fatalf("应恰好刷新 2 次，实际 %d", refreshes)
 	}
@@ -452,6 +455,9 @@ func TestRunTimesOutWithoutSession(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("无 session 时应超时报错: %v", err)
+	}
+	if !errors.Is(err, auth.ErrQrTimedOut) {
+		t.Fatalf("轮询超时必须可用哨兵错误识别: %v", err)
 	}
 }
 

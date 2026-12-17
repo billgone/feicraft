@@ -357,3 +357,15 @@ func TestDesktopQrLoginFailureKeepsWindowForRetry(t *testing.T) {
 		t.Fatal("用户取消后登录窗口未关闭")
 	}
 }
+
+// NewSecretVault 必须导出生产凭据库构造器，供无桌面的 `feicraft login` 命令
+// 与桌面应用共用同一套 OS 凭据存储；构造器不得依赖任何窗口或图形初始化。
+func TestNewSecretVaultConstructsVaultWithoutUI(t *testing.T) {
+	vault := NewSecretVault()
+	if vault == nil {
+		t.Fatal("NewSecretVault 返回 nil")
+	}
+	if _, ok := vault.(auth.Vault); !ok {
+		t.Fatalf("返回值未实现 auth.Vault: %T", vault)
+	}
+}

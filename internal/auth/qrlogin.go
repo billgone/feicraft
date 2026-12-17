@@ -32,6 +32,14 @@ const (
 	QrMaxRefreshes = 2
 )
 
+// 终端登录 CLI（cmd/feicraft login）与桌面适配层据此外推简体中文失败原因。
+var (
+	// ErrQrTimedOut 表示在轮询截止时间内没有等到登录会话。
+	ErrQrTimedOut = errors.New("QR login timed out without a session")
+	// ErrQrRefreshBudgetExhausted 表示二维码过期刷新次数已用尽。
+	ErrQrRefreshBudgetExhausted = errors.New("QR login expired after the maximum number of refreshes")
+)
+
 // QrPollStatus 是轮询响应中 step_info.status 的类型安全包装。
 type QrPollStatus int
 
@@ -156,7 +164,7 @@ func (q *QrLogin) init(ctx context.Context) error {
 // Refresh 在二维码过期后就地重新 Init，最多 QrMaxRefreshes 次。
 func (q *QrLogin) Refresh(ctx context.Context) error {
 	if q.refreshes >= QrMaxRefreshes {
-		return errors.New("QR login expired after the maximum number of refreshes")
+		return ErrQrRefreshBudgetExhausted
 	}
 	q.refreshes++
 	return q.init(ctx)
@@ -262,7 +270,7 @@ func (q *QrLogin) Run(ctx context.Context, opts QrRunOptions) (model.SessionData
 			return model.SessionData{}, err
 		}
 		if !opts.Deadline.IsZero() && q.now().After(opts.Deadline) {
-			return model.SessionData{}, errors.New("QR login timed out without a session")
+			return model.SessionData{}, ErrQrTimedOut
 		}
 		status, err := q.Poll(ctx)
 		if err != nil {

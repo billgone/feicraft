@@ -184,6 +184,10 @@ func (n nativeLoginWindow) Invalidate() { n.w.Invalidate() }
 // secretVault 是生产凭据库；测试通过 Options.Vault 注入替代实现。
 func newSecretVault() auth.Vault { return mygoSecretVault{} }
 
+// NewSecretVault 返回生产凭据库（OS 凭据管理器），供无桌面的 `feicraft login`
+// 终端登录命令与桌面应用共用同一套凭据存储；构造不依赖任何窗口或图形初始化。
+func NewSecretVault() auth.Vault { return newSecretVault() }
+
 type mygoSecretVault struct{ store mygo.SecretsModule }
 
 func (v mygoSecretVault) Get(ctx context.Context, key string) ([]byte, error) {
