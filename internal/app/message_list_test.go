@@ -62,19 +62,6 @@ func TestMessageListAnnouncesStructuredUpdates(t *testing.T) {
 	t.Fatalf("结构化消息更新未宣告: %v", tester.Texts())
 }
 
-func TestMessagesWithSentLinesPreservesOutgoingAndStructuredRows(t *testing.T) {
-	structured := []coremodel.Message{{ID: "om_in", SenderID: "ou_1", Text: "收到"}}
-	got := messagesWithSentLines(structured, "ou_1: 收到\nYou: 回复\nYou: 回复")
-	if len(got) != 3 || got[1].Text != "回复" || got[2].Text != "回复" || got[1].ID == got[2].ID {
-		t.Fatalf("发送兼容行错误: %+v", got)
-	}
-	alreadyStructured := []coremodel.Message{{ID: "om_sent", SenderName: "You", Kind: coremodel.MessageKindText, Text: "回复"}}
-	got = messagesWithSentLines(alreadyStructured, "You: 回复")
-	if len(got) != 1 {
-		t.Fatalf("结构化发送行被重复添加: %+v", got)
-	}
-}
-
 func TestMessageListVirtualizesAndPreservesAnchorOnPrependAndRemount(t *testing.T) {
 	messages := make([]coremodel.Message, 300)
 	for i := range messages {

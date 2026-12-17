@@ -120,32 +120,3 @@ func messageListLabel(message coremodel.Message) string {
 	}
 	return body
 }
-
-// messagesWithSentLines 兼容控制器当前只把发送成功写入 Transcript、尚未写入
-// ChatMessages 的行为；接收历史仍以 ChatMessages 的结构化行为事实来源。
-func messagesWithSentLines(messages []coremodel.Message, transcript string) []coremodel.Message {
-	out := append([]coremodel.Message(nil), messages...)
-	sentCounts := map[string]int{}
-	for _, message := range messages {
-		if messageListSender(message) == "You" {
-			sentCounts[message.Text]++
-		}
-	}
-	occurrences := map[string]int{}
-	for _, line := range strings.Split(transcript, "\n") {
-		if !strings.HasPrefix(line, "You: ") {
-			continue
-		}
-		text := strings.TrimPrefix(line, "You: ")
-		if sentCounts[text] > 0 {
-			sentCounts[text]--
-			continue
-		}
-		occurrences[text]++
-		out = append(out, coremodel.Message{
-			ID: fmt.Sprintf("sent:%d:%s", occurrences[text], text), SenderName: "You",
-			Kind: coremodel.MessageKindText, Text: text,
-		})
-	}
-	return out
-}

@@ -59,7 +59,7 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 	}
 
 	clickNativeUI(t, tester, "Sign in")
-	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.SignedIn && s.Identity == "Test User" })
+	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool { return s.SignedIn && s.Identity == "Test User" }, "Connect")
 	if !tester.HasText("Test User") || !tester.HasText("Connect") || tester.HasText("Sign in") {
 		t.Fatalf("登录后视图未切换: %v", tester.Texts())
 	}
@@ -79,11 +79,15 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 	tester.Type("fake-reply")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Draft == "fake-reply" })
 	clickNativeUI(t, tester, "Send")
-	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool {
 		return s.Draft == "" && strings.HasSuffix(s.Transcript, "You: fake-reply") && s.Status == "Message sent."
-	})
-	if !nativeAnnouncementContains(tester, "You: fake-reply") {
+	}, "Message sent.")
+	announcements := strings.Join(tester.Announcements(), "\n")
+	if !strings.Contains(announcements, "You: fake-reply") {
 		t.Fatalf("原生视图未宣告发送消息: %v", tester.Texts())
+	}
+	if strings.Count(announcements, "fake-reply") != 1 {
+		t.Fatalf("发送消息屏幕阅读器宣告重复: %q", announcements)
 	}
 	// 发送路径恰一次 cmd 5；cmd 64 是控制器解析会话名的异步请求，先等它
 	// 到达再断言计数。
@@ -107,7 +111,7 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 
 	// 再次连接后退出登录，验证退出登录同时断开并清除凭据。
 	clickNativeUI(t, tester, "Connect")
-	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && !s.Busy })
+	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && !s.Busy }, "Disconnect")
 	clickNativeUI(t, tester, "Sign out")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.SignedIn && s.Identity == "Not signed in" && s.Connection == model.Disconnected && s.Status == "Signed out."
@@ -143,13 +147,20 @@ func clickNativeUI(t *testing.T, tester *ui.Tester, text string) {
 // Frame 与状态条件协调，不用固定睡眠等待业务完成。
 func waitNativeUI(t *testing.T, tester *ui.Tester, controller *uimodel.Controller, predicate func(uimodel.State) bool) {
 	t.Helper()
+	waitNativeUIText(t, tester, controller, predicate, "")
+}
+
+// waitNativeUIText 同时等待控制器提交和监听器完成的原生投影，避免只观察
+// 控制器状态时读到上一帧控件；不依赖固定睡眠。
+func waitNativeUIText(t *testing.T, tester *ui.Tester, controller *uimodel.Controller, predicate func(uimodel.State) bool, text string) {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if predicate(controller.State()) {
+		tester.Frame()
+		if predicate(controller.State()) && (text == "" || tester.HasText(text)) {
 			tester.Frame()
 			return
 		}
-		tester.Frame()
 		runtime.Gosched()
 	}
 	t.Fatalf("未达到原生 UI 状态: %+v; 视图=%v", controller.State(), tester.Texts())

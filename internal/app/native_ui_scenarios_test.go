@@ -234,9 +234,10 @@ func TestNativeHeadlessReconnectsAfterAbnormalWebSocketClose(t *testing.T) {
 	scenarioLogin(t, tester, controller)
 	clickNativeUI(t, tester, "Connect")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
-		return s.Connection == model.Connected && gatewayUpgrades(g) == 1
+		return s.Connection == model.Connected
 	})
 	// 首条推送后网关立即异常关闭；客户端应自动重连并重新达到 Connected。
+	// 不要求中间态恰好只有一次升级：快速重连时两次升级可能先于观察完成。
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected && !s.Busy && gatewayUpgrades(g) >= 2
 	})

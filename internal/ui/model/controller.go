@@ -52,6 +52,11 @@ type HistoryClient interface {
 	PullHistoryMessages(context.Context, string, []int32) ([]coremodel.Message, error)
 }
 
+// CatchupClient 是协议补收能力；与实时消息通道独立，不阻塞 WS 读循环。
+type CatchupClient interface {
+	CatchUp(context.Context, feishu.CatchUpInput, feishu.CatchupOptions) (*feishu.CatchUpResult, error)
+}
+
 // ControllerConfig accepts explicit adapters. NewServiceController supplies the
 // production auth and protocol clients used by the desktop application.
 type ControllerConfig struct {
@@ -62,6 +67,8 @@ type ControllerConfig struct {
 	Store store.MessageStore
 	// OnNewMessage 只在实时消息成功提交且状态更新后调用；历史、补收与发送回显不触发。
 	OnNewMessage func(coremodel.Message)
+	// Catchup 控制断线补收预算；零值使用协议层默认值。
+	Catchup feishu.CatchupOptions
 }
 
 // State is an immutable, safe-to-display snapshot. It never contains cookies,
@@ -122,10 +129,16 @@ type Controller struct {
 	onChange     func(State)
 	store        store.MessageStore
 	onNewMessage func(coremodel.Message)
+	catchup      feishu.CatchupOptions
 
 	ctx       context.Context
 	cancel    context.CancelFunc
+	runCtx    context.Context
 	runCancel context.CancelFunc
+
+	catchupCancel context.CancelFunc
+	catchupClient Client
+	downAt        time.Time
 
 	mu         sync.Mutex
 	state      State
@@ -147,7 +160,7 @@ func NewController(cfg ControllerConfig) *Controller {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Controller{
 		auth: cfg.Authenticator, factory: cfg.NewClient, onChange: cfg.OnChange,
-		store: cfg.Store, onNewMessage: cfg.OnNewMessage,
+		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
 		state:         State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
 		chats:         map[string]*chatRecord{},
@@ -171,14 +184,23 @@ func NewServiceController(authOptions auth.Options, clientOptions feishu.Options
 	if clientOptions.HTTP == nil {
 		clientOptions.HTTP = authOptions.HTTP
 	}
-	return NewController(ControllerConfig{
+	var controller *Controller
+	controller = NewController(ControllerConfig{
 		Authenticator: service,
 		NewClient: func(session coremodel.SessionData) (Client, error) {
 			options := clientOptions
 			options.Session = session
-			return feishu.New(options)
+			var client *feishu.Client
+			var err error
+			options.OnConnected = func() { controller.ConnectionReady(client) }
+			client, err = feishu.New(options)
+			if err != nil {
+				return nil, err
+			}
+			return client, nil
 		},
-	}), nil
+	})
+	return controller, nil
 }
 
 // State returns the current presentation snapshot.
@@ -535,6 +557,8 @@ func (c *Controller) install(data coremodel.SessionData) error {
 	c.generation++
 	generation := c.generation
 	oldClient := c.client
+	c.stopCatchupLocked()
+	c.downAt = time.Time{}
 	if c.runCancel != nil {
 		c.runCancel()
 		c.runCancel = nil
@@ -631,6 +655,151 @@ func (c *Controller) markRead(client Client, chatID string, message coremodel.Me
 
 func (c *Controller) connectionCurrentLocked(client Client, accountID string, generation uint64) bool {
 	return c.client == client && c.accountID == accountID && c.generation == generation
+}
+
+func (c *Controller) stopCatchupLocked() {
+	if c.catchupCancel != nil {
+		c.catchupCancel()
+		c.catchupCancel = nil
+	}
+	c.catchupClient = nil
+}
+
+// ConnectionReady 由协议 OnConnected 钩子调用；每次 Connected 转换取消上一轮
+// 并启动独立补收。方法不执行网络请求，也不阻塞实时读循环。
+func (c *Controller) ConnectionReady(client Client) {
+	if client == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.client != client || client.State() != coremodel.Connected {
+		return
+	}
+	if c.catchupClient == client && c.catchupCancel != nil {
+		return
+	}
+	c.stopCatchupLocked()
+	parent := c.runCtx
+	if parent == nil {
+		parent = c.ctx
+	}
+	ctx, cancel := context.WithCancel(parent)
+	c.catchupCancel = cancel
+	c.catchupClient = client
+	accountID, generation, downAt := c.accountID, c.generation, c.downAt
+	go c.coordinateCatchup(ctx, client, accountID, generation, downAt)
+}
+
+func (c *Controller) catchupCurrentLocked(client Client, accountID string, generation uint64) bool {
+	return c.catchupClient == client && c.connectionCurrentLocked(client, accountID, generation)
+}
+
+func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accountID string, generation uint64, downAt time.Time) {
+	catchup, ok := client.(CatchupClient)
+	if !ok || c.store == nil {
+		return
+	}
+	opts := c.catchup
+	if opts.MaxAttempts == 0 {
+		opts.MaxAttempts = 3
+	}
+	if opts.InitialBackoff == 0 {
+		opts.InitialBackoff = 200 * time.Millisecond
+	}
+	if opts.MaxBackoff == 0 {
+		opts.MaxBackoff = 5 * time.Second
+	}
+	delay := opts.InitialBackoff
+	for attempt := 0; attempt < 3; attempt++ {
+		input := feishu.CatchUpInput{LocalMaxPositions: map[string]int32{}, DownAt: downAt}
+		chats, err := c.store.RecentChats(ctx, accountID, 100)
+		if err == nil {
+			for _, chat := range chats {
+				position, positionErr := c.store.MaxPosition(ctx, accountID, chat.ChatID)
+				if positionErr != nil {
+					err = positionErr
+					break
+				}
+				input.LocalMaxPositions[chat.ChatID] = int32(position)
+			}
+		}
+		var result *feishu.CatchUpResult
+		if err == nil {
+			result, err = catchup.CatchUp(ctx, input, opts)
+		}
+		c.mu.Lock()
+		current := err == nil && c.catchupCurrentLocked(client, accountID, generation)
+		c.mu.Unlock()
+		if current {
+			c.applyCatchup(ctx, client, accountID, generation, result)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		c.mu.Lock()
+		current = c.catchupCurrentLocked(client, accountID, generation)
+		if current {
+			c.state.Status = "Catch-up pending. Live messages remain available."
+		}
+		c.mu.Unlock()
+		if current {
+			c.changed()
+		}
+		if attempt == 2 {
+			return
+		}
+		if opts.Sleep == nil {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		} else if err := opts.Sleep(ctx, delay); err != nil {
+			return
+		}
+		delay = min(delay*2, opts.MaxBackoff)
+	}
+}
+
+func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID string, generation uint64, result *feishu.CatchUpResult) {
+	if result == nil {
+		return
+	}
+	inserted := make([]coremodel.Message, 0, len(result.MissingMessages))
+	for _, item := range result.MissingMessages {
+		stored, ok, err := c.persistMessage(ctx, accountID, item.Message, store.OriginCatchup, item.Stale)
+		if err != nil || !ok {
+			continue
+		}
+		inserted = append(inserted, stored)
+	}
+	c.mu.Lock()
+	if !c.catchupCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return
+	}
+	for _, message := range inserted {
+		rec := c.chatLocked(message.ChatID)
+		rec.log = mergeMessages(rec.log, []coremodel.Message{message})
+		rebuildChatLines(rec, accountID)
+		rec.lastMessage = message.Text
+		rec.atMe = message.AtMe
+		if c.state.ActiveChatID == message.ChatID {
+			c.state.Transcript = transcriptOf(rec.lines)
+		}
+	}
+	for _, chat := range result.DiscoveredChats {
+		if rec := c.chats[chat.ID]; rec != nil && strings.TrimSpace(chat.Name) != "" {
+			rec.name = chat.Name
+		}
+	}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
 }
 
 func (c *Controller) reportStoreFailure(client Client, accountID string, generation uint64) {
@@ -982,6 +1151,10 @@ func (c *Controller) Connect(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithCancel(c.ctx)
 	c.runCancel = cancel
+	c.runCtx = runCtx
+	if c.downAt.IsZero() {
+		c.downAt = time.Now().UTC()
+	}
 	c.client = client
 	c.state.Busy = true
 	c.state.Status = "Connecting to Feishu…"
@@ -1032,17 +1205,27 @@ func (c *Controller) monitor(ctx context.Context, client Client) {
 			c.mu.Lock()
 			current := c.client == client
 			changed := current && (c.state.Connection != state || (state == coremodel.Connected && c.connecting))
+			ready := false
 			if changed {
 				c.state.Connection = state
 				if state == coremodel.Connected {
 					c.connecting = false
 					c.state.Busy = false
 					c.state.Status = "Connected."
+					ready = true
+				} else {
+					c.stopCatchupLocked()
+					if c.downAt.IsZero() {
+						c.downAt = time.Now().UTC()
+					}
 				}
 			}
 			c.mu.Unlock()
 			if changed {
 				c.changed()
+			}
+			if ready {
+				c.ConnectionReady(client)
 			}
 		}
 	}
@@ -1118,7 +1301,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.mu.Unlock()
 
 	outgoing := coremodel.Message{
-		ID: confirmedID, ChatID: chatID, SenderID: accountID, Text: text, CreatedAt: time.Now().UTC(),
+		ID: confirmedID, ChatID: chatID, SenderID: accountID, SenderName: "You", Text: text, CreatedAt: time.Now().UTC(),
 		ChatType: chatType, Position: position, Status: coremodel.MessageStatusNormal, Kind: coremodel.MessageKindText,
 	}
 	if outgoing.ChatType == coremodel.ChatTypeP2P {
@@ -1204,6 +1387,9 @@ func (c *Controller) Disconnect() error {
 	client := c.client
 	cancel := c.runCancel
 	c.runCancel = nil
+	c.runCtx = nil
+	c.stopCatchupLocked()
+	c.downAt = time.Now().UTC()
 	c.connecting = false
 	c.state.Busy = false
 	c.state.Connection = coremodel.Disconnected
@@ -1276,6 +1462,8 @@ func (c *Controller) Close() error {
 	client := c.client
 	cancel := c.runCancel
 	c.runCancel = nil
+	c.runCtx = nil
+	c.stopCatchupLocked()
 	c.mu.Unlock()
 	c.cancel()
 	if cancel != nil {

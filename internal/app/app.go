@@ -148,17 +148,8 @@ func (a *App) Controller() *uimodel.Controller { return a.controller }
 func (a *App) NativeView() func(*ui.Context) { return a.view }
 
 func (a *App) refresh(state uimodel.State) {
-	rows := a.controller.ChatMessages(state.ActiveChatID)
-	rows = messagesWithSentLines(rows, state.Transcript)
 	a.stateMu.Lock()
-	a.state = nativeState{
-		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
-		messageRows: rows, activeChatID: state.ActiveChatID,
-		busy: state.Busy, signedIn: state.SignedIn,
-		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
-		canLoadEarlier: state.CanLoadEarlier,
-		chats:          state.Chats,
-	}
+	a.state = a.projectState(state)
 	a.stateMu.Unlock()
 	a.windowMu.RLock()
 	window := a.window
@@ -168,10 +159,21 @@ func (a *App) refresh(state uimodel.State) {
 	}
 }
 
+// projectState 只生成不可变展示快照；原生渲染直接读取控制器最新状态，避免
+// 监听器尚未完成时按钮仍停留在上一帧。
+func (a *App) projectState(state uimodel.State) nativeState {
+	return nativeState{
+		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
+		messageRows: a.controller.ChatMessages(state.ActiveChatID), activeChatID: state.ActiveChatID,
+		busy: state.Busy, signedIn: state.SignedIn,
+		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
+		canLoadEarlier: state.CanLoadEarlier,
+		chats:          state.Chats,
+	}
+}
+
 func (a *App) nativeState() nativeState {
-	a.stateMu.RLock()
-	defer a.stateMu.RUnlock()
-	return a.state
+	return a.projectState(a.controller.State())
 }
 
 // SmokeTest exercises presentation state without creating a window or network.
