@@ -383,9 +383,12 @@ func (c *Client) UploadFile(ctx context.Context, request UploadFileRequest) (*Up
 	if mimeType == "" {
 		mimeType = mime.TypeByExtension(path.Ext(name))
 	}
-	createBody := marshalActionPayload(&pbpan.CreateFileUploadRequest{
+	createBody, err := marshalActionPayload(&pbpan.CreateFileUploadRequest{
 		FileType: defaultUploadFileType.Enum(), FileName: goproto.String(name), FileSize: goproto.Int64(int64(len(request.Data))),
 	})
+	if err != nil {
+		return nil, fmt.Errorf("encode Feishu upload create request: %w", err)
+	}
 	responseBody, err := c.uploadPost(ctx, "/upload/create", bytes.NewReader(createBody), "application/x-protobuf")
 	if err != nil {
 		return nil, err
@@ -418,7 +421,11 @@ func (c *Client) UploadFile(ctx context.Context, request UploadFileRequest) (*Up
 		complete.PartToCrc32[uint32(partID)] = checksum
 		start = end
 	}
-	responseBody, err = c.uploadPost(ctx, "/upload/complete", bytes.NewReader(marshalActionPayload(complete)), "application/x-protobuf")
+	completeBody, err := marshalActionPayload(complete)
+	if err != nil {
+		return nil, fmt.Errorf("encode Feishu upload complete request: %w", err)
+	}
+	responseBody, err = c.uploadPost(ctx, "/upload/complete", bytes.NewReader(completeBody), "application/x-protobuf")
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +439,10 @@ func (c *Client) UploadFile(ctx context.Context, request UploadFileRequest) (*Up
 // gatewayProto 统一校验 HTTP 状态、Packet.cmd/status、protobuf 解码及
 // proto2 required 字段，避免每个 action 重复实现响应验证。
 func (c *Client) gatewayProto(ctx context.Context, command int32, request, response goproto.Message) (goproto.Message, error) {
-	payload := marshalActionPayload(request)
+	payload, err := marshalActionPayload(request)
+	if err != nil {
+		return nil, fmt.Errorf("encode Feishu action request: %w", err)
+	}
 	body, err := c.gatewayPost(ctx, command, payload)
 	if err != nil {
 		return nil, err
@@ -534,12 +544,11 @@ func normalizeActionIDs(ids []string) []string {
 	return result
 }
 
-func marshalActionPayload(message goproto.Message) []byte {
-	payload, err := goproto.Marshal(message)
-	if err != nil {
-		panic(fmt.Sprintf("marshal action protobuf: %v", err))
-	}
-	return payload
+// marshalActionPayload 编码动作请求载荷。官方请求消息含 proto2 required
+// 字段，缺失时 Marshal 会失败：失败必须以错误返回给调用方降级，禁止在
+// 后台 goroutine 里 panic 拖垮进程。
+func marshalActionPayload(message goproto.Message) ([]byte, error) {
+	return goproto.Marshal(message)
 }
 
 func validUploadKey(key string) bool {

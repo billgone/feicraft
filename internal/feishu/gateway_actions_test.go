@@ -485,3 +485,18 @@ func TestUploadFileRejectsChecksumMismatch(t *testing.T) {
 }
 
 func crc32ForActionTest(data []byte) uint32 { return crc32.ChecksumIEEE(data) }
+
+// TestMarshalActionPayloadConvertsMarshalFailureToError 验证动作载荷编码失败
+// 转为返回错误：CompleteFileUploadRequest 含 proto2 required 字段，缺失时
+// goproto.Marshal 必然失败，panic 会在后台 goroutine 拖垮整个进程。
+func TestMarshalActionPayloadConvertsMarshalFailureToError(t *testing.T) {
+	if _, err := marshalActionPayload(&pbpan.CompleteFileUploadRequest{}); err == nil {
+		t.Fatal("缺 required 字段的动作载荷应返回错误")
+	}
+	payload, err := marshalActionPayload(&pbpan.CompleteFileUploadRequest{
+		UploadId: goproto.String("upload_1"), FileType: pbpan.CompleteFileUploadRequest_FILE.Enum(),
+	})
+	if err != nil || len(payload) == 0 {
+		t.Fatalf("合法动作载荷应成功编码: %v", err)
+	}
+}

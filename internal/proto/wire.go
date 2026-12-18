@@ -86,16 +86,33 @@ type Packet struct {
 
 var errWire = errors.New("invalid protobuf wire data")
 
+// WrapFrame 组装信封帧。兼容入口：编码失败返回空载荷（发送层按空载荷
+// 报错并降级），不再 panic 拖垮收发进程。
 func WrapFrame(p Packet, now time.Time) []byte {
+	envelope, err := WrapFrameE(p, now)
+	if err != nil {
+		return nil
+	}
+	return envelope
+}
+
+// WrapFrameE 组装信封帧；proto2 required 字段缺失等编码失败以错误返回。
+func WrapFrameE(p Packet, now time.Time) ([]byte, error) {
+	payload, err := MarshalPacketE(p)
+	if err != nil {
+		return nil, err
+	}
 	var f Frame
 	f.SeqID, f.LogID = uint64(now.Unix()), uint64(now.Unix())
 	f.Service, f.Method = 1, 1
 	f.Headers = []Entry{{Key: "x-request-time", Value: fmt.Sprint(now.UnixMilli())}}
-	f.PayloadType, f.Payload = "pb", MarshalPacket(p)
-	return MarshalFrame(f)
+	f.PayloadType, f.Payload = "pb", payload
+	return MarshalFrameE(f)
 }
 
-func MarshalFrame(f Frame) []byte {
+// MarshalFrameE 编码信封帧；官方生成类型含 proto2 required 字段（seqid、
+// logid、service、method 等），缺失时 Marshal 会失败，必须以错误返回。
+func MarshalFrameE(f Frame) ([]byte, error) {
 	pf := &pbframe.Frame{
 		Seqid:           goproto.Uint64(f.SeqID),
 		Logid:           goproto.Uint64(f.LogID),
@@ -111,10 +128,12 @@ func MarshalFrame(f Frame) []byte {
 			Value: goproto.String(h.Value),
 		})
 	}
-	raw, err := goproto.Marshal(pf)
-	if err != nil {
-		panic(err) // 官方生成类型的 Marshal 不会失败
-	}
+	return goproto.Marshal(pf)
+}
+
+// MarshalFrame 是兼容入口：编码失败返回空载荷，由发送层按空载荷报错并降级。
+func MarshalFrame(f Frame) []byte {
+	raw, _ := MarshalFrameE(f)
 	return raw
 }
 
@@ -133,7 +152,9 @@ func ParseFrame(b []byte) (Frame, error) {
 	return f, nil
 }
 
-func MarshalPacket(p Packet) []byte {
+// MarshalPacketE 编码网关 Packet；官方 schema 中 payload_type 与 cmd 是
+// proto2 required 字段，缺失时 Marshal 会失败，必须以错误返回而不是 panic。
+func MarshalPacketE(p Packet) ([]byte, error) {
 	pp := &pbimproto.Packet{
 		Sid:         goproto.String(p.SID),
 		PayloadType: pbimproto.PayloadType(p.PayloadType).Enum(),
@@ -145,10 +166,12 @@ func MarshalPacket(p Packet) []byte {
 		pp.Status = goproto.Uint32(p.Status)
 	}
 	pp.CompactedSids = append(pp.CompactedSids, p.CompactedSids...)
-	raw, err := goproto.Marshal(pp)
-	if err != nil {
-		panic(err)
-	}
+	return goproto.Marshal(pp)
+}
+
+// MarshalPacket 是兼容入口：编码失败返回空载荷，由发送层按空载荷报错并降级。
+func MarshalPacket(p Packet) []byte {
+	raw, _ := MarshalPacketE(p)
 	return raw
 }
 

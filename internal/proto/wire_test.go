@@ -8,6 +8,8 @@ import (
 	"time"
 
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbframe "github.com/qiangyt/FeiCraft/internal/pb/frame"
+	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -313,5 +315,33 @@ func TestFramePayloadRejectsOversizedDecompressedPayload(t *testing.T) {
 	}
 	if _, err := FramePayload(Frame{PayloadEncoding: "gzip", Payload: buf.Bytes()}); err == nil {
 		t.Fatal("超过解压上限的帧应报错")
+	}
+}
+
+// TestMarshalAdaptersNeverPanicAndRequiredFieldsStayChecked 验证信封编码的
+// panic 防护：官方 frame/packet schema 含 proto2 required 字段，底层 Marshal
+// 对缺失字段必然失败；适配层因总是显式写入 required 指针而不会失败，但错误
+// 分支必须以错误返回、兼容入口必须返回空载荷而不是 panic 拖垮收发进程。
+func TestMarshalAdaptersNeverPanicAndRequiredFieldsStayChecked(t *testing.T) {
+	// 修复依据：底层生成类型对 required 缺失确实会失败。
+	if _, err := goproto.Marshal(&pbframe.Frame{}); err == nil {
+		t.Fatal("官方 Frame 缺 required 字段时 Marshal 必须失败")
+	}
+	if _, err := goproto.Marshal(&pbimproto.Packet{}); err == nil {
+		t.Fatal("官方 Packet 缺 required 字段时 Marshal 必须失败")
+	}
+	// 适配层补齐 required 指针，零值输入也能编码；错误分支不再 panic。
+	if raw, err := MarshalFrameE(Frame{}); err != nil || len(raw) == 0 {
+		t.Fatalf("零值 Frame 适配层应补齐 required 并编码成功: %v", err)
+	}
+	if raw, err := MarshalPacketE(Packet{}); err != nil || len(raw) == 0 {
+		t.Fatalf("零值 Packet 适配层应补齐 required 并编码成功: %v", err)
+	}
+	envelope := WrapFrame(Packet{PayloadType: PayloadPB, Command: CommandPing}, time.Unix(0, 0))
+	if len(envelope) == 0 {
+		t.Fatal("合法 Packet 的 WrapFrame 应产出信封")
+	}
+	if _, err := ParseFrame(envelope); err != nil {
+		t.Fatalf("信封应可回读: %v", err)
 	}
 }
