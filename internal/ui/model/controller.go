@@ -101,6 +101,13 @@ type ChatEntry struct {
 	Active      bool
 	// AtMe 表示最后一条消息是否 @ 我（供列表 @ 徽标）。
 	AtMe bool
+	// LastActive 是最近一条已知消息的时间（派生展示字段，供列表右上时间）。
+	LastActive time.Time
+	// Muted/Bot/AllMembers 是行徽标的派生展示字段；当前协议层尚未提供
+	// 静音、机器人与全员群标记，恒为 false，仅预留渲染路径。
+	Muted      bool
+	Bot        bool
+	AllMembers bool
 }
 
 // maxChatLogLines 限制每个会话保留的展示行与消息记录条数，避免长会话在
@@ -286,9 +293,20 @@ func (c *Controller) commitLocked() {
 			continue
 		}
 		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
-			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe})
+			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
+			LastActive: chatLastActive(rec.log)})
 	}
 	c.state.Chats = entries
+}
+
+// chatLastActive 从会话记录尾部派生最近消息时间（派生展示字段，不改存储）。
+func chatLastActive(log []coremodel.Message) time.Time {
+	for i := len(log) - 1; i >= 0; i-- {
+		if !log[i].CreatedAt.IsZero() {
+			return log[i].CreatedAt
+		}
+	}
+	return time.Time{}
 }
 
 // resetChatsLocked 清空会话注册表（新会话安装或退出登录时）。

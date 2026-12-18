@@ -353,7 +353,7 @@ func TestNativeHeadlessGroupChatSwitchViaChatList(t *testing.T) {
 		}
 		return false
 	})
-	clickNativeUI(t, tester, "研发群 (1)")
+	clickNativeUI(t, tester, "研发群")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.ActiveChatID == "oc_group" && strings.Contains(s.Transcript, "ou_groupie: 群聊-您好")
 	})

@@ -114,18 +114,6 @@ func activeChatName(s nativeState) string {
 	return ""
 }
 
-// chatListLabel 渲染会话列表一行的文案：名称 + 未读数 + @我 徽标。
-func chatListLabel(chat uimodel.ChatEntry) string {
-	label := chat.Name
-	if chat.Unread > 0 {
-		label += fmt.Sprintf(" (%d)", chat.Unread)
-	}
-	if chat.AtMe {
-		label += " @"
-	}
-	return label
-}
-
 type nativeSection int
 
 const (
@@ -157,6 +145,7 @@ type App struct {
 	controller  *uimodel.Controller
 	login       func(context.Context) error
 	messageList messageListState
+	chatList    chatListState
 	contacts    *ContactsPane
 	searchPane  *SearchPane
 	modules     *WebViewShell
@@ -737,23 +726,11 @@ func (a *App) closeWindowRequested() {
 	a.withWindow(func(w *mygo.Window) { w.Close() })
 }
 
-// viewChatColumn 渲染消息栏：图标栏 53 + 会话列表 375（T3 换肤前为过渡结构）。
+// viewChatColumn 渲染消息栏：图标栏 53 + 会话列表 375（需求 R2/R4）。
 func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 	ui.Row(c).Width(RailWidth + ChatListWidth).FillHeight().Shrink(0).Gap(0).Children(func() {
-		// 图标栏占位（T3 换肤）。
-		ui.Box(c).Width(RailWidth).FillHeight().Background(ui.Hex(ColorBgRail)).Shrink(0)
-		// 会话列表过渡结构（T3 重构为 chat_list.go）。
-		ui.Column(c).Width(ChatListWidth).FillHeight().Padding(8).Gap(4).Children(func() {
-			ui.Text(c, "消息").FontSize(16).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
-			if len(state.chats) == 0 {
-				ui.Text(c, "暂无会话").FontSize(12).TextColor(ui.Hex(ColorTextMuted))
-			}
-			for _, chat := range state.chats {
-				if ui.Button(c, chatListLabel(chat)).Clicked() {
-					a.selectChatNow(chat.ID)
-				}
-			}
-		})
+		a.viewRail(c)
+		a.chatList.view(c, state.chats, a.selectChatNow)
 	})
 }
 
