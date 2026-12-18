@@ -118,6 +118,63 @@ func TestQrLoginAppPostsRootParamsThenRunsResponseMode(t *testing.T) {
 	}
 }
 
+func TestQrCrossURISelectionUsesPolicyThenWebOriginTieBreak(t *testing.T) {
+	accountsCross := "https://accounts.feishu.cn/accounts/web/cross?token=hidden"
+	openCross := "https://open.feishu.cn/accounts/web/cross?token=hidden"
+	tests := []struct {
+		name, fields string
+		want         string
+		wantErr      bool
+	}{
+		{"singular accounts 主机", `"cross_login_uri":"` + accountsCross + `"`, accountsCross, false},
+		{"singular WebOrigin 主机", `"cross_login_uri":"` + crossURI + `"`, crossURI, false},
+		{"singular open 主机", `"cross_login_uri":"` + openCross + `"`, openCross, false},
+		{"plural 唯一合法项", `"cross_login_uris":["https://evil.test/secret","` + accountsCross + `"]`, accountsCross, false},
+		{"plural 多个但 WebOrigin 唯一", `"cross_login_uris":["` + accountsCross + `","` + crossURI + `","` + openCross + `"]`, crossURI, false},
+		{"plural 多个无 WebOrigin 歧义", `"cross_login_uris":["` + accountsCross + `","` + openCross + `"]`, "", true},
+		{"非法主机", `"cross_login_uri":"https://evil.test/secret"`, "", true},
+		{"空 singular", `"cross_login_uri":""`, "", true},
+		{"相对 cross", `"cross_login_uri":"/accounts/web/cross?token=hidden"`, "https://accounts.feishu.cn/accounts/web/cross?token=hidden", false},
+		{"越界协议相对", `"cross_login_uri":"//evil.test/secret"`, "", true},
+		{"非法 scheme", `"cross_login_uri":"javascript:alert(1)"`, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect",` + tt.fields + `}}}`
+			d := newScriptDoer(initResponse(), pollingResponse(body, "session=sess-partial; Path=/; Secure"))
+			if !tt.wantErr {
+				d.responses = append(d.responses, jsonResponse(200, `{}`, nil))
+			}
+			data, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{})
+			if tt.wantErr {
+				if err == nil || !errors.Is(err, auth.ErrQrFlowAborted) || len(data.Cookies) != 0 {
+					t.Fatalf("非法或歧义地址必须失败: data=%+v err=%v", data, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, _ := d.requestAt(2)
+			if req.URL.String() != tt.want {
+				t.Fatalf("选择地址=%s，期望 %s", req.URL, tt.want)
+			}
+		})
+	}
+}
+
+func TestQrRelativeLocalFinalizationResolvesAgainstAccountsOrigin(t *testing.T) {
+	body := `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"dual_domain_sync","local_login_uri":"/accounts/web/dual_domain/start_sync?bind=1"}}}`
+	d := newScriptDoer(initResponse(), pollingResponse(body, "session=sess-partial; Path=/; Secure"), jsonResponse(200, `{}`, nil))
+	if _, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := d.requestAt(2)
+	if req.URL.Host != "accounts.feishu.cn" || req.URL.Path != "/accounts/web/dual_domain/start_sync" {
+		t.Fatalf("相对 local 未基于 accounts 解析: %s", req.URL)
+	}
+}
+
 func TestQrRedirectAcceptsCrossLoginURIsVariantDeterministically(t *testing.T) {
 	tests := []struct {
 		name, cross string

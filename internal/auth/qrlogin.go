@@ -197,36 +197,91 @@ func crossURIList(raw json.RawMessage) ([]string, string, error) {
 }
 
 func (q *QrLogin) logCrossURIShape(step *qrEnterApp) {
-	loginDebugf("最终化地址形状 mode=%s cross_login_uri=%s cross_login_uris=%s count=%d local_login_uri=%s",
-		safeFinalizeMode(step.Mode), debugSafe(step.crossURIKind), debugSafe(step.crossURIsKind), step.crossURIsCount, debugSafe(step.localURIKind))
+	loginDebugf("最终化地址形状 mode=%s cross_login_uri=%s singular_len=%d cross_login_uris=%s count=%d local_login_uri=%s",
+		safeFinalizeMode(step.Mode), debugSafe(step.crossURIKind), len(step.CrossURI), debugSafe(step.crossURIsKind), step.crossURIsCount, debugSafe(step.localURIKind))
 }
 
+type crossURICandidate struct {
+	raw       string
+	resolved  string
+	host      string
+	webOrigin bool
+}
+
+// resolveCrossURI 先执行区域 URL 安全校验；singular 非空时直接接受唯一合法项。
+// plural 多个合法项时，仅用 WebOrigin 精确匹配消歧，仍歧义则失败。
 func (q *QrLogin) resolveCrossURI(step *qrEnterApp) error {
-	seen := map[string]bool{}
-	var usable []string
-	for _, candidate := range step.crossCandidates {
-		if seen[candidate] {
-			continue
-		}
-		seen[candidate] = true
-		u, err := url.Parse(candidate)
-		if err != nil {
-			continue
-		}
-		if err := validateFinalizeURL(u, q.region.Domain); err != nil {
-			continue
-		}
-		web, err := url.Parse(q.region.WebOrigin())
-		if err != nil || u.Scheme != web.Scheme || strings.ToLower(u.Hostname()) != strings.ToLower(web.Hostname()) {
-			continue
-		}
-		usable = append(usable, candidate)
+	candidates := step.crossCandidates
+	if step.CrossURI != "" {
+		candidates = []string{step.CrossURI}
 	}
-	if len(usable) != 1 {
+	loginDebugf("候选地址总数 singular_len=%d total=%d", len(step.CrossURI), len(candidates))
+	seen := map[string]bool{}
+	var valid []crossURICandidate
+	for _, raw := range candidates {
+		candidate, category := q.inspectCrossCandidate(raw)
+		loginDebugf("候选地址 host=%s result=%s", candidate.host, category)
+		if category != "valid" || seen[candidate.resolved] {
+			continue
+		}
+		seen[candidate.resolved] = true
+		valid = append(valid, candidate)
+	}
+	web, _ := url.Parse(q.region.WebOrigin())
+	var webMatches []crossURICandidate
+	for _, candidate := range valid {
+		u, _ := url.Parse(candidate.resolved)
+		if candidate.webOrigin && u != nil && web != nil && u.Scheme == web.Scheme && strings.ToLower(u.Hostname()) == strings.ToLower(web.Hostname()) {
+			webMatches = append(webMatches, candidate)
+		}
+	}
+	var selected *crossURICandidate
+	switch {
+	case len(valid) == 1:
+		selected = &valid[0]
+	case len(valid) > 1 && len(webMatches) == 1:
+		selected = &webMatches[0]
+	}
+	if selected == nil {
+		result := "missing"
+		if len(valid) > 1 {
+			result = "ambiguous"
+		}
+		loginDebugf("候选选择 total=%d valid=%d web_origin=%d result=%s", len(candidates), len(valid), len(webMatches), result)
 		return finalizeError("cross_login_uri 缺少唯一可用地址")
 	}
-	step.CrossURI = usable[0]
+	step.CrossURI = selected.resolved
+	loginDebugf("候选选择 total=%d valid=%d web_origin=%d result=valid host=%s", len(candidates), len(valid), len(webMatches), selected.host)
 	return nil
+}
+
+func (q *QrLogin) inspectCrossCandidate(raw string) (crossURICandidate, string) {
+	candidate := crossURICandidate{raw: raw, host: "unparsed"}
+	if raw == "" {
+		return candidate, "url_policy"
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return candidate, "parse"
+	}
+	base, err := url.Parse(q.region.AccountsOrigin())
+	if err != nil {
+		return candidate, "parse"
+	}
+	if !u.IsAbs() {
+		u = base.ResolveReference(u)
+	}
+	candidate.host = strings.ToLower(u.Hostname())
+	if candidate.host == "" {
+		candidate.host = "unparsed"
+	}
+	if err := validateFinalizeURL(u, q.region.Domain); err != nil {
+		return candidate, "url_policy"
+	}
+	candidate.resolved = u.String()
+	web, err := url.Parse(q.region.WebOrigin())
+	candidate.webOrigin = err == nil && u.Scheme == web.Scheme && strings.ToLower(u.Hostname()) == strings.ToLower(web.Hostname())
+	return candidate, "valid"
 }
 
 // StartQrLogin 执行 Init，创建登录流程。
@@ -683,7 +738,7 @@ func validateFinalizeURL(u *url.URL, domain string) error {
 		return finalizeError("最终化地址主机不合格")
 	}
 	host := strings.ToLower(u.Hostname())
-	if host != "accounts."+domain && host != "open-dev."+domain {
+	if host != "accounts."+domain && host != "open-dev."+domain && host != "open."+domain {
 		return finalizeError("最终化地址主机不在区域白名单")
 	}
 	if strings.ContainsAny(u.String(), "\x00\r\n") {
@@ -700,7 +755,15 @@ func validateFinalizeURL(u *url.URL, domain string) error {
 
 // followFinalizeHops 手动逐跳跟随 2xx/3xx 链，每跳重新校验 URL 并收集 Set-Cookie。
 func (q *QrLogin) followFinalizeHops(ctx context.Context, raw string) error {
-	uri := raw
+	base, err := url.Parse(q.region.AccountsOrigin())
+	if err != nil {
+		return finalizeError("最终化基地址无效")
+	}
+	initial, err := url.Parse(raw)
+	if err != nil {
+		return finalizeError("最终化地址无法解析")
+	}
+	uri := base.ResolveReference(initial).String()
 	for {
 		if q.finalizeHops >= qrFinalizeMaxRedirects {
 			return finalizeError("最终化跳转超过上限")

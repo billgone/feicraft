@@ -145,6 +145,7 @@ func (s *QrLoginSession) run(ctx context.Context, cancel context.CancelFunc) {
 		OnRefresh: s.onRefresh,
 	}
 	data, err := s.opts.Login(ctx, hooks, s.pacer())
+	notify := false
 	s.mu.Lock()
 	s.data, s.err = data, err
 	s.finished = true
@@ -152,13 +153,18 @@ func (s *QrLoginSession) run(ctx context.Context, cancel context.CancelFunc) {
 	case err == nil:
 		if !s.opts.DeferSuccess {
 			s.phase = LoginSuccess
+			notify = true
 		}
 	case errors.Is(err, context.Canceled):
 		// 取消不是失败：窗口即将关闭，阶段保持不变。
 	default:
 		s.phase = LoginFailed
+		notify = true
 	}
 	s.mu.Unlock()
+	if notify {
+		s.notifyUpdate()
+	}
 	close(s.done)
 	if s.opts.OnFinish != nil {
 		s.opts.OnFinish(err)

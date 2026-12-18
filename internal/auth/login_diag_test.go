@@ -64,6 +64,45 @@ func TestCrossLoginURIShapeDiagnosticsNeverLeakValues(t *testing.T) {
 	}
 }
 
+func TestCrossURISelectionDiagnosticsOnlyIncludeHostsAndCategories(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
+	buf := captureLoginDebug(t)
+	q := &QrLogin{region: DefaultRegion()}
+	step := &qrEnterApp{Mode: "redirect", CrossURI: "https://accounts.feishu.cn/private?token=hidden", crossURIKind: "string", localURIKind: "null"}
+	q.logCrossURIShape(step)
+	if err := q.resolveCrossURI(step); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, marker := range []string{"singular_len=", "total=1", "host=accounts.feishu.cn", "result=valid"} {
+		if !strings.Contains(out, marker) {
+			t.Fatalf("缺少候选安全诊断 %q: %s", marker, out)
+		}
+	}
+	for _, forbidden := range []string{"https://", "/private", "token=", "hidden"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("候选诊断泄露地址 %q: %s", forbidden, out)
+		}
+	}
+
+	pluralBuf := captureLoginDebug(t)
+	plural := &qrEnterApp{Mode: "redirect", crossCandidates: []string{":bad", "https://evil.test/secret", "https://accounts.feishu.cn/other", "https://open-dev.feishu.cn/next/messenger"}}
+	if err := q.resolveCrossURI(plural); err != nil {
+		t.Fatal(err)
+	}
+	pluralOut := pluralBuf.String()
+	for _, marker := range []string{"host=unparsed result=parse", "host=evil.test result=url_policy", "host=accounts.feishu.cn result=valid", "host=open-dev.feishu.cn result=valid", "result=valid"} {
+		if !strings.Contains(pluralOut, marker) {
+			t.Fatalf("缺少复数候选诊断 %q: %s", marker, pluralOut)
+		}
+	}
+	for _, forbidden := range []string{"https://", "/secret", "/other", "/next/messenger", "token="} {
+		if strings.Contains(pluralOut, forbidden) {
+			t.Fatalf("复数候选诊断泄露地址 %q: %s", forbidden, pluralOut)
+		}
+	}
+}
+
 // 登录诊断开关只关闭 login-debug 组件，不关闭应用其他日志。
 func TestLoginDebugSwitchDoesNotDisableApplicationLogging(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "0")

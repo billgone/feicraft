@@ -371,9 +371,18 @@ func TestDesktopQrLoginDoesNotShowSuccessBeforeFinalizationCompletes(t *testing.
 	session := waitCapturedSession(t, capture)
 	tester := ui.NewTesterWith(app.LoginView(session), 380, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	waitLoginPhase(t, tester, session, app.LoginWaitingScan, nil)
+	capture.mu.Lock()
+	before := capture.invalidated
+	capture.mu.Unlock()
 	session.Poll()
 	if err := waitLoginDone(t, errCh); err == nil {
 		t.Fatal("缺少 cross_login_uri 必须失败")
+	}
+	capture.mu.Lock()
+	after := capture.invalidated
+	capture.mu.Unlock()
+	if after <= before {
+		t.Fatal("认证终态失败必须通知窗口刷新，不能停留在已扫码待确认")
 	}
 	waitLoginPhase(t, tester, session, app.LoginFailed, nil)
 	if tester.HasText("登录成功") || capture.wasClosed() {
