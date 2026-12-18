@@ -162,7 +162,9 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 	err = a.ConfigureWave3(Wave3Options{
 		Media:         Wave3MediaOptions{Dir: filepath.Join(t.TempDir(), "cache"), Downloader: downloader, Preview: preview, Chooser: waveChooser{path: saved}},
 		SearchService: searchService,
-		Session:       func() coremodel.SessionData { return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}} },
+		Session: func() coremodel.SessionData {
+			return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}
+		},
 		Modules: func(session coremodel.SessionData) (*webview.Manager, error) {
 			m, err := webview.NewManager(webview.Config{Roots: webview.DefaultRoots(auth.Regions["feishu"]), Factory: factory, Session: waveSession{account: session.User.ID, onClear: factory.clear}, Owner: a})
 			if err == nil {
@@ -312,7 +314,7 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 	}
 	// 模拟下一账号会话；旧页面不得复用，搜索账号随之更新。
 	if err := controller.LoginWith(ctx, func(context.Context) (coremodel.SessionData, error) {
-		return coremodel.SessionData{User: coremodel.User{ID: "ou_next"}}, nil
+		return coremodel.SessionData{User: coremodel.User{ID: "ou_next"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -345,10 +347,10 @@ func newWaveController() *uimodel.Controller {
 type waveAuth struct{}
 
 func (waveAuth) Restore(context.Context) (coremodel.SessionData, error) {
-	return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}}, nil
+	return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
 }
 func (waveAuth) Login(context.Context) (coremodel.SessionData, error) {
-	return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}}, nil
+	return coremodel.SessionData{User: coremodel.User{ID: "ou_self"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
 }
 func (waveAuth) SignOut(context.Context) error { return nil }
 

@@ -256,7 +256,7 @@ func TestLoadEarlierMessagesRequiresCapabilityAndCachedPosition(t *testing.T) {
 }
 
 func validSession() coremodel.SessionData {
-	return coremodel.SessionData{User: coremodel.User{ID: "ou_self", Name: "Test User"}}
+	return coremodel.SessionData{User: coremodel.User{ID: "ou_self", Name: "Test User"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}
 }
 
 func TestRestoreMissingCredentialsShowsSignedOutState(t *testing.T) {

@@ -44,7 +44,7 @@ func (w *testNativeWindow) IsDestroyed() bool                     { return false
 type serviceTestAuth struct{}
 
 func (serviceTestAuth) Restore(context.Context) (model.SessionData, error) {
-	return model.SessionData{User: model.User{ID: "ou_self", Name: "Me"}}, nil
+	return model.SessionData{User: model.User{ID: "ou_self", Name: "Me"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
 }
 func (serviceTestAuth) Login(context.Context) (model.SessionData, error) {
 	return model.SessionData{}, nil

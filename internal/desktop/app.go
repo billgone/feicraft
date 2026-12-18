@@ -37,6 +37,8 @@ type Options struct {
 	LoginManualPacing bool
 	// NewLoginWindow 创建登录窗口；nil 使用原生窗口（生产）。测试注入以捕获展示器。
 	NewLoginWindow func(app.LoginPresenter) LoginWindow
+	// NewClient 允许无画面测试替换协议客户端构造；nil 使用生产实现。
+	NewClient func(feishu.Options) (*feishu.Client, error)
 	// Store 为可选消息存储；nil 时在 MyGo 用户数据目录打开生产 SQLite。
 	Store store.MessageStore
 	// NewNotifier 允许无画面测试替换原生通知 sink；nil 使用 MyGo 通知。
@@ -109,6 +111,10 @@ func New(opts Options) (*App, error) {
 	sessions := &desktopSessions{}
 	var shell *app.App
 	var controller *uimodel.Controller
+	newClient := opts.NewClient
+	if newClient == nil {
+		newClient = feishu.New
+	}
 	controller = uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: service,
 		Store:         messageStore,
@@ -118,7 +124,7 @@ func New(opts Options) (*App, error) {
 			var client *feishu.Client
 			var err error
 			options.OnConnected = func() { controller.ConnectionReady(client) }
-			client, err = feishu.New(options)
+			client, err = newClient(options)
 			if err == nil {
 				gateway.set(client, session.User.ID)
 				sessions.set(session)
@@ -228,19 +234,37 @@ func (a *App) Run() error {
 	return a.window.Run()
 }
 
-// login 驱动二维码扫码登录：先进入控制器（保持与测试注入一致的形状），
-// 打开原生登录窗口展示二维码，校验通过后写入凭据库。
+// login 等认证与控制器安装都成功后才关闭登录窗口；任一阶段失败均保留错误窗口。
 func (a *App) login(ctx context.Context) error {
 	if a.service == nil {
 		return errors.New("desktop: authentication service is unavailable")
 	}
-	return a.Controller().LoginWith(ctx, a.qrLogin)
+	var capture qrLoginCapture
+	err := a.Controller().LoginWith(ctx, func(ctx context.Context) (coremodel.SessionData, error) {
+		return a.qrLogin(ctx, &capture)
+	})
+	if err != nil {
+		if capture.session != nil {
+			capture.session.Fail(err)
+		}
+		return err
+	}
+	if capture.session != nil {
+		capture.session.Complete()
+	}
+	if capture.window != nil {
+		capture.window.Close()
+	}
+	return nil
 }
 
-// qrLogin 打开原生二维码登录窗口并阻塞至流程结束。
-// 成功后窗口自动关闭；失败保留窗口展示“登录失败，可重试”；
-// 取消（按钮或关闭窗口）立即结束流程并关闭窗口。
-func (a *App) qrLogin(ctx context.Context) (coremodel.SessionData, error) {
+type qrLoginCapture struct {
+	window  LoginWindow
+	session *app.QrLoginSession
+}
+
+// qrLogin 打开原生二维码登录窗口并阻塞至认证结束；关窗由 login 在安装成功后执行。
+func (a *App) qrLogin(ctx context.Context, capture *qrLoginCapture) (coremodel.SessionData, error) {
 	var (
 		mu      sync.Mutex
 		window  LoginWindow
@@ -255,13 +279,9 @@ func (a *App) qrLogin(ctx context.Context) (coremodel.SessionData, error) {
 		}
 	}
 	session = app.NewQrLoginSession(app.LoginSessionOptions{
-		Login:        a.qrLoginFunc(),
-		ManualPacing: a.manualPacing,
-		OnFinish: func(err error) {
-			if err == nil {
-				closeWindow()
-			}
-		},
+		Login:             a.qrLoginFunc(),
+		ManualPacing:      a.manualPacing,
+		DeferSuccess:      true,
 		OnCancelRequested: closeWindow,
 		OnUpdate: func() {
 			mu.Lock()
@@ -279,6 +299,7 @@ func (a *App) qrLogin(ctx context.Context) (coremodel.SessionData, error) {
 	mu.Lock()
 	window = factory(session)
 	mu.Unlock()
+	capture.window, capture.session = window, session
 	session.Start(ctx)
 	return session.Result()
 }
@@ -287,6 +308,17 @@ func (a *App) qrLogin(ctx context.Context) (coremodel.SessionData, error) {
 func (a *App) qrLoginFunc() app.LoginFunc {
 	service := a.service
 	return func(ctx context.Context, hooks *auth.LoginHooks, pace func(context.Context)) (coremodel.SessionData, error) {
+		if hooks != nil && hooks.OnStatus != nil {
+			onStatus := hooks.OnStatus
+			local := *hooks
+			local.OnStatus = func(status auth.QrPollStatus) {
+				// 轮询成功仅表示即将最终化；展示成功必须等待控制器安装完成。
+				if status != auth.QrStatusSuccess {
+					onStatus(status)
+				}
+			}
+			hooks = &local
+		}
 		return service.LoginWithHooks(ctx, auth.LoginRunOptions{Hooks: hooks, Pace: pace})
 	}
 }

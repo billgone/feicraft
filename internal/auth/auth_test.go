@@ -49,7 +49,9 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 func (f roundTripFunc) Do(r *http.Request) (*http.Response, error)        { return f(r) }
 func response(status int, body string) *http.Response {
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	resp := &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	resp.Header.Set("Content-Type", "text/html")
+	return resp
 }
 
 func TestRegionAndCookieDomainBoundaries(t *testing.T) {

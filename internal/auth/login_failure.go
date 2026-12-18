@@ -91,6 +91,8 @@ func safeLoginReason(err error) string {
 		return "登录失败：ticket 校验被拒"
 	case errors.Is(err, ErrUserInfoRejected):
 		return "登录失败：用户信息校验被拒"
+	case errors.Is(err, ErrGatewayIdentity):
+		return "登录失败：网关身份信息缺失，请重新扫码"
 	case errors.Is(err, ErrInvalidSession):
 		return "登录失败：会话校验未通过，请重新扫码"
 	default:

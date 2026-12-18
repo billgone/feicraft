@@ -123,7 +123,7 @@ func TestNativeMessageListSwitchesActiveChat(t *testing.T) {
 	})
 	defer controller.Close()
 	if err := controller.LoginWith(context.Background(), func(context.Context) (coremodel.SessionData, error) {
-		return coremodel.SessionData{User: coremodel.User{ID: "ou_me", Name: "我"}}, nil
+		return coremodel.SessionData{User: coremodel.User{ID: "ou_me", Name: "我"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}

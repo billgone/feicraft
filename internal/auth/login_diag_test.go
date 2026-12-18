@@ -36,6 +36,25 @@ func TestSafeFinalizeModeDoesNotEchoUntrustedText(t *testing.T) {
 	}
 }
 
+func TestCrossLoginURIShapeDiagnosticsNeverLeakValues(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
+	buf := captureLoginDebug(t)
+	q := &QrLogin{}
+	step := &qrEnterApp{Mode: "redirect", LocalURI: "https://accounts.feishu.cn/secret?ticket=hidden", CrossURI: "https://open-dev.feishu.cn/secret?token=hidden", crossURIKind: "string", crossURIsKind: "array", crossURIsCount: 2, localURIKind: "string"}
+	q.logCrossURIShape(step)
+	out := buf.String()
+	for _, marker := range []string{"mode=redirect", "cross_login_uri=string", "cross_login_uris=array", "count=2", "local_login_uri=string"} {
+		if !strings.Contains(out, marker) {
+			t.Fatalf("缺少安全形状诊断 %q: %s", marker, out)
+		}
+	}
+	for _, forbidden := range []string{"secret", "hidden", "ticket=", "token=", "accounts.feishu.cn", "open-dev.feishu.cn"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("地址形状诊断泄露秘密 %q: %s", forbidden, out)
+		}
+	}
+}
+
 // 登录诊断开关只关闭 login-debug 组件，不关闭应用其他日志。
 func TestLoginDebugSwitchDoesNotDisableApplicationLogging(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "0")

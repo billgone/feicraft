@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -49,6 +50,8 @@ func CredentialKeyForRegion(region Region) string {
 var (
 	ErrInvalidSession = errors.New("Feishu session is invalid or expired")
 	ErrNoCredentials  = errors.New("no saved Feishu credentials")
+	// ErrGatewayIdentity 表示信使页面未提供完整且匹配区域的网关身份。
+	ErrGatewayIdentity = errors.New("gateway identity is unavailable")
 )
 
 // Vault stores one small JSON credential in the OS credential manager.
@@ -326,7 +329,15 @@ func (s *Service) Validate(ctx context.Context, data model.SessionData) (model.S
 	}
 	loginDebugf("用户信息校验成功 user_id_len=%d", len(user.ID))
 	data.User = user
-	data.AppKey, data.WebAppID = s.gatewayIdentity(ctx, data)
+	appKey, webAppID, err := s.gatewayIdentity(ctx, data)
+	if err != nil {
+		loginDebugf("网关身份校验失败 error=%s", err)
+		return data, err
+	}
+	if strings.TrimSpace(data.User.ID) == "" || strings.TrimSpace(data.DeviceID) == "" || strings.TrimSpace(appKey) == "" || strings.TrimSpace(webAppID) == "" {
+		return data, fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
+	}
+	data.AppKey, data.WebAppID = appKey, webAppID
 	data.SavedAt = s.now()
 	return data, nil
 }
@@ -467,38 +478,48 @@ func (s *Service) UserInfo(ctx context.Context, data model.SessionData) (model.U
 	return out.Data.User, nil
 }
 
-// gatewayIdentity reads the messenger HTML for the current web app key. A page
-// layout change yields a clear, non-secret configuration error rather than a bad WS URL.
-func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (appKey, webAppID string) {
-	if data.AppKey != "" && data.WebAppID != "" {
-		return data.AppKey, data.WebAppID
+// gatewayIdentity 从信使 HTML 读取完整网关身份；页面形状、状态或区域不匹配
+// 均返回固定脱敏错误，绝不使用默认 appKey 或默认 WebAppID 掩盖缺失。
+func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (string, string, error) {
+	if strings.TrimSpace(data.AppKey) != "" && strings.TrimSpace(data.WebAppID) != "" {
+		if strings.TrimSpace(data.WebAppID) != s.region.WebAppID {
+			loginDebugf("网关身份校验失败 app_key=%t tea_app_id_match=%t", true, false)
+			return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
+		}
+		return strings.TrimSpace(data.AppKey), strings.TrimSpace(data.WebAppID), nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.region.MessengerPageURL(), nil)
 	if err != nil {
-		return "", ""
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
 	s.applyWebHeaders(req, data, s.region.MessengerPageURL())
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return "", ""
+		loginDebugf("网关页面 status=0 content_type=missing body_len=0 app_key=false tea_app_id=false")
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		return "", ""
+	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
+	loginDebugf("网关页面 status=%d content_type=%s body_len=%d app_key=false tea_app_id=false", resp.StatusCode, debugSafe(contentType), len(body))
+	if readErr != nil || resp.StatusCode != http.StatusOK || contentType != "text/html" {
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
 	appKeyRE := regexp.MustCompile(`appKey\s*:\s*["']([A-Za-z0-9_-]+)["']`)
 	webAppRE := regexp.MustCompile(`teaAppId["']?\s*:\s*["']?([0-9]+)`)
+	var appKey, webAppID string
 	if m := appKeyRE.FindSubmatch(body); len(m) == 2 {
 		appKey = string(m[1])
 	}
 	if m := webAppRE.FindSubmatch(body); len(m) == 2 {
 		webAppID = string(m[1])
 	}
-	if webAppID == "" {
-		webAppID = s.region.WebAppID
-	} // web SDK fallback, not a credential.
-	return appKey, webAppID
+	matched := appKey != "" && webAppID != "" && webAppID == s.region.WebAppID
+	loginDebugf("网关身份形状 app_key=%t app_key_len=%d tea_app_id=%t tea_app_id_match=%t", appKey != "", len(appKey), webAppID != "", webAppID != "" && webAppID == s.region.WebAppID)
+	if !matched {
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
+	}
+	return appKey, webAppID, nil
 }
 
 func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, referer string) {

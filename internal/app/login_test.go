@@ -183,7 +183,7 @@ func (f *sessionQrHTTP) counts() (inits, polls int) {
 }
 
 func (f *sessionQrHTTP) Do(r *http.Request) (*http.Response, error) {
-	resp := &http.Response{StatusCode: 200, Header: http.Header{}}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}}
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
 		f.mu.Lock()

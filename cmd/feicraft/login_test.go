@@ -103,7 +103,9 @@ func pickInt(seq []int, i int) int {
 }
 
 func mustResponse(status int, body string) *http.Response {
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	resp := &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+	resp.Header.Set("Content-Type", "text/html")
+	return resp
 }
 
 // cliVault 是内存凭据库，记录写入次数供断言使用。

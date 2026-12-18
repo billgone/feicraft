@@ -604,9 +604,9 @@ func (c *Controller) startConsumeLocked(client Client) {
 
 func (c *Controller) install(data coremodel.SessionData) error {
 	accountID := strings.TrimSpace(data.User.ID)
-	if c.store != nil && accountID == "" {
+	if accountID == "" || strings.TrimSpace(data.AppKey) == "" || strings.TrimSpace(data.WebAppID) == "" || strings.TrimSpace(data.DeviceID) == "" {
 		c.update(func(s *State) { s.Busy = false; s.Status = "Session needs a fresh sign-in." })
-		return errors.New("account identity is unavailable")
+		return fmt.Errorf("%w: incomplete validated session", auth.ErrInvalidSession)
 	}
 	client, err := c.newClient(data)
 	if err != nil {

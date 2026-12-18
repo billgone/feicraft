@@ -87,6 +87,7 @@ func TestQrLoginAppPostsRootParamsThenRunsResponseMode(t *testing.T) {
 		app  string
 	}{
 		{"无 next_step 时 data 根级", `{"code":0,"data":{"mode":"redirect","cross_login_uri":"` + crossURI + `"}}`},
+		{"无 next_step 时 data 根级复数数组", `{"code":0,"data":{"mode":"redirect","cross_login_uris":["` + crossURI + `"]}}`},
 		{"next_step=enter_app 时 data.step_info", `{"code":0,"data":{"next_step":"enter_app","step_info":{"mode":"redirect","cross_login_uri":"` + crossURI + `"}}}`},
 	}
 	for _, tt := range tests {
@@ -112,6 +113,50 @@ func TestQrLoginAppPostsRootParamsThenRunsResponseMode(t *testing.T) {
 			}
 			if len(data.Cookies) == 0 {
 				t.Fatal("未返回会话")
+			}
+		})
+	}
+}
+
+func TestQrRedirectAcceptsCrossLoginURIsVariantDeterministically(t *testing.T) {
+	tests := []struct {
+		name, cross string
+		wantErr     bool
+	}{
+		{"复数字符串", `"cross_login_uris":"` + crossURI + `"`, false},
+		{"复数数组唯一可用", `"cross_login_uris":["https://evil.test/secret","` + crossURI + `"]`, false},
+		{"同区域多个歧义", `"cross_login_uris":["` + crossURI + `","https://open-dev.feishu.cn/other"]`, true},
+		{"复数对象非法", `"cross_login_uris":{"uri":"` + crossURI + `"}`, true},
+		{"复数 null 非法", `"cross_login_uris":null`, true},
+		{"复数数字非法", `"cross_login_uris":123`, true},
+		{"复数数组混合非法", `"cross_login_uris":["` + crossURI + `",123]`, true},
+		{"singular null 非法", `"cross_login_uri":null`, true},
+		{"singular 类型非法", `"cross_login_uri":123`, true},
+		{"local 类型非法", `"local_login_uri":123`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect",` + tt.cross + `}}}`
+			d := newScriptDoer(initResponse(), pollingResponse(body, "session=sess-partial; Path=/; Secure"))
+			if !tt.wantErr {
+				d.responses = append(d.responses, jsonResponse(200, `{}`, nil))
+			}
+			data, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{})
+			if tt.wantErr {
+				if err == nil || !errors.Is(err, auth.ErrQrFlowAborted) || len(data.Cookies) != 0 {
+					t.Fatalf("非法或歧义跨域地址必须失败: data=%+v err=%v", data, err)
+				}
+				if strings.Contains(err.Error(), "evil.test") || strings.Contains(err.Error(), "secret") {
+					t.Fatalf("错误泄露地址: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, _ := d.requestAt(2)
+			if req.URL.String() != crossURI {
+				t.Fatalf("未选择唯一可用跨域地址: %s", req.URL)
 			}
 		})
 	}

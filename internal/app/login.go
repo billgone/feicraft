@@ -76,7 +76,10 @@ type LoginSessionOptions struct {
 	// ManualPacing 为 true 时轮询等待阻塞到显式 Poll() 放行；
 	// 生产保持 false 使用真实轮询间隔。ui.Tester 测试必须启用以消除真实等待。
 	ManualPacing bool
-	// OnFinish 在流程终态（成功/失败/取消）回调一次；err 为 nil 表示成功。
+	// DeferSuccess 为 true 时认证返回成功只暂存结果，由调用方在控制器安装
+	// 完成后调用 Complete 才展示成功；安装失败则调用 Fail 展示错误。
+	DeferSuccess bool
+	// OnFinish 在流程终态（成功/失败/取消）回调一次；err 为 nil 表示认证成功。
 	OnFinish func(err error)
 	// OnCancelRequested 在用户请求取消（取消按钮）时回调；desktop 用于关闭登录窗口。
 	OnCancelRequested func()
@@ -147,7 +150,9 @@ func (s *QrLoginSession) run(ctx context.Context, cancel context.CancelFunc) {
 	s.finished = true
 	switch {
 	case err == nil:
-		s.phase = LoginSuccess
+		if !s.opts.DeferSuccess {
+			s.phase = LoginSuccess
+		}
 	case errors.Is(err, context.Canceled):
 		// 取消不是失败：窗口即将关闭，阶段保持不变。
 	default:
@@ -187,6 +192,35 @@ func (s *QrLoginSession) Result() (model.SessionData, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.data, s.err
+}
+
+// Complete 在 DeferSuccess 模式下确认控制器安装成功并展示登录成功。
+func (s *QrLoginSession) Complete() {
+	s.mu.Lock()
+	if !s.finished || s.err != nil || !s.opts.DeferSuccess || s.phase == LoginSuccess {
+		s.mu.Unlock()
+		return
+	}
+	s.phase = LoginSuccess
+	s.mu.Unlock()
+	s.notifyUpdate()
+}
+
+// Fail 把认证成功但后续控制器安装失败的展示终态改为失败；不改变已返回的
+// 认证结果，也不重复触发 OnFinish。取消仍由既有取消路径处理。
+func (s *QrLoginSession) Fail(err error) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	s.mu.Lock()
+	if !s.finished || s.err != nil || !s.opts.DeferSuccess || s.phase == LoginFailed {
+		s.mu.Unlock()
+		return
+	}
+	s.err = err
+	s.phase = LoginFailed
+	s.mu.Unlock()
+	s.notifyUpdate()
 }
 
 // Poll 显式放行一次轮询等待。仅在 ManualPacing 启用时有效；生产为无操作。

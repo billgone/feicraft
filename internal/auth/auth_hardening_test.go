@@ -90,6 +90,9 @@ func TestValidateFiltersCookiesBeforeRequests(t *testing.T) {
 		if strings.Contains(req.URL.Path, "frontier_ticket") {
 			return response(200, `{"code":0,"ticket":"synthetic-ticket"}`), nil
 		}
+		if strings.HasSuffix(req.URL.Path, "/messenger/") {
+			return response(200, `<script>appKey: "synthetic-app"; teaAppId: "161471"</script>`), nil
+		}
 		return response(200, `{"code":0,"data":{"user":{"id":"ou_synthetic"}}}`), nil
 	}), Now: func() time.Time { return time.Unix(1000, 0) }})
 	if err != nil {

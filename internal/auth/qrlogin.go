@@ -88,9 +88,133 @@ type qrEnterApp struct {
 	Mode     string `json:"mode"`
 	LocalURI string `json:"local_login_uri"`
 	CrossURI string `json:"cross_login_uri"`
+	Status   *int   `json:"status"`
 	LoginApp bool   `json:"-"`
 	UserID   string `json:"-"`
 	FlowType string `json:"-"`
+
+	crossCandidates []string
+	crossURIKind    string
+	crossURIsKind   string
+	crossURIsCount  int
+	localURIKind    string
+}
+
+// UnmarshalJSON 同时接受官方 singular 与真机复数字段；只接受字符串或字符串数组，
+// 对象、数字、null 与混合数组均为固定脱敏错误。
+func (s *qrEnterApp) UnmarshalJSON(raw []byte) error {
+	var wire struct {
+		Mode      string          `json:"mode"`
+		LocalURI  json.RawMessage `json:"local_login_uri"`
+		CrossURI  json.RawMessage `json:"cross_login_uri"`
+		CrossURIs json.RawMessage `json:"cross_login_uris"`
+		Status    *int            `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return finalizeError("进应用步骤字段类型非法")
+	}
+	s.Mode, s.Status = wire.Mode, wire.Status
+	s.crossCandidates, s.crossURIKind, s.crossURIsKind, s.crossURIsCount = nil, "missing", "missing", 0
+	s.localURIKind = "missing"
+	if len(wire.LocalURI) != 0 {
+		value, err := uriStringField(wire.LocalURI, "local_login_uri")
+		if err != nil {
+			return err
+		}
+		s.LocalURI, s.localURIKind = value, "string"
+	}
+	if len(wire.CrossURI) != 0 {
+		value, err := crossURIString(wire.CrossURI)
+		if err != nil {
+			return err
+		}
+		s.CrossURI, s.crossURIKind = value, "string"
+		if value != "" {
+			s.crossCandidates = append(s.crossCandidates, value)
+		}
+	}
+	if len(wire.CrossURIs) != 0 {
+		values, kind, err := crossURIList(wire.CrossURIs)
+		if err != nil {
+			return err
+		}
+		s.crossCandidates = append(s.crossCandidates, values...)
+		s.crossURIsKind, s.crossURIsCount = kind, len(values)
+	}
+	return nil
+}
+
+func uriStringField(raw json.RawMessage, field string) (string, error) {
+	var value string
+	if string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+		return "", finalizeError(field + " 类型非法")
+	}
+	return value, nil
+}
+
+func crossURIString(raw json.RawMessage) (string, error) {
+	return uriStringField(raw, "cross_login_uri")
+}
+
+func crossURIList(raw json.RawMessage) ([]string, string, error) {
+	if string(raw) == "null" {
+		return nil, "invalid", finalizeError("cross_login_uris 类型非法")
+	}
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		if single == "" {
+			return nil, "string", nil
+		}
+		return []string{single}, "string", nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil || string(raw) == "null" {
+		return nil, "invalid", finalizeError("cross_login_uris 类型非法")
+	}
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		value, err := crossURIString(item)
+		if err != nil {
+			return nil, "array", finalizeError("cross_login_uris 数组元素类型非法")
+		}
+		if value != "" {
+			values = append(values, value)
+		}
+	}
+	return values, "array", nil
+}
+
+func (q *QrLogin) logCrossURIShape(step *qrEnterApp) {
+	loginDebugf("最终化地址形状 mode=%s cross_login_uri=%s cross_login_uris=%s count=%d local_login_uri=%s",
+		safeFinalizeMode(step.Mode), debugSafe(step.crossURIKind), debugSafe(step.crossURIsKind), step.crossURIsCount, debugSafe(step.localURIKind))
+}
+
+func (q *QrLogin) resolveCrossURI(step *qrEnterApp) error {
+	seen := map[string]bool{}
+	var usable []string
+	for _, candidate := range step.crossCandidates {
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		u, err := url.Parse(candidate)
+		if err != nil {
+			continue
+		}
+		if err := validateFinalizeURL(u, q.region.Domain); err != nil {
+			continue
+		}
+		web, err := url.Parse(q.region.WebOrigin())
+		if err != nil || u.Scheme != web.Scheme || strings.ToLower(u.Hostname()) != strings.ToLower(web.Hostname()) {
+			continue
+		}
+		usable = append(usable, candidate)
+	}
+	if len(usable) != 1 {
+		return finalizeError("cross_login_uri 缺少唯一可用地址")
+	}
+	step.CrossURI = usable[0]
+	return nil
 }
 
 // StartQrLogin 执行 Init，创建登录流程。
@@ -227,19 +351,14 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 	var out struct {
 		Code *int `json:"code"`
 		Data struct {
-			NextStep string `json:"next_step"`
-			UserID   string `json:"user_id"`
-			FlowType string `json:"flow_type"`
-			StepInfo struct {
-				Status        *int   `json:"status"`
-				Mode          string `json:"mode"`
-				LocalLoginURI string `json:"local_login_uri"`
-				CrossLoginURI string `json:"cross_login_uri"`
-			} `json:"step_info"`
+			NextStep string     `json:"next_step"`
+			UserID   string     `json:"user_id"`
+			FlowType string     `json:"flow_type"`
+			StepInfo qrEnterApp `json:"step_info"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return 0, fmt.Errorf("decode QR polling response: %w", err)
+		return 0, finalizeError("轮询响应 JSON 或字段类型非法")
 	}
 	if out.Code == nil || *out.Code != 0 {
 		return 0, ErrQrPollingRejected
@@ -248,10 +367,16 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 	switch next {
 	case "enter_app":
 		loginDebugf("轮询结束 next_step=enter_app")
-		q.pendingFinalize = &qrEnterApp{
-			Mode: strings.TrimSpace(out.Data.StepInfo.Mode), LocalURI: strings.TrimSpace(out.Data.StepInfo.LocalLoginURI),
-			CrossURI: strings.TrimSpace(out.Data.StepInfo.CrossLoginURI),
+		step := out.Data.StepInfo
+		step.Mode = strings.TrimSpace(step.Mode)
+		step.LocalURI = strings.TrimSpace(step.LocalURI)
+		q.logCrossURIShape(&step)
+		if step.Mode == "redirect" || step.Mode == "proxy" {
+			if err := q.resolveCrossURI(&step); err != nil {
+				return 0, err
+			}
 		}
+		q.pendingFinalize = &step
 		return QrStatusSuccess, nil
 	case "login_app":
 		loginDebugf("轮询结束 next_step=login_app")
@@ -477,14 +602,8 @@ func (q *QrLogin) requestEnterApp(ctx context.Context, step *qrEnterApp) error {
 	}
 	q.collectCookies(resp, req.URL.Hostname())
 	var out struct {
-		Code *int `json:"code"`
-		Data struct {
-			NextStep string     `json:"next_step"`
-			Mode     string     `json:"mode"`
-			LocalURI string     `json:"local_login_uri"`
-			CrossURI string     `json:"cross_login_uri"`
-			StepInfo qrEnterApp `json:"step_info"`
-		} `json:"data"`
+		Code *int            `json:"code"`
+		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return finalizeError("进应用响应非 JSON")
@@ -492,16 +611,38 @@ func (q *QrLogin) requestEnterApp(ctx context.Context, step *qrEnterApp) error {
 	if out.Code == nil || *out.Code != 0 {
 		return finalizeError("进应用被服务端拒绝")
 	}
-	if out.Data.NextStep != "" && out.Data.NextStep != "enter_app" {
+	var meta struct {
+		NextStep string `json:"next_step"`
+	}
+	if err := json.Unmarshal(out.Data, &meta); err != nil {
+		return finalizeError("进应用响应 data 类型非法")
+	}
+	if meta.NextStep != "" && meta.NextStep != "enter_app" {
 		return finalizeError("进应用返回不支持的 next_step")
 	}
-	selected := qrEnterApp{Mode: out.Data.Mode, LocalURI: out.Data.LocalURI, CrossURI: out.Data.CrossURI}
-	if out.Data.NextStep == "enter_app" {
-		selected = out.Data.StepInfo
+	var selected qrEnterApp
+	if meta.NextStep == "enter_app" {
+		var wrapped struct {
+			StepInfo qrEnterApp `json:"step_info"`
+		}
+		if err := json.Unmarshal(out.Data, &wrapped); err != nil {
+			return finalizeError("进应用响应 step_info 类型非法")
+		}
+		selected = wrapped.StepInfo
+	} else if err := json.Unmarshal(out.Data, &selected); err != nil {
+		return finalizeError("进应用响应字段类型非法")
 	}
 	step.Mode = strings.TrimSpace(selected.Mode)
 	step.LocalURI = strings.TrimSpace(selected.LocalURI)
-	step.CrossURI = strings.TrimSpace(selected.CrossURI)
+	step.crossCandidates = selected.crossCandidates
+	step.crossURIKind, step.crossURIsKind, step.crossURIsCount = selected.crossURIKind, selected.crossURIsKind, selected.crossURIsCount
+	step.localURIKind = selected.localURIKind
+	q.logCrossURIShape(&selected)
+	if step.Mode == "redirect" || step.Mode == "proxy" {
+		if err := q.resolveCrossURI(step); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/feishu"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -122,6 +123,10 @@ type scriptQrHTTP struct {
 	// hostOnlySuccess 模拟真机确认成功那次轮询：Set-Cookie 不带 Domain 属性，
 	// 且 next_step 跳出 qr_login_polling（服务端结束流程信号）。
 	hostOnlySuccess bool
+	omitCrossURI    bool
+	gatewayHTML     string
+	finalizeGate    chan struct{}
+	finalizeStarted chan struct{}
 }
 
 func pickScript[T any](seq []T, i int) T {
@@ -171,6 +176,9 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		if st == 0 {
 			nextStep = "enter_app"
 			stepInfo = `{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}`
+			if f.omitCrossURI {
+				stepInfo = `{"status":0,"mode":"redirect"}`
+			}
 		}
 		if st == 0 && f.hostOnlySuccess {
 			resp.Header.Add("Set-Cookie", "session=s; Path=/; Secure; HttpOnly")
@@ -191,7 +199,25 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"ticket":"t"}`))
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`))
+	case strings.HasSuffix(r.URL.Path, "/messenger/"):
+		resp.Header.Set("Content-Type", "text/html")
+		body := f.gatewayHTML
+		if body == "" {
+			body = `<script>appKey: "qr-app"; teaAppId: "161471"</script>`
+		}
+		resp.Body = io.NopCloser(strings.NewReader(body))
 	default:
+		if f.finalizeStarted != nil {
+			close(f.finalizeStarted)
+			f.finalizeStarted = nil
+		}
+		if f.finalizeGate != nil {
+			select {
+			case <-f.finalizeGate:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
 		resp.Body = io.NopCloser(strings.NewReader(`<script>appKey: "qr-app"; teaAppId: "161471"</script>`))
 	}
 	return resp, nil
@@ -328,6 +354,96 @@ func TestDesktopQrEnterAppFinalizesWithoutAppPostAndSignsIn(t *testing.T) {
 	script.mu.Unlock()
 	if appPosts != 0 {
 		t.Fatalf("enter_app 不得 POST /accounts/app，实际 %d 次", appPosts)
+	}
+}
+
+// 最终化尚未完成时不得展示成功；最终化失败后窗口保留错误状态且凭据不落库。
+func TestDesktopQrLoginDoesNotShowSuccessBeforeFinalizationCompletes(t *testing.T) {
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, omitCrossURI: true}
+	factory, capture := captureFactory()
+	vault := &memoryVault{}
+	a, err := New(Options{Vault: vault, HTTP: script, LoginManualPacing: true, NewLoginWindow: factory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	errCh := startLogin(a)
+	session := waitCapturedSession(t, capture)
+	tester := ui.NewTesterWith(app.LoginView(session), 380, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	waitLoginPhase(t, tester, session, app.LoginWaitingScan, nil)
+	session.Poll()
+	if err := waitLoginDone(t, errCh); err == nil {
+		t.Fatal("缺少 cross_login_uri 必须失败")
+	}
+	waitLoginPhase(t, tester, session, app.LoginFailed, nil)
+	if tester.HasText("登录成功") || capture.wasClosed() {
+		t.Fatal("最终化失败不得显示成功或关闭窗口")
+	}
+	if vault.value != nil || a.Controller().State().SignedIn {
+		t.Fatal("最终化失败不得保存凭据或进入已登录态")
+	}
+}
+
+// 网关身份缺失必须终止登录，不能显示成功、关窗或保存半登录凭据。
+func TestDesktopQrLoginGatewayIdentityFailureKeepsWindowFailed(t *testing.T) {
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, gatewayHTML: "<html>login required</html>", finalizeGate: make(chan struct{}), finalizeStarted: make(chan struct{})}
+	factory, capture := captureFactory()
+	vault := &memoryVault{}
+	a, err := New(Options{Vault: vault, HTTP: script, LoginManualPacing: true, NewLoginWindow: factory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	errCh := startLogin(a)
+	session := waitCapturedSession(t, capture)
+	tester := ui.NewTesterWith(app.LoginView(session), 380, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	waitLoginPhase(t, tester, session, app.LoginWaitingScan, nil)
+	session.Poll()
+	select {
+	case <-script.finalizeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("最终化请求未开始")
+	}
+	if session.Snapshot().Phase == app.LoginSuccess || tester.HasText("登录成功") {
+		t.Fatal("最终化与校验完成前不得显示登录成功")
+	}
+	close(script.finalizeGate)
+	if err := waitLoginDone(t, errCh); err == nil {
+		t.Fatal("网关身份缺失必须失败")
+	}
+	waitLoginPhase(t, tester, session, app.LoginFailed, nil)
+	if tester.HasText("登录成功") || capture.wasClosed() || vault.value != nil {
+		t.Fatal("网关身份缺失时不得显示成功、关窗或保存凭据")
+	}
+}
+
+// 控制器安装失败发生在认证成功之后；窗口仍须保持失败状态，不能提前关闭。
+func TestDesktopQrLoginInstallFailureKeepsWindowFailed(t *testing.T) {
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}}
+	factory, capture := captureFactory()
+	vault := &memoryVault{}
+	a, err := New(Options{
+		Vault: vault, HTTP: script, LoginManualPacing: true, NewLoginWindow: factory,
+		NewClient: func(feishu.Options) (*feishu.Client, error) { return nil, errors.New("测试安装失败") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	errCh := startLogin(a)
+	session := waitCapturedSession(t, capture)
+	tester := ui.NewTesterWith(app.LoginView(session), 380, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	waitLoginPhase(t, tester, session, app.LoginWaitingScan, nil)
+	session.Poll()
+	if err := waitLoginDone(t, errCh); err == nil {
+		t.Fatal("控制器安装失败必须返回错误")
+	}
+	waitLoginPhase(t, tester, session, app.LoginFailed, nil)
+	if tester.HasText("登录成功") || capture.wasClosed() {
+		t.Fatal("安装失败时窗口不得显示成功或提前关闭")
+	}
+	if a.Controller().State().SignedIn {
+		t.Fatal("安装失败后控制器不得进入已登录态")
 	}
 }
 

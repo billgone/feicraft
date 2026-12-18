@@ -63,7 +63,7 @@ func (v *memoryVault) Delete(_ context.Context, key string) error {
 type gatewayHTTP struct{}
 
 func (gatewayHTTP) Do(r *http.Request) (*http.Response, error) {
-	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: nil}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/html"}}, Body: nil}
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
 		resp.Header.Set("X-Flow-Key", "k")
