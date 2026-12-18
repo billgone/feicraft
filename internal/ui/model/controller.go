@@ -103,6 +103,8 @@ type ChatEntry struct {
 	AtMe bool
 	// LastActive 是最近一条已知消息的时间（派生展示字段，供列表右上时间）。
 	LastActive time.Time
+	// MemberCount 是群成员数（派生展示字段，cmd 64 解析后填充；0 表示未知）。
+	MemberCount int32
 	// Muted/Bot/AllMembers 是行徽标的派生展示字段；当前协议层尚未提供
 	// 静音、机器人与全员群标记，恒为 false，仅预留渲染路径。
 	Muted      bool
@@ -124,6 +126,8 @@ type chatRecord struct {
 	unread      int
 	atMe        bool
 	chatType    coremodel.ChatType
+	// memberCount 是 cmd 64 解析出的群成员数（派生展示字段）。
+	memberCount int32
 	// hasEarlier 表示数据库中存在当前显示窗口之前的游标。
 	hasEarlier bool
 	// historyBefore 是独立于展示窗口的数据库分页游标，避免满 200 条时重复取同一页。
@@ -294,7 +298,7 @@ func (c *Controller) commitLocked() {
 		}
 		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
-			LastActive: chatLastActive(rec.log)})
+			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount})
 	}
 	c.state.Chats = entries
 }
@@ -445,10 +449,12 @@ func (c *Controller) resolveChat(id string, client Client, accountID string, gen
 	c.mu.Unlock()
 	infos, err := client.PullChats(c.ctx, []string{id})
 	name := ""
+	var memberCount int32
 	if err == nil {
 		for _, info := range infos {
 			if info.ID == id {
 				name = strings.TrimSpace(info.Name)
+				memberCount = info.MemberCount
 			}
 		}
 	}
@@ -462,8 +468,11 @@ func (c *Controller) resolveChat(id string, client Client, accountID string, gen
 	if err == nil && current {
 		// 名称解析成功即缓存（空名也缓存，回退显示 id），避免重复拉取。
 		c.resolvedNames[id] = name
-		if rec, ok := c.chats[id]; ok && name != "" {
-			rec.name = name
+		if rec, ok := c.chats[id]; ok {
+			if name != "" {
+				rec.name = name
+			}
+			rec.memberCount = memberCount
 		}
 		c.commitLocked()
 	}

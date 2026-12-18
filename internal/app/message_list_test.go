@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,7 +154,7 @@ func TestNativeMessageListSwitchesActiveChat(t *testing.T) {
 	if !tester.HasText("ou_a: 私聊消息") {
 		t.Fatalf("活动会话文本行未渲染: %v", tester.Texts())
 	}
-	if err := tester.Click("乙会话 (1)"); err != nil {
+	if err := tester.Click("乙会话"); err != nil {
 		t.Fatalf("点击乙会话失败: %v; 视图=%v; 状态=%+v", err, tester.Texts(), controller.State())
 	}
 	waitMessageListState(t, tester, controller, func(s uimodel.State) bool {
@@ -180,6 +181,16 @@ func (messageListAuth) SignOut(context.Context) error { return nil }
 type messageListClient struct {
 	messages chan coremodel.Message
 	state    coremodel.ConnectionState
+
+	sentMu sync.Mutex
+	sent   *string
+}
+
+// lastSent 返回最近一次发送的文本（供发送链路测试断言）。
+func (c *messageListClient) lastSent() *string {
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	return c.sent
 }
 
 func (c *messageListClient) Run(ctx context.Context) error {
@@ -187,7 +198,10 @@ func (c *messageListClient) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 func (c *messageListClient) Disconnect() error { return nil }
-func (c *messageListClient) SendText(context.Context, string, string) (string, error) {
+func (c *messageListClient) SendText(_ context.Context, _ string, text string) (string, error) {
+	c.sentMu.Lock()
+	c.sent = &text
+	c.sentMu.Unlock()
 	return "om_sent", nil
 }
 func (c *messageListClient) Messages() <-chan coremodel.Message { return c.messages }

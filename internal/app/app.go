@@ -155,6 +155,9 @@ type App struct {
 	waveAccount string
 	waveErr     error
 
+	// headerMoreOpen 是详情头部"更多"菜单的展开状态（仅视图线程读写）。
+	headerMoreOpen bool
+
 	stateMu          sync.RWMutex
 	section          nativeSection
 	notifications    NotificationService
@@ -295,6 +298,7 @@ func (a *App) ResetAccountState() {
 	if a.contacts != nil {
 		a.contacts.Reset()
 	}
+	a.headerMoreOpen = false
 }
 
 // resetAccountScopedState 在账号身份变化时触发账号级清理；refresh 在每次
@@ -776,41 +780,49 @@ func (a *App) detailPlaceholder(c *ui.Context, text string) {
 	})
 }
 
-// viewChatDetail 渲染默认会话详情（T5 前的过渡结构：标题行 + 消息区 + 输入行）。
+// viewChatDetail 渲染会话详情：头部 + 历史加载入口 + 消息流 + composer。
+// 消息流容器在无活动会话时也保持挂载，保证消息摘要 live region 的节点
+// 位置稳定、消息变化始终可宣告。
 func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
-	ui.Column(c).Grow(1).FillHeight().Gap(8).Padding(12).Children(func() {
-		header := activeChatName(state)
-		if header == "" {
-			header = "选择一个会话"
+	a.messageList.selfID = a.controller.AccountID()
+	entry, hasEntry := activeChatEntry(state)
+	ui.Column(c).Grow(1).FillHeight().Gap(0).Children(func() {
+		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟
+		// 结构，保证其内摘要 live region 的节点身份稳定、宣告可靠。
+		if state.hasChat && hasEntry {
+			a.viewChatHeader(c, chatHeaderData{
+				name:        entry.Name,
+				memberCount: entry.MemberCount,
+				allMembers:  entry.AllMembers,
+				bot:         entry.Bot,
+			})
+		} else {
+			ui.Row(c).Height(44).PaddingX(12).AlignItems(ui.Center).Shrink(0).Children(func() {
+				ui.Text(c, "选择一个会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
+			})
 		}
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Text(c, header).FontSize(16).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
-			ui.Spacer(c)
-			// 是否还有更早位置由控制器判定；已到最早位置时加载为无操作，
-			// 避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
-			if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+		// 历史加载入口：是否还有更早位置由控制器判定；已到最早位置时加载为
+		// 无操作，避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
+		ui.Row(c).Height(28).Center().Shrink(0).Children(func() {
+			if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.canLoadEarlier).Clicked() {
 				a.loadEarlierNow()
 			}
 		})
-		a.messageList.selfID = a.controller.AccountID()
-		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
-		ui.Row(c).Gap(8).Children(func() {
-			draft := state.draft
-			input := ui.TextInput(c, &draft).Label("消息输入框").FillWidth().Placeholder("发送给 " + header)
-			if input.Changed() {
-				_ = a.controller.SetDraft(draft)
+		// 未登录提示槽位：已登录时保持零高度占位。
+		ui.Row(c).Height(func() float32 {
+			if state.signedIn {
+				return 0
 			}
-			if input.Submitted() {
-				a.sendNow()
-			}
-			if ui.PrimaryButton(c, "发送").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
-				a.sendNow()
+			return 36
+		}()).Center().Gap(10).Shrink(0).Children(func() {
+			if !state.signedIn {
+				ui.Text(c, "扫码登录后开始使用").FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+				if ui.PrimaryButton(c, "登录").Disabled(state.busy).Clicked() {
+					a.loginNow()
+				}
 			}
 		})
-		if !state.signedIn {
-			if ui.PrimaryButton(c, "登录").Disabled(state.busy).Clicked() {
-				a.loginNow()
-			}
-		}
+		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
+		a.viewComposer(c, state)
 	})
 }
