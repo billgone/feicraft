@@ -258,3 +258,36 @@ func TestManagerUnavailableFactoryFailureAndSignOut(t *testing.T) {
 		t.Fatal("未命名会话应拒绝")
 	}
 }
+
+// TestManagerBlocksNonUserInitiatedExternalRequests 验证脚本或服务端重定向
+// 触发的站外请求不会交给系统浏览器（钓鱼防护）：只有用户主动触发的导航
+// 与新窗口才允许站外跳转，其余一律拒绝并显示脱敏降级状态。
+func TestManagerBlocksNonUserInitiatedExternalRequests(t *testing.T) {
+	m, f, _, opened := testManager(t)
+	if err := m.Open(ModuleDocuments); err != nil {
+		t.Fatal(err)
+	}
+	p := f.pages[0]
+	if p.navigation(Navigation{URL: "https://www.example.com/redirect", UserInitiated: false}) != false {
+		t.Fatal("非用户触发的站外导航应直接阻止")
+	}
+	if p.popup(WindowOpenRequest{URL: "https://www.example.com/popup", UserInitiated: false}) != false {
+		t.Fatal("非用户触发的新窗口请求应拒绝")
+	}
+	if len(*opened) != 0 {
+		t.Fatalf("非用户触发的站外请求不得打开系统浏览器: %v", *opened)
+	}
+	if m.Entry(ModuleDocuments).State().Error == "" {
+		t.Fatal("被拦截的站外跳转应显示降级状态")
+	}
+	if got := m.Entry(ModuleDocuments).State(); strings.Contains(got.Error, "example") {
+		t.Fatalf("降级状态不得包含原始 URL: %+v", got)
+	}
+	// 用户主动触发的站外跳转保持放行。
+	if p.navigation(Navigation{URL: "https://www.example.com/link", UserInitiated: true}) != false {
+		t.Fatal("用户触发的站外导航仍应阻止页内加载")
+	}
+	if len(*opened) != 1 {
+		t.Fatalf("用户触发的站外导航应转系统浏览器: %v", *opened)
+	}
+}

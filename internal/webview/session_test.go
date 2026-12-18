@@ -62,3 +62,28 @@ func TestNamedSessionAttachesBeforePagesAndClearsOnSignOut(t *testing.T) {
 		t.Fatalf("退出登录清理类型 = %v", cleared)
 	}
 }
+
+// TestAttachSkipsUnregisteredFeishuCookieDomains 验证飞书域中未登记模块主机的
+// cookie（如 host-only 的 accounts.feishu.cn）被跳过而不是让整次附加失败：
+// 任一 SSO 辅助域不匹配都不应阻断复杂模块的会话附加。
+func TestAttachSkipsUnregisteredFeishuCookieDomains(t *testing.T) {
+	s := NewSessionAdapter(auth.DefaultRegion())
+	var written []string
+	s.set = func(c mygo.Cookie) error {
+		written = append(written, c.Name)
+		return nil
+	}
+	err := s.Attach([]model.StoredCookie{
+		{Name: "passport", Value: "fake", Domain: "accounts.feishu.cn", Path: "/", Secure: true},
+		{Name: "session", Value: "fake", Domain: ".feishu.cn", Path: "/", Secure: true},
+		{Name: "docs", Value: "fake", Domain: "docs.feishu.cn", Path: "/", Secure: true},
+		{Name: "base", Value: "fake", Domain: ".base.feishu.cn", Path: "/", Secure: true},
+		{Name: "calendar", Value: "fake", Domain: ".calendar.feishu.cn", Path: "/", Secure: true},
+	})
+	if err != nil {
+		t.Fatalf("未登记模块主机的飞书 cookie 应跳过而不是失败: %v", err)
+	}
+	if !reflect.DeepEqual(written, []string{"session", "docs", "base", "calendar"}) {
+		t.Fatalf("应只写入匹配已登记模块域的 cookie: %v", written)
+	}
+}

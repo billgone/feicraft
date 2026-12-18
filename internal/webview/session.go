@@ -46,7 +46,9 @@ func (s *SessionAdapter) Name() string { return s.native.Name() }
 // NativeSession 仅供桌面适配器创建页面时使用，不暴露给页面绑定。
 func (s *SessionAdapter) NativeSession() *mygo.Session { return s.native }
 
-// Attach 在首个页面前写入凭据；仅当前区域且匹配已登记模块域的 cookie 会被复制。
+// Attach 在首个页面前写入凭据；仅当前区域且匹配已登记模块域的 cookie 会被
+// 复制。飞书域内未登记任何模块主机的 cookie（例如 accounts.feishu.cn 的
+// host-only SSO 辅助 cookie）按声明丢弃并跳过，不得让整次附加失败。
 func (s *SessionAdapter) Attach(cookies []model.StoredCookie) error {
 	now := time.Now()
 	for _, stored := range cookies {
@@ -66,7 +68,7 @@ func (s *SessionAdapter) Attach(cookies []model.StoredCookie) error {
 			}
 		}
 		if !matched {
-			return fmt.Errorf("WebView cookie 域未登记")
+			continue
 		}
 		if err := s.set(cookie); err != nil {
 			return fmt.Errorf("WebView 会话写入失败")

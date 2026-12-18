@@ -306,6 +306,14 @@ func (m *Manager) navigate(module Module, n Navigation) bool {
 		}
 		return true
 	case DecisionExternal:
+		// 只有用户主动触发的导航才交给系统浏览器：脚本或服务端重定向
+		// 一律拒绝并显示脱敏降级状态，防止借站外跳转实施钓鱼。
+		if !n.UserInitiated {
+			if e != nil {
+				e.update(func(s *State) { s.Error = ErrOriginDenied.Error() })
+			}
+			return false
+		}
 		m.openExternalURL(d.URL)
 	default:
 		if e != nil {
@@ -318,7 +326,14 @@ func (m *Manager) navigate(module Module, n Navigation) bool {
 func (m *Manager) openPopup(module Module, req WindowOpenRequest) bool {
 	d := m.policy.Decide(module, req.URL)
 	if d.Kind == DecisionExternal {
-		m.openExternalURL(d.URL)
+		// 与导航一致：非用户触发的新窗口站外请求不转系统浏览器，也不
+		// 允许页面侧窗口创建。
+		if req.UserInitiated {
+			m.openExternalURL(d.URL)
+			// 应用已接管该请求，仍不创建新的原生窗口，避免绕过导航壳。
+			return true
+		}
+		return false
 	}
 	// 无论允许还是拒绝，都不创建新的原生窗口，避免绕过导航壳。
 	return true
