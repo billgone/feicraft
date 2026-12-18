@@ -71,12 +71,17 @@ func TestNotificationClickActivatesChatAndClosesOnRead(t *testing.T) {
 	window := &testNativeWindow{}
 	a.windowOps = window
 	sink := &testNotificationSink{}
-	a.ConfigureNotifications(notify.NewService(notify.ServiceOptions{Sink: sink}))
+	service := notify.NewService(notify.ServiceOptions{Sink: sink})
+	defer service.Shutdown()
+	a.ConfigureNotifications(service)
 	if err := controller.OpenChat("oc_notify", "通知会话"); err != nil {
 		t.Fatal(err)
 	}
 	message := model.Message{ID: "om_1", ChatID: "oc_notify", SenderID: "ou_peer", Text: "通知正文", CreatedAt: time.Now().UTC()}
 	a.handleNewMessage(message)
+	if err := service.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if len(sink.plans) != 1 {
 		t.Fatalf("新增事件未投递: %+v", sink.plans)
 	}

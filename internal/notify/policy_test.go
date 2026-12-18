@@ -33,6 +33,7 @@ func service(s *sink) *notify.Service {
 func TestOnlyQualifyingNewEventsNotify(t *testing.T) {
 	s := &sink{}
 	v := service(s)
+	defer v.Shutdown()
 	e := event()
 	if err := v.Handle(context.Background(), e); err != nil {
 		t.Fatal(err)
@@ -52,6 +53,9 @@ func TestOnlyQualifyingNewEventsNotify(t *testing.T) {
 		if err := v.Handle(context.Background(), e); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	if len(s.plans) != 1 {
 		t.Fatalf("期望仅通知一次，实际 %d", len(s.plans))
@@ -83,7 +87,12 @@ func TestMuteDNDForegroundAndDisabled(t *testing.T) {
 			s := &sink{}
 			o := notify.ServiceOptions{Sink: s, Now: func() time.Time { return event().CreatedAt }}
 			tc.change(&o)
-			if err := notify.NewService(o).Handle(context.Background(), event()); err != nil {
+			v := notify.NewService(o)
+			defer v.Shutdown()
+			if err := v.Handle(context.Background(), event()); err != nil {
+				t.Fatal(err)
+			}
+			if err := v.WaitIdle(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if tc.name == "免打扰账号隔离" {
@@ -99,13 +108,27 @@ func TestMuteDNDForegroundAndDisabled(t *testing.T) {
 
 func TestPolicyOrderAndFailureIsObservable(t *testing.T) {
 	s := &sink{err: errors.New("权限拒绝")}
-	v := service(s)
-	if err := v.Handle(context.Background(), event()); !errors.Is(err, s.err) {
-		t.Fatalf("投递错误应返回调用方: %v", err)
+	var failures []error
+	v := notify.NewService(notify.ServiceOptions{
+		Sink: s, OnError: func(err error) { failures = append(failures, err) },
+		Now: func() time.Time { return event().CreatedAt },
+	})
+	defer v.Shutdown()
+	if err := v.Handle(context.Background(), event()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	// 失败后重试同 ID 仍可执行，由系统稳定 ID 替换。
-	if err := v.Handle(context.Background(), event()); !errors.Is(err, s.err) {
-		t.Fatalf("重试错误应返回: %v", err)
+	if err := v.Handle(context.Background(), event()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(failures) != 2 || !errors.Is(failures[0], s.err) || !errors.Is(failures[1], s.err) {
+		t.Fatalf("投递错误应经 OnError 上报: %v", failures)
 	}
 	if len(s.plans) != 2 || s.plans[0].ID != s.plans[1].ID {
 		t.Fatal("失败重试应保持相同 ID")
@@ -115,12 +138,16 @@ func TestPolicyOrderAndFailureIsObservable(t *testing.T) {
 func TestCloseAndContentSafety(t *testing.T) {
 	s := &sink{}
 	v := service(s)
+	defer v.Shutdown()
 	e := event()
 	e.Body = string(make([]byte, 0))
 	for len(e.Body) < 1000 {
 		e.Body += "正文"
 	}
 	if err := v.Handle(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := len([]rune(s.plans[0].Body)); got > 240 {
