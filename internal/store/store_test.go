@@ -323,6 +323,42 @@ func TestRecentChatsUsersCursorsAndClose(t *testing.T) {
 	}
 }
 
+// MarkChatRead 必须清零会话未读投影并记录已读游标；已读游标只前进不回退。
+func TestMarkChatReadClearsUnreadAndPersistsCursor(t *testing.T) {
+	s, _ := openTestStore(t)
+	mustAppend(t, s, testMessage("a", "c", "m1", 1), testMessage("a", "c", "m2", 2))
+	chats, err := s.RecentChats(context.Background(), "a", 10)
+	if err != nil || len(chats) != 1 || chats[0].UnreadCount != 2 {
+		t.Fatalf("未读投影应累计为 2: %+v, %v", chats, err)
+	}
+	if err := s.MarkChatRead(context.Background(), "a", "c", 2); err != nil {
+		t.Fatal(err)
+	}
+	chats, err = s.RecentChats(context.Background(), "a", 10)
+	if err != nil || len(chats) != 1 || chats[0].UnreadCount != 0 {
+		t.Fatalf("已读后未读投影应清零: %+v, %v", chats, err)
+	}
+	if pos, err := s.Cursor(context.Background(), "a", "c", CursorRead); err != nil || pos != 2 {
+		t.Fatalf("已读游标 = %d, %v", pos, err)
+	}
+	// 新消息再次累计未读；已读游标回退写入不生效（只前进），未读再次清零。
+	mustAppend(t, s, testMessage("a", "c", "m3", 3))
+	chats, _ = s.RecentChats(context.Background(), "a", 10)
+	if len(chats) != 1 || chats[0].UnreadCount != 1 {
+		t.Fatalf("新消息未读投影应累计: %+v", chats)
+	}
+	if err := s.MarkChatRead(context.Background(), "a", "c", 1); err != nil {
+		t.Fatal(err)
+	}
+	if pos, _ := s.Cursor(context.Background(), "a", "c", CursorRead); pos != 2 {
+		t.Fatalf("已读游标不得回退: %d", pos)
+	}
+	chats, _ = s.RecentChats(context.Background(), "a", 10)
+	if len(chats) != 1 || chats[0].UnreadCount != 0 {
+		t.Fatalf("再次已读后未读投影应清零: %+v", chats)
+	}
+}
+
 func TestBatchPartialFailureAndAtomicChatProjection(t *testing.T) {
 	s, _ := openTestStore(t)
 	ctx := context.Background()

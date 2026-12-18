@@ -91,6 +91,9 @@ type MessageStore interface {
 	GetUser(ctx context.Context, accountID, userID string) (UserCache, bool, error)
 	Cursor(ctx context.Context, accountID, chatID, kind string) (int64, error)
 	SetCursor(ctx context.Context, accountID, chatID, kind string, position int64) error
+	// MarkChatRead 清零会话未读投影并把已读游标推进到 position（只前进）；
+	// 已读状态必须持久化，重启后不得回弹。
+	MarkChatRead(ctx context.Context, accountID, chatID string, position int64) error
 	UpdateMessage(ctx context.Context, row Message) error
 	Migrate(ctx context.Context) error
 	SchemaVersion() int

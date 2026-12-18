@@ -609,6 +609,35 @@ ON CONFLICT(account_id,chat_id,kind) DO UPDATE SET position=excluded.position, u
 	return nil
 }
 
+// MarkChatRead 在一个事务里清零会话未读投影并推进已读游标（只前进）。
+func (s *SQLiteStore) MarkChatRead(ctx context.Context, accountID, chatID string, position int64) error {
+	if accountID == "" || chatID == "" || position < 0 {
+		return errors.New("已读参数无效")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始已读写入失败: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `UPDATE chats SET unread_count=0, updated_at=? WHERE account_id=? AND chat_id=?`, now, accountID, chatID); err != nil {
+		return fmt.Errorf("清除会话未读失败: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO cursors(account_id,chat_id,kind,position,updated_at) VALUES(?,?,?,?,?)
+ON CONFLICT(account_id,chat_id,kind) DO UPDATE SET position=MAX(position, excluded.position), updated_at=excluded.updated_at`, accountID, chatID, CursorRead, position, now); err != nil {
+		return fmt.Errorf("写入已读游标失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交已读写入失败: %w", err)
+	}
+	return nil
+}
+
 func (s *SQLiteStore) UpdateMessage(ctx context.Context, row Message) error {
 	if err := validateMessage(row); err != nil {
 		return err

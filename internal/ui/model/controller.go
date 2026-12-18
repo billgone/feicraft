@@ -916,6 +916,7 @@ func (c *Controller) consume(client Client) {
 				continue
 			}
 			state := client.State()
+			markLocalRead := false
 			if stored.ChatID != "" {
 				rec := c.chatLocked(stored.ChatID)
 				if stored.ChatType != coremodel.ChatTypeUnknown {
@@ -936,6 +937,7 @@ func (c *Controller) consume(client Client) {
 					c.state.Transcript = transcriptOf(rec.lines)
 					c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
 					c.markRead(client, stored.ChatID, stored)
+					markLocalRead = c.store != nil
 				} else {
 					rec.unread++
 				}
@@ -952,6 +954,11 @@ func (c *Controller) consume(client Client) {
 				if current {
 					c.onNewMessage(stored)
 				}
+			}
+			if markLocalRead {
+				// 活动会话消息已即时可读：清零持久化未读投影，避免重启回弹。
+				// 放在实时事件发布之后，保持“提交→通知→善后”的顺序。
+				_ = c.store.MarkChatRead(c.ctx, accountID, stored.ChatID, int64(stored.Position))
 			}
 		}
 	}
@@ -981,7 +988,8 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	return nil
 }
 
-// SelectChat 把会话切换为活动会话：清零未读并把消息区渲染成该会话的记录。
+// SelectChat 把会话切换为活动会话：清零未读（内存与持久化投影）并把消息区
+// 渲染成该会话的记录。解锁后只使用锁内复制出的数据，不读取会话登记项。
 func (c *Controller) SelectChat(chatID string) error {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
@@ -989,11 +997,15 @@ func (c *Controller) SelectChat(chatID string) error {
 	}
 	c.mu.Lock()
 	rec, ok := c.chats[chatID]
+	var last coremodel.Message
+	hasLast := false
 	if ok {
 		rec.unread = 0
 		c.state.Transcript = transcriptOf(rec.lines)
-	} else {
-		c.state.Transcript = initialTranscript
+		if n := len(rec.log); n > 0 {
+			last = rec.log[n-1]
+			hasLast = true
+		}
 	}
 	c.state.ActiveChatID = chatID
 	if c.store != nil {
@@ -1002,10 +1014,17 @@ func (c *Controller) SelectChat(chatID string) error {
 		c.state.CanLoadEarlier = hasEarlierMessages(rec)
 	}
 	c.commitLocked()
-	client := c.client
+	client, accountID := c.client, c.accountID
 	c.mu.Unlock()
-	if ok && len(rec.log) > 0 {
-		c.markRead(client, chatID, rec.log[len(rec.log)-1])
+	if ok && c.store != nil {
+		position := int64(0)
+		if hasLast {
+			position = int64(last.Position)
+		}
+		_ = c.store.MarkChatRead(c.ctx, accountID, chatID, position)
+	}
+	if ok && hasLast {
+		c.markRead(client, chatID, last)
 	}
 	c.changed()
 	return nil

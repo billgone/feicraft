@@ -115,6 +115,10 @@ func (s *recordingStore) Cursor(ctx context.Context, accountID, chatID, kind str
 func (s *recordingStore) SetCursor(ctx context.Context, accountID, chatID, kind string, position int64) error {
 	return s.base.SetCursor(ctx, accountID, chatID, kind, position)
 }
+
+func (s *recordingStore) MarkChatRead(ctx context.Context, accountID, chatID string, position int64) error {
+	return s.base.MarkChatRead(ctx, accountID, chatID, position)
+}
 func (s *recordingStore) UpdateMessage(ctx context.Context, row store.Message) error {
 	return s.base.UpdateMessage(ctx, row)
 }
@@ -494,6 +498,69 @@ func TestSendAndPeerCollidingPositionKeepsBothMessages(t *testing.T) {
 		}
 	default:
 		t.Fatal("对端碰撞消息未发布实时事件")
+	}
+}
+
+// 已读状态持久化回归：选择会话（或活动会话收到新消息）后，数据库未读投影
+// 必须清零；重启数据库后未读保持 0，不得重启后回弹。
+func TestSelectChatPersistsReadStateAcrossReopen(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	chat := newFakeChat()
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chat.mu.Lock()
+	chat.state = coremodel.Connected
+	chat.mu.Unlock()
+
+	// 活动会话新消息：内存与数据库未读都必须保持 0。
+	chat.messages <- coremodel.Message{ID: "om_1", ChatID: "oc_a", SenderID: "ou_peer", Text: "甲", Position: 1}
+	waitFor(t, controller, func(s State) bool { return s.ActiveChatID == "oc_a" })
+	// 非活动会话消息：未读 1。
+	chat.messages <- coremodel.Message{ID: "om_2", ChatID: "oc_b", SenderID: "ou_peer", Text: "乙", Position: 1}
+	waitFor(t, controller, func(s State) bool { return len(s.Chats) == 2 && s.Chats[0].Unread == 1 })
+
+	if err := controller.SelectChat("oc_b"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, controller, func(s State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_b" {
+				return entry.Unread == 0
+			}
+		}
+		return false
+	})
+
+	// 重开数据库：未读投影必须持久化为 0（活动会话保持 0，已读会话清零）。
+	if err := messageStore.base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.OpenSQLite(messageStore.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	chats, err := reopened.RecentChats(ctx, "ou_self", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unread := map[string]int{}
+	for _, row := range chats {
+		unread[row.ChatID] = row.UnreadCount
+	}
+	if unread["oc_a"] != 0 || unread["oc_b"] != 0 {
+		t.Fatalf("重启后未读投影错误: %+v", unread)
 	}
 }
 
