@@ -248,7 +248,7 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Unix(1, 0), Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.UseScreenReader()
 	tester.Frame()
-	if err := tester.Click("Search"); err != nil {
+	if err := tester.Click("搜索 (Ctrl + K)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("搜索关键词"); err != nil {

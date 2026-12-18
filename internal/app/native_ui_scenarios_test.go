@@ -70,7 +70,7 @@ func newScenarioTester(t *testing.T, controller *uimodel.Controller) (*ui.Tester
 // scenarioLogin 通过点击驱动登录，与生产按钮路径一致。
 func scenarioLogin(t *testing.T, tester *ui.Tester, controller *uimodel.Controller) {
 	t.Helper()
-	clickNativeUI(t, tester, "Sign in")
+	clickNativeUI(t, tester, "登录")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.SignedIn && !s.Busy })
 }
 
@@ -123,7 +123,7 @@ func TestNativeHeadlessRestoreWithExpiredSessionShowsSignedOut(t *testing.T) {
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.SignedIn && s.Identity == "Not signed in" && s.Status == "Sign in to connect. Saved credentials are unavailable or expired."
 	})
-	if !tester.HasText("Sign in") || tester.HasText("Connect") {
+	if !tester.HasText("登录") || tester.HasText("连接") {
 		t.Fatalf("过期会话视图控件错误: %v", tester.Texts())
 	}
 	_ = g
@@ -139,11 +139,11 @@ func TestNativeHeadlessLoginFailureShowsRetryStatus(t *testing.T) {
 			return model.SessionData{}, errors.New("用户取消了扫码登录")
 		})
 	})
-	clickNativeUI(t, tester, "Sign in")
+	clickNativeUI(t, tester, "登录")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.SignedIn && !s.Busy && s.Status == "Sign-in did not complete. Please try again."
 	})
-	if !tester.HasText("Sign in") || tester.HasText("Connect") {
+	if !tester.HasText("登录") || tester.HasText("连接") {
 		t.Fatalf("登录失败后视图控件错误: %v", tester.Texts())
 	}
 	if gatewayUpgrades(g) != 0 {
@@ -166,11 +166,11 @@ func TestNativeHeadlessClientFactoryFailureAsksFreshSignIn(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = controller.Close() })
 	tester, _ := newScenarioTester(t, controller)
-	clickNativeUI(t, tester, "Sign in")
+	clickNativeUI(t, tester, "登录")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.SignedIn && !s.Busy && s.Status == "Session needs a fresh sign-in."
 	})
-	if !tester.HasText("Sign in") {
+	if !tester.HasText("登录") {
 		t.Fatalf("客户端工厂失败后视图控件错误: %v", tester.Texts())
 	}
 }
@@ -180,14 +180,14 @@ func TestNativeHeadlessSendFailureKeepsDraftAndReports(t *testing.T) {
 	g, _, controller := buildScenarioController(t, gatewayConfig{sendHTTPStatus: 500}, false, nil)
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" && !s.Busy
 	})
-	clickNativeUI(t, tester, "Message text")
+	clickNativeUI(t, tester, "消息输入框")
 	tester.Type("failed-reply")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Draft == "failed-reply" })
-	clickNativeUI(t, tester, "Send")
+	clickNativeUI(t, tester, "发送")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.Busy && s.Status == "Message was not sent." && s.Draft == "failed-reply"
 	})
@@ -215,7 +215,7 @@ func TestNativeHeadlessShowsNonTextPlaceholderAndSkipsJunk(t *testing.T) {
 	}}, false, nil)
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" &&
 			strings.Contains(s.Transcript, "ou_rich: card") &&
@@ -232,7 +232,7 @@ func TestNativeHeadlessReconnectsAfterAbnormalWebSocketClose(t *testing.T) {
 	g, _, controller := buildScenarioController(t, gatewayConfig{dropAfterPush: true}, true, nil)
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected
 	})
@@ -244,7 +244,7 @@ func TestNativeHeadlessReconnectsAfterAbnormalWebSocketClose(t *testing.T) {
 	if !nativeAnnouncementContains(tester, "ou_peer: fake-hello") {
 		t.Fatalf("重连后的推送应继续显示: %q", controller.State().Transcript)
 	}
-	clickNativeUI(t, tester, "Disconnect")
+	clickNativeUI(t, tester, "断开连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Disconnected && s.Status == "Disconnected."
 	})
@@ -259,12 +259,12 @@ func TestNativeHeadlessSignOutRetriesAfterVaultDeleteFailure(t *testing.T) {
 	}
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && !s.Busy })
 	flaky.mu.Lock()
 	flaky.failDelete = true
 	flaky.mu.Unlock()
-	clickNativeUI(t, tester, "Sign out")
+	clickNativeUI(t, tester, "退出登录")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.SignedIn && !s.Busy && s.Status == "Could not clear saved credentials."
 	})
@@ -274,7 +274,7 @@ func TestNativeHeadlessSignOutRetriesAfterVaultDeleteFailure(t *testing.T) {
 	flaky.mu.Lock()
 	flaky.failDelete = false
 	flaky.mu.Unlock()
-	clickNativeUI(t, tester, "Sign out")
+	clickNativeUI(t, tester, "退出登录")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.SignedIn && s.Identity == "Not signed in" && s.Connection == model.Disconnected && s.Status == "Signed out."
 	})
@@ -340,7 +340,7 @@ func TestNativeHeadlessGroupChatSwitchViaChatList(t *testing.T) {
 	_, _, controller := buildScenarioController(t, cfg, false, nil)
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat"
 	})

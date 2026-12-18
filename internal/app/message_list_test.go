@@ -137,7 +137,7 @@ func TestNativeMessageListSwitchesActiveChat(t *testing.T) {
 	})
 	tester.UseScreenReader()
 	client.state = coremodel.Connected
-	if err := tester.Click("Connect"); err != nil {
+	if err := tester.Click("连接"); err != nil {
 		t.Fatal(err)
 	}
 	waitMessageListState(t, tester, controller, func(s uimodel.State) bool { return s.Connection == coremodel.Connected && !s.Busy })

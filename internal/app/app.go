@@ -6,7 +6,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"runtime"
 	"sync"
 
 	"github.com/qiangyt/FeiCraft/internal/media"
@@ -58,7 +57,7 @@ type Config struct {
 }
 
 func DefaultConfig() Config {
-	return Config{Title: AppName, Width: 960, Height: 640, MinWidth: 640, MinHeight: 420, StateKey: "main"}
+	return Config{Title: AppName, Width: 960, Height: 640, MinWidth: WindowMinWidth, MinHeight: 420, StateKey: "main"}
 }
 
 func (c Config) normalized() (Config, error) {
@@ -662,112 +661,178 @@ func (a *App) Run() error {
 	return mygo.App.Run()
 }
 
+// view 渲染官方飞书深色主题的主窗口（iter-006 复刻）：
+// 自绘标题栏 + 三栏骨架（导航列 195 / 图标栏 53 + 会话列表 375 / 详情伸缩）。
 func (a *App) view(c *ui.Context) {
 	state := a.nativeState()
 	a.messageList.reset(state.activeChatID)
-	theme := c.Theme()
-	ui.Column(c).Fill().Padding(20).Gap(12).Children(func() {
-		ui.Row(c).Gap(12).Children(func() {
-			ui.Text(c, AppName).FontSize(22).FontWeight(700)
-			ui.Spacer(c)
+	theme := feishuTheme()
+	inChats := a.currentSection() == sectionChats
+	ui.Themed(c, theme).Fill().Children(func() {
+		ui.Column(c).Fill().Gap(0).Background(ui.Hex(ColorBgDetail)).Children(func() {
+			a.viewTitlebar(c)
+			ui.Row(c).Grow(1).FillHeight().Gap(0).Children(func() {
+				a.viewNav(c, state)
+				// 导航列与消息栏之间 4px 可拖分隔（需求 R2；本轮定宽视觉呈现）。
+				ui.Box(c).Width(NavDividerWidth).FillHeight().Shrink(0)
+				if inChats {
+					a.viewChatColumn(c, state)
+					a.viewDetail(c, state)
+				} else {
+					// 通讯录/搜索/复杂模块整页呈现：折叠消息栏，导航列保留回入口。
+					a.viewDetail(c, state)
+				}
+			})
+			// 隐藏状态行：保留控制器动态文案供屏幕阅读器与确定性 E2E 观察，
+			// 零高度且透明不影响布局。
+			ui.Text(c, state.status).Key("controller-status").Height(0).Opacity(0).Role(ui.RoleStatus)
 			if !state.signedIn {
-				if ui.PrimaryButton(c, "Sign in").Disabled(state.busy).Clicked() {
-					a.loginNow()
-				}
-			} else {
-				if ui.Button(c, "Connect").Disabled(state.busy || state.connected).Clicked() {
-					a.connectNow()
-				}
-				if ui.Button(c, "Disconnect").Disabled(!state.connected).Clicked() {
-					a.disconnectNow()
-				}
-				if ui.Button(c, "Sign out").Clicked() {
-					a.signOutNow()
+				ui.Text(c, state.identity).Key("controller-identity").Height(0).Opacity(0).Role(ui.RoleStatus)
+			}
+		})
+	})
+}
+
+// currentSection 以一次性加锁读取当前内容区，避免视图内多次加锁。
+func (a *App) currentSection() nativeSection {
+	a.stateMu.RLock()
+	defer a.stateMu.RUnlock()
+	return a.section
+}
+
+// viewTitlebar 渲染自绘深色标题栏：高 28，右侧最小化/最大化/关闭（34×26
+// 热区），空白区承载窗口拖拽（需求 R2）。
+func (a *App) viewTitlebar(c *ui.Context) {
+	ui.Row(c).Height(TitleBarHeight).FillWidth().Shrink(0).Gap(0).Children(func() {
+		// 左端与导航列同色的延续区。
+		ui.Box(c).Width(NavWidth + NavDividerWidth).FillHeight().Background(ui.Hex(ColorBgNav)).Shrink(0)
+		ui.Box(c).Grow(1).FillHeight().Background(ui.Hex(ColorBgTitlebar)).DragWindow()
+		a.titleButton(c, "最小化", IconWinMin, func() { a.withWindow(func(w *mygo.Window) { w.Minimize() }) })
+		a.titleButton(c, "最大化", IconWinMax, func() { a.withWindow(func(w *mygo.Window) { w.Maximize() }) })
+		a.titleButton(c, "关闭", IconWinClose, func() { a.closeWindowRequested() })
+	})
+}
+
+// titleButton 渲染标题栏右侧一枚窗口按钮。
+func (a *App) titleButton(c *ui.Context, name string, icon *ui.SVG, onClick func()) {
+	button := ui.ButtonBase(c).Width(TitleButtonWidth).Height(TitleButtonHeight).Label(name).Center().Shrink(0)
+	button.Children(func() { ui.Icon(c, icon).FontSize(14).TextColor(ui.Hex(ColorTextSecondary)) })
+	if button.Clicked() {
+		onClick()
+	}
+}
+
+// withWindow 在生产窗口存在时执行窗口操作；headless 环境为无操作。
+func (a *App) withWindow(fn func(w *mygo.Window)) {
+	a.windowMu.RLock()
+	window := a.window
+	a.windowMu.RUnlock()
+	if window != nil {
+		fn(window)
+	}
+}
+
+// closeWindowRequested 处理关闭按钮：交由 OnClose 策略决定隐藏或退出。
+func (a *App) closeWindowRequested() {
+	a.withWindow(func(w *mygo.Window) { w.Close() })
+}
+
+// viewChatColumn 渲染消息栏：图标栏 53 + 会话列表 375（T3 换肤前为过渡结构）。
+func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
+	ui.Row(c).Width(RailWidth + ChatListWidth).FillHeight().Shrink(0).Gap(0).Children(func() {
+		// 图标栏占位（T3 换肤）。
+		ui.Box(c).Width(RailWidth).FillHeight().Background(ui.Hex(ColorBgRail)).Shrink(0)
+		// 会话列表过渡结构（T3 重构为 chat_list.go）。
+		ui.Column(c).Width(ChatListWidth).FillHeight().Padding(8).Gap(4).Children(func() {
+			ui.Text(c, "消息").FontSize(16).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
+			if len(state.chats) == 0 {
+				ui.Text(c, "暂无会话").FontSize(12).TextColor(ui.Hex(ColorTextMuted))
+			}
+			for _, chat := range state.chats {
+				if ui.Button(c, chatListLabel(chat)).Clicked() {
+					a.selectChatNow(chat.ID)
 				}
 			}
 		})
-		ui.Row(c).Gap(8).Children(func() {
-			for _, item := range []struct {
-				section nativeSection
-				label   string
-				enabled bool
-			}{{sectionChats, "Chats", true}, {sectionContacts, "Contacts", a.contacts != nil}, {sectionSearch, "Search", a.searchPane != nil}, {sectionModules, "Modules", a.modules != nil}} {
-				if ui.Button(c, item.label).Disabled(!item.enabled).Clicked() {
-					a.selectSection(item.section)
-				}
-			}
-			ui.Spacer(c)
-		})
-		ui.Text(c, state.identity).FontSize(12).TextColor(theme.TextMuted)
-		ui.Text(c, state.status).FontSize(12).TextColor(theme.TextMuted)
+	})
+}
+
+// viewDetail 渲染详情伸缩区；通讯录/搜索/复杂模块替换该区内容。
+func (a *App) viewDetail(c *ui.Context, state nativeState) {
+	a.stateMu.RLock()
+	section, contactsPane, searchPane, modules := a.section, a.contacts, a.searchPane, a.modules
+	a.stateMu.RUnlock()
+	if modules != nil && modules.manager() == nil {
+		_ = a.ensureModules()
+	}
+	ui.Column(c).Grow(1).FillHeight().Gap(0).Background(ui.Hex(ColorBgDetail)).Children(func() {
 		if a.waveErr != nil {
-			ui.Text(c, "媒体缓存初始化失败，消息仍可查看。").FontSize(12).TextColor(theme.Danger).Role(ui.RoleAlert)
-		}
-		a.stateMu.RLock()
-		section, contactsPane, searchPane, modules := a.section, a.contacts, a.searchPane, a.modules
-		a.stateMu.RUnlock()
-		if modules != nil && modules.manager() == nil {
-			_ = a.ensureModules()
+			ui.Text(c, "媒体缓存初始化失败，消息仍可查看。").FontSize(12).TextColor(ui.Hex(ColorDanger)).Role(ui.RoleAlert)
 		}
 		switch section {
 		case sectionContacts:
 			if contactsPane != nil {
 				contactsPane.View(c)
+			} else {
+				a.detailPlaceholder(c, "通讯录服务未配置")
 			}
 		case sectionSearch:
 			if searchPane != nil {
 				searchPane.View(c)
+			} else {
+				a.detailPlaceholder(c, "搜索服务未配置")
 			}
 		case sectionModules:
 			if modules != nil {
 				modules.View(c)
 			}
 		default:
-			ui.Row(c).Grow(1).Gap(12).Children(func() {
-				// 会话列表栏：点击切换活动会话。
-				ui.Column(c).Width(220).Padding(8).Gap(4).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
-					ui.Text(c, "Chats").FontSize(12).TextColor(theme.TextMuted)
-					if len(state.chats) == 0 {
-						ui.Text(c, "No conversations yet.").FontSize(12).TextColor(theme.TextMuted)
-					}
-					for _, chat := range state.chats {
-						if ui.Button(c, chatListLabel(chat)).Clicked() {
-							a.selectChatNow(chat.ID)
-						}
-					}
-				})
-				// 会话窗格：头部显示活动会话名，下面是消息区与输入行。
-				ui.Column(c).Grow(1).Gap(8).Children(func() {
-					header := activeChatName(state)
-					ui.Row(c).Gap(8).Children(func() {
-						if header == "" {
-							header = "Select a conversation"
-						}
-						ui.Text(c, header).FontSize(16).FontWeight(600)
-						ui.Spacer(c)
-						// 是否还有更早位置由控制器判定；已到最早位置时加载为无操作，
-						// 避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
-						if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
-							a.loadEarlierNow()
-						}
-					})
-					a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
-					ui.Row(c).Gap(8).Children(func() {
-						draft := state.draft
-						input := ui.TextInput(c, &draft).Label("Message text").FillWidth().Placeholder("Message text")
-						if input.Changed() {
-							_ = a.controller.SetDraft(draft)
-						}
-						if input.Submitted() {
-							a.sendNow()
-						}
-						if ui.PrimaryButton(c, "Send").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
-							a.sendNow()
-						}
-					})
-				})
-			})
+			a.viewChatDetail(c, state)
 		}
-		ui.Textf(c, "Native GPU UI · %s/%s · QR sign-in", runtime.GOOS, runtime.GOARCH).FontSize(12).TextColor(theme.TextMuted)
+	})
+}
+
+// detailPlaceholder 渲染详情区空态占位。
+func (a *App) detailPlaceholder(c *ui.Context, text string) {
+	ui.Column(c).Grow(1).Center().Children(func() {
+		ui.Text(c, text).FontSize(13).TextColor(ui.Hex(ColorTextMuted))
+	})
+}
+
+// viewChatDetail 渲染默认会话详情（T5 前的过渡结构：标题行 + 消息区 + 输入行）。
+func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
+	ui.Column(c).Grow(1).FillHeight().Gap(8).Padding(12).Children(func() {
+		header := activeChatName(state)
+		if header == "" {
+			header = "选择一个会话"
+		}
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Text(c, header).FontSize(16).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
+			ui.Spacer(c)
+			// 是否还有更早位置由控制器判定；已到最早位置时加载为无操作，
+			// 避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
+			if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+				a.loadEarlierNow()
+			}
+		})
+		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
+		ui.Row(c).Gap(8).Children(func() {
+			draft := state.draft
+			input := ui.TextInput(c, &draft).Label("消息输入框").FillWidth().Placeholder("发送给 " + header)
+			if input.Changed() {
+				_ = a.controller.SetDraft(draft)
+			}
+			if input.Submitted() {
+				a.sendNow()
+			}
+			if ui.PrimaryButton(c, "发送").Disabled(state.busy || !state.connected || !state.hasChat).Clicked() {
+				a.sendNow()
+			}
+		})
+		if !state.signedIn {
+			if ui.PrimaryButton(c, "登录").Disabled(state.busy).Clicked() {
+				a.loginNow()
+			}
+		}
 	})
 }

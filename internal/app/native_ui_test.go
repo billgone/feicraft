@@ -54,20 +54,30 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 		t.Fatalf("UI 起始时钟 = %v", got)
 	}
 	tester.Advance(time.Second)
-	if tester.HasText("Connect") || !tester.HasText("Sign in") {
-		t.Fatalf("未登录视图控件错误: %v", tester.Texts())
+	// HasText 是子串匹配（"退出登录"包含"登录"），按钮存在性用无障碍精确名断言。
+	if _, ok := tester.Access("连接"); ok {
+		t.Fatalf("未登录视图不应出现连接按钮: %v", tester.Texts())
+	}
+	if _, ok := tester.Access("登录"); !ok {
+		t.Fatalf("未登录视图缺少登录按钮: %v", tester.Texts())
 	}
 
-	clickNativeUI(t, tester, "Sign in")
-	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool { return s.SignedIn && s.Identity == "Test User" }, "Connect")
-	if !tester.HasText("Test User") || !tester.HasText("Connect") || tester.HasText("Sign in") {
-		t.Fatalf("登录后视图未切换: %v", tester.Texts())
+	clickNativeUI(t, tester, "登录")
+	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool { return s.SignedIn && s.Identity == "Test User" }, "连接")
+	if !tester.HasText("Test User") {
+		t.Fatalf("登录后账号名未显示: %v", tester.Texts())
+	}
+	if _, ok := tester.Access("连接"); !ok {
+		t.Fatalf("登录后缺少连接按钮: %v", tester.Texts())
+	}
+	if _, ok := tester.Access("登录"); ok {
+		t.Fatalf("登录后登录按钮仍在: %v", tester.Texts())
 	}
 	if _, err := vault.Get(context.Background(), auth.CredentialKey); err != nil {
 		t.Fatalf("登录未保存凭据: %v", err)
 	}
 
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" && !s.Busy
 	})
@@ -75,10 +85,10 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 		t.Fatalf("原生视图未宣告收到的 P2P 消息: %v", tester.Texts())
 	}
 
-	clickNativeUI(t, tester, "Message text")
+	clickNativeUI(t, tester, "消息输入框")
 	tester.Type("fake-reply")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Draft == "fake-reply" })
-	clickNativeUI(t, tester, "Send")
+	clickNativeUI(t, tester, "发送")
 	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool {
 		return s.Draft == "" && strings.HasSuffix(s.Transcript, "You: fake-reply") && s.Status == "Message sent."
 	}, "Message sent.")
@@ -99,7 +109,7 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 		t.Fatalf("假网关请求数错误: commands=%v upgrades=%d", commands, upgrades)
 	}
 
-	clickNativeUI(t, tester, "Disconnect")
+	clickNativeUI(t, tester, "断开连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Disconnected && s.Status == "Disconnected."
 	})
@@ -110,13 +120,13 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 	}
 
 	// 再次连接后退出登录，验证退出登录同时断开并清除凭据。
-	clickNativeUI(t, tester, "Connect")
-	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && !s.Busy }, "Disconnect")
-	clickNativeUI(t, tester, "Sign out")
+	clickNativeUI(t, tester, "连接")
+	waitNativeUIText(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && !s.Busy }, "断开连接")
+	clickNativeUI(t, tester, "退出登录")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return !s.SignedIn && s.Identity == "Not signed in" && s.Connection == model.Disconnected && s.Status == "Signed out."
 	})
-	if !tester.HasText("Not signed in") || !tester.HasText("Sign in") || tester.HasText("ou_peer: fake-hello") {
+	if !tester.HasText("Not signed in") || !tester.HasText("登录") || tester.HasText("ou_peer: fake-hello") {
 		t.Fatalf("退出登录后视图未复位: %v", tester.Texts())
 	}
 	if !nativeAnnouncementContains(tester, "Chat messages will appear here.") {

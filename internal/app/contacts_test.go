@@ -254,7 +254,7 @@ func TestNativeShellMountsContactsAndStartsP2PChat(t *testing.T) {
 	a.SetContactsService(service)
 	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	if err := tester.Click("Contacts"); err != nil {
+	if err := tester.Click("通讯录"); err != nil {
 		t.Fatal(err)
 	}
 	if !tester.HasText("通讯录") {

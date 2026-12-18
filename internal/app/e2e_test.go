@@ -908,7 +908,7 @@ func TestNativeHeadlessMarksReadAndLoadsEarlierHistory(t *testing.T) {
 	g, _, controller := buildScenarioController(t, cfg, false, nil)
 	tester, _ := newScenarioTester(t, controller)
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.ActiveChatID == "oc_chat" && strings.Contains(s.Transcript, "实时消息")
 	})
@@ -1122,7 +1122,7 @@ func TestStoredDuplicatePushHasSingleUIUnreadAndNotification(t *testing.T) {
 	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.UseScreenReader()
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" })
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool { return len(controller.ChatMessages("oc_chat")) == 1 })
 	select {
@@ -1161,7 +1161,7 @@ func TestCatchupStaleE2ENeverMarksReadOrNotifies(t *testing.T) {
 	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.UseScreenReader()
 	scenarioLogin(t, tester, controller)
-	clickNativeUI(t, tester, "Connect")
+	clickNativeUI(t, tester, "连接")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return s.Connection == model.Connected && s.ActiveChatID == "oc_catchup" && len(controller.ChatMessages("oc_catchup")) == 1
 	})
