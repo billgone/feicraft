@@ -22,6 +22,7 @@ import (
 
 	mygo "github.com/egoist/mygo"
 
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
 
@@ -253,13 +254,20 @@ func TestRestoreAcceptsLegacyPlainJSONCredentials(t *testing.T) {
 	}
 }
 
-// captureLoginDebug 把诊断输出替换为缓冲区并返回恢复函数。
+// captureLoginDebug 把默认应用日志器替换为临时文本日志并返回恢复函数。
 func captureLoginDebug(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	old := loginDebugOut
-	loginDebugOut = buf
-	t.Cleanup(func() { loginDebugOut = old })
+	logger, err := logging.New(logging.Options{Level: "info", DisableFile: true, Console: buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := logging.Default()
+	logging.SetDefault(logger)
+	t.Cleanup(func() {
+		logging.SetDefault(old)
+		_ = logger.Close()
+	})
 	return buf
 }
 

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
@@ -54,9 +56,11 @@ type Dialer interface {
 }
 
 type Options struct {
-	Session           model.SessionData
-	Tickets           auth.TicketProvider
-	HTTP              auth.HTTPDoer
+	Session model.SessionData
+	Tickets auth.TicketProvider
+	HTTP    auth.HTTPDoer
+	// Logger 可注入应用日志器；nil 使用默认 feishu 组件日志。
+	Logger            *slog.Logger
 	Dial              Dialer
 	Now               func() time.Time
 	MessageBuffer     int
@@ -76,6 +80,7 @@ type Client struct {
 	session  model.SessionData
 	tickets  auth.TicketProvider
 	http     auth.HTTPDoer
+	logger   *slog.Logger
 	dial     Dialer
 	now      func() time.Time
 	messages chan model.Message
@@ -112,6 +117,9 @@ func New(opts Options) (*Client, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	if opts.Logger == nil {
+		opts.Logger = logging.Component("feishu")
+	}
 	if opts.MessageBuffer <= 0 {
 		opts.MessageBuffer = 64
 	}
@@ -141,7 +149,8 @@ func New(opts Options) (*Client, error) {
 		opts.MaxReconnectDelay = opts.ReconnectDelay
 	}
 	return &Client{
-		session: opts.Session, tickets: opts.Tickets, http: opts.HTTP, dial: opts.Dial, now: opts.Now,
+		session: opts.Session, tickets: opts.Tickets, http: opts.HTTP, logger: opts.Logger,
+		dial: opts.Dial, now: opts.Now,
 		messages: make(chan model.Message, opts.MessageBuffer), state: model.Disconnected,
 		region: opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
@@ -244,10 +253,12 @@ func (c *Client) Run(ctx context.Context) error {
 			return context.Canceled
 		}
 		if errors.Is(err, auth.ErrInvalidSession) || errors.Is(err, auth.ErrNoCredentials) {
+			c.logger.Error("网关认证失败", "error", logging.RedactText(err.Error()))
 			return err
 		}
 
 		c.setState(model.Disconnected)
+		c.logger.Warn("网关连接中断，准备重连", "delay", delay.String(), "error", logging.RedactText(err.Error()))
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -264,6 +275,7 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) runOnce(ctx context.Context) error {
+	c.logger.Debug("连接飞书网关", "region", c.region.Name)
 	ticket, err := c.tickets.Ticket(ctx, c.session)
 	if err != nil {
 		return fmt.Errorf("get gateway ticket: %w", err)
@@ -291,6 +303,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 	c.mu.Unlock()
 	defer c.closeConn()
 	c.setState(model.Connected)
+	c.logger.Info("飞书网关已连接", "region", c.region.Name)
 	if c.onConnected != nil {
 		// 补收可能进行网络等待；绝不能占用 WS 读循环。
 		go c.onConnected()
@@ -645,11 +658,14 @@ func (c *Client) gatewayPost(ctx context.Context, command int32, payload []byte)
 		}
 		req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
 	}
+	c.logger.Debug("发送网关请求", "command", command, "payload_bytes", len(payload))
 	resp, err := c.http.Do(req)
 	if err != nil {
+		c.logger.Debug("网关请求失败", "command", command)
 		return nil, errors.New("Feishu message request failed")
 	}
 	defer resp.Body.Close()
+	c.logger.Debug("网关请求响应", "command", command, "status", resp.StatusCode)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("Feishu message request returned HTTP %d", resp.StatusCode)
 	}

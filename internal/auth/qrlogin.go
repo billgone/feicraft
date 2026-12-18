@@ -288,17 +288,6 @@ func (q *QrLogin) jarCookies() []model.StoredCookie {
 	return cookies
 }
 
-// jarSecrets 收集 jar 中全部 cookie 值（≥8 字符），供响应体形状诊断脱敏。
-func (q *QrLogin) jarSecrets() []string {
-	secrets := make([]string, 0, len(q.jar))
-	for _, c := range q.jar {
-		if len(c.Value) >= 8 {
-			secrets = append(secrets, c.Value)
-		}
-	}
-	return secrets
-}
-
 // Session 在登录成功后收集 cookie jar 中的全部 cookie；缺少 session cookie 时报错。
 // 返回的数据还没有经过 ticket/user-info 校验，调用方必须继续走 Service.Validate。
 func (q *QrLogin) Session() (model.SessionData, error) {
@@ -458,7 +447,7 @@ func (q *QrLogin) finalize(ctx context.Context) {
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		if loginDebugEnabled() {
-			loginDebugf("进应用跳过 error=响应非 JSON status=%d content_type=%s body_len=%d 形状=%s", resp.StatusCode, debugSafe(contentType), len(raw), debugRedactedPreview(string(raw), q.jarSecrets()))
+			loginDebugf("进应用跳过 error=响应非 JSON status=%d content_type=%s body_len=%d 形状=[已脱敏]", resp.StatusCode, debugSafe(contentType), len(raw))
 		}
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/store"
 )
@@ -62,7 +64,9 @@ type CatchupClient interface {
 type ControllerConfig struct {
 	Authenticator Authenticator
 	NewClient     func(coremodel.SessionData) (Client, error)
-	OnChange      func(State)
+	// Logger 可注入应用日志器；nil 使用默认 controller 组件日志。
+	Logger   *slog.Logger
+	OnChange func(State)
 	// Store 为可选持久化边界；nil 保留原有的纯内存展示行为。
 	Store store.MessageStore
 	// OnNewMessage 只在实时消息成功提交且状态更新后调用；历史、补收与发送回显不触发。
@@ -137,6 +141,7 @@ func (r *chatRecord) limit() int {
 type Controller struct {
 	auth         Authenticator
 	factory      func(coremodel.SessionData) (Client, error)
+	logger       *slog.Logger
 	onChange     func(State)
 	store        store.MessageStore
 	onNewMessage func(coremodel.Message)
@@ -170,8 +175,11 @@ type Controller struct {
 
 func NewController(cfg ControllerConfig) *Controller {
 	ctx, cancel := context.WithCancel(context.Background())
+	if cfg.Logger == nil {
+		cfg.Logger = logging.Component("controller")
+	}
 	c := &Controller{
-		auth: cfg.Authenticator, factory: cfg.NewClient, onChange: cfg.OnChange,
+		auth: cfg.Authenticator, factory: cfg.NewClient, logger: cfg.Logger, onChange: cfg.OnChange,
 		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
 		state:         State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
@@ -459,6 +467,11 @@ func (c *Controller) Restore(ctx context.Context) error {
 	c.update(func(s *State) { s.Busy = true; s.Status = "Restoring session…" })
 	data, err := c.auth.Restore(ctx)
 	if err != nil {
+		if errors.Is(err, auth.ErrNoCredentials) {
+			c.logger.Debug("没有可恢复的登录凭据")
+		} else {
+			c.logger.Warn("恢复登录凭据失败", "error", logging.RedactText(err.Error()))
+		}
 		c.update(func(s *State) {
 			s.Busy = false
 			s.SignedIn = false
@@ -487,6 +500,7 @@ func (c *Controller) LoginWith(ctx context.Context, login func(context.Context) 
 	c.update(func(s *State) { s.Busy = true; s.Status = "Scan the QR code in the login window to sign in." })
 	data, err := login(ctx)
 	if err != nil {
+		c.logger.Warn("用户登录失败", "error", logging.RedactText(err.Error()))
 		c.update(func(s *State) {
 			s.Busy = false
 			if ctx.Err() == nil {
@@ -596,6 +610,7 @@ func (c *Controller) install(data coremodel.SessionData) error {
 	}
 	client, err := c.newClient(data)
 	if err != nil {
+		c.logger.Error("创建飞书客户端失败", "error", logging.RedactText(err.Error()))
 		c.update(func(s *State) { s.Busy = false; s.Status = "Session needs a fresh sign-in." })
 		return err
 	}
@@ -1238,6 +1253,7 @@ func (c *Controller) Connect(ctx context.Context) error {
 	c.mu.Unlock()
 	client, err := c.newClient(session)
 	if err != nil {
+		c.logger.Error("重连时创建飞书客户端失败", "error", logging.RedactText(err.Error()))
 		c.update(func(s *State) { s.Busy = false; s.Status = "Session needs a fresh sign-in." })
 		return err
 	}
@@ -1291,7 +1307,9 @@ func (c *Controller) Connect(ctx context.Context) error {
 		if current {
 			c.changed()
 		}
-		_ = err // Protocol errors are intentionally not exposed as raw strings.
+		if err != nil {
+			c.logger.Warn("飞书连接循环结束", "error", logging.RedactText(err.Error()))
+		}
 	}()
 	return nil
 }
@@ -1367,6 +1385,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.changed()
 	confirmedID, err := client.SendText(ctx, chatID, text)
 	if err != nil {
+		c.logger.Warn("消息发送失败", "error", logging.RedactText(err.Error()))
 		c.mu.Lock()
 		current := c.connectionCurrentLocked(client, accountID, generation)
 		if current {
@@ -1430,6 +1449,7 @@ func (c *Controller) Send(ctx context.Context) error {
 		}
 	}
 	if err != nil {
+		c.logger.Error("消息已发送但持久化失败", "error", logging.RedactText(err.Error()))
 		c.mu.Lock()
 		current := c.connectionCurrentLocked(client, accountID, generation)
 		if current {

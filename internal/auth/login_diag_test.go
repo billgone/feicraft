@@ -11,13 +11,94 @@ package auth
 //
 // 规则：诊断只输出布尔有无、数量、键名、服务端声明的 code/message（剔除控制
 // 字符并截断），绝不输出 cookie 值、ticket 值、设备标识值或带参数 URL；
-// 响应体片段输出前必须先按本会话 cookie 值/设备标识/csrf 脱敏。
+// 认证响应正文不进入诊断，非 JSON 仅记录 Content-Type、体长与脱敏占位。
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/qiangyt/FeiCraft/internal/logging"
 )
+
+// 登录诊断开关只关闭 login-debug 组件，不关闭应用其他日志。
+func TestLoginDebugSwitchDoesNotDisableApplicationLogging(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "0")
+	dir := t.TempDir()
+	logger, err := logging.New(logging.Options{Level: "info", Dir: dir, Console: &bytes.Buffer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := logging.Default()
+	logging.SetDefault(logger)
+	t.Cleanup(func() {
+		logging.SetDefault(old)
+		_ = logger.Close()
+	})
+	loginDebugf("不应出现")
+	logging.Component("auth").Info("应用日志仍在")
+	raw, err := os.ReadFile(filepath.Join(dir, "feicraft.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "不应出现") || !strings.Contains(string(raw), "应用日志仍在") {
+		t.Fatalf("登录诊断开关影响范围不正确: %s", raw)
+	}
+}
+
+// 登录诊断必须进入应用日志文件并保留默认开启行为；JSON 中不得出现会话秘密。
+func TestLoginDiagnosticsIntegrateWithApplicationLogger(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
+	dir := t.TempDir()
+	logger, err := logging.New(logging.Options{Level: "info", Dir: dir, Console: &bytes.Buffer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := logging.Default()
+	logging.SetDefault(logger)
+	t.Cleanup(func() {
+		logging.SetDefault(old)
+		_ = logger.Close()
+	})
+
+	sessionValue := "sess-qr-50chars-000000000000000000000"
+	fake := &qrFlowHTTP{
+		qrOnlyCookies: true,
+		csrfToken:     "tok-csrf-99",
+		ticketRawBody: `<html>login required for ` + sessionValue + `</html>`,
+	}
+	service := newQrService(t, fake, nil)
+	if _, err := service.Login(context.Background()); err == nil {
+		t.Fatal("非 JSON ticket 响应应登录失败")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "feicraft.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), sessionValue) {
+		t.Fatalf("应用日志泄露 cookie: %s", raw)
+	}
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("应用日志不是 JSON Lines: %v\n%s", err, raw)
+		}
+		if record["component"] == "login-debug" {
+			found = true
+			if !strings.Contains(record["msg"].(string), "feicraft-login-debug:") {
+				t.Fatalf("登录诊断标记丢失: %#v", record)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("默认 info 级别未记录默认开启的登录诊断: %s", raw)
+	}
+}
 
 // 真机形状端到端：进应用被 4401 拒绝（无兜底，产品路径跳过），ticket 返回
 // 缺少 ticket 的 JSON。登录按真实结果失败，但诊断必须覆盖每一步的非秘密
@@ -95,8 +176,8 @@ func TestLoginDebugLogsPollingEnterAppFieldPresence(t *testing.T) {
 	}
 }
 
-// ticket 返回非 JSON 体（HTML 错误页等）时保持严格失败，诊断输出 Content-Type、
-// 体长与脱敏后的形状片段；片段中命中本会话凭据值的部分必须替换为占位符。
+// ticket 返回非 JSON 体（HTML 错误页等）时保持严格失败，诊断只输出
+// Content-Type、体长与固定的已脱敏占位，绝不输出响应正文。
 func TestTicketNonJSONResponseFailsStrictlyAndRedactsShape(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
 	buf := captureLoginDebug(t)

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
 
@@ -88,7 +90,9 @@ type LoginRunOptions struct {
 type Options struct {
 	Vault Vault
 	HTTP  HTTPDoer
-	Now   func() time.Time
+	// Logger 可注入应用日志器；nil 使用默认 auth 组件日志。
+	Logger *slog.Logger
+	Now    func() time.Time
 	// Region 决定登录与校验链路的域名；零值使用默认区域（feishu）。
 	Region Region
 	// LoginPacer 在两次轮询之间调用；nil 使用真实 2 秒等待（测试必须注入）。
@@ -100,6 +104,7 @@ type Options struct {
 type Service struct {
 	vault        Vault
 	http         HTTPDoer
+	logger       *slog.Logger
 	now          func() time.Time
 	region       Region
 	loginPacer   func(context.Context)
@@ -128,10 +133,16 @@ func New(opts Options) (*Service, error) {
 	if opts.LoginPacer == nil {
 		opts.LoginPacer = defaultLoginPacer
 	}
+	if opts.Logger == nil {
+		opts.Logger = logging.Component("auth")
+	}
 	if opts.LoginTimeout <= 0 {
 		opts.LoginTimeout = loginTimeout
 	}
-	return &Service{opts.Vault, opts.HTTP, opts.Now, opts.Region, opts.LoginPacer, opts.LoginTimeout}, nil
+	return &Service{
+		vault: opts.Vault, http: opts.HTTP, logger: opts.Logger, now: opts.Now,
+		region: opts.Region, loginPacer: opts.LoginPacer, loginTimeout: opts.LoginTimeout,
+	}, nil
 }
 
 func defaultLoginPacer(ctx context.Context) {
@@ -154,6 +165,7 @@ func (s *Service) Login(ctx context.Context) (model.SessionData, error) {
 func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (model.SessionData, error) {
 	flow, err := StartQrLogin(ctx, QrLoginOptions{Region: s.region, HTTP: s.http, Now: s.now})
 	if err != nil {
+		s.logger.Warn("二维码登录初始化失败", "error", logging.RedactText(err.Error()))
 		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	pacer := s.loginPacer
@@ -175,6 +187,7 @@ func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (mod
 	}
 	data, err := flow.Run(ctx, runOpts)
 	if err != nil {
+		s.logger.Warn("二维码登录轮询失败", "error", logging.RedactText(err.Error()))
 		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	if loginDebugEnabled() {
@@ -193,9 +206,11 @@ func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (mod
 	s.refreshCSRF(ctx, &data)
 	data, err = s.Validate(ctx, data)
 	if err != nil {
+		s.logger.Warn("登录凭据校验失败", "error", logging.RedactText(err.Error()))
 		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	if err := s.Save(ctx, data); err != nil {
+		s.logger.Error("登录凭据保存失败", "error", logging.RedactText(err.Error()))
 		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	return data, nil
@@ -268,10 +283,16 @@ func (s *Service) refreshCSRF(ctx context.Context, data *model.SessionData) {
 func (s *Service) Restore(ctx context.Context) (model.SessionData, error) {
 	raw, err := s.vault.Get(ctx, s.credentialKey())
 	if err != nil {
+		if errors.Is(err, ErrNoCredentials) {
+			s.logger.Debug("没有已保存凭据", "region", s.region.Name)
+		} else {
+			s.logger.Warn("读取凭据失败", "error", logging.RedactText(err.Error()))
+		}
 		return model.SessionData{}, fmt.Errorf("%w: %v", ErrNoCredentials, err)
 	}
 	data, err := DecodeCredentials(raw)
 	if err != nil {
+		s.logger.Warn("保存的凭据无法解码", "error", logging.RedactText(err.Error()))
 		return model.SessionData{}, err
 	}
 	return s.Validate(ctx, data)
@@ -352,11 +373,11 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal(vr.body, &out); err != nil {
-		// 非 JSON 体（HTML 错误页等）保持严格失败；形状诊断只输出
-		// Content-Type、体长与脱敏片段（命中本会话凭据值的部分替换为
-		// 占位符），绝不输出响应体原文。
+		// 非 JSON 体（HTML 错误页等）保持严格失败；诊断只记录
+		// Content-Type、体长与固定的脱敏占位，绝不输出认证响应正文。
 		if loginDebugEnabled() {
-			loginDebugf("ticket 响应非 JSON content_type=%s body_len=%d 形状=%s", debugSafe(vr.contentType), len(vr.body), debugRedactedPreview(string(vr.body), sessionSecrets(data)))
+			// 不记录认证响应正文，避免短 cookie 全局替换破坏诊断或残留秘密。
+			loginDebugf("ticket 响应非 JSON content_type=%s body_len=%d 形状=[已脱敏]", debugSafe(vr.contentType), len(vr.body))
 		}
 		return "", fmt.Errorf("decode Feishu validation response: %w", err)
 	}

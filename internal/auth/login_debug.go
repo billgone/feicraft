@@ -10,16 +10,13 @@ package auth
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"sort"
 	"strings"
 
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
-
-// loginDebugOut 是诊断输出目标；生产为 stderr，测试可替换为缓冲区捕获。
-var loginDebugOut io.Writer = os.Stderr
 
 // loginDebugEnabled 默认开启（真机排障要求）；显式设置
 // FEICRAFT_LOGIN_DEBUG=0/false/off 时关闭。
@@ -32,12 +29,14 @@ func loginDebugEnabled() bool {
 	}
 }
 
-// loginDebugf 输出一条脱敏诊断行；调用方必须保证参数不含秘密值。
+// loginDebugf 输出一条脱敏诊断记录；默认开启并记为 info，在应用默认 info
+// 级别下可见。显式 warn/error 会按级别过滤；FEICRAFT_LOGIN_DEBUG 只控制本组件。
 func loginDebugf(format string, args ...any) {
 	if !loginDebugEnabled() {
 		return
 	}
-	fmt.Fprintf(loginDebugOut, "feicraft-login-debug: "+format+"\n", args...)
+	message := logging.RedactText(fmt.Sprintf(format, args...))
+	logging.Component("login-debug").Info("feicraft-login-debug: " + message)
 }
 
 // debugSafe 剔除字符串中的控制字符，防止伪造诊断日志行。
@@ -139,32 +138,4 @@ func debugJSONKeysAt(raw []byte, path ...string) string {
 	}
 	sort.Strings(keys)
 	return strings.Join(keys, ",")
-}
-
-// debugRedactedPreview 把响应体片段渲染为脱敏形状诊断：先按 secrets（本会话
-// cookie 值/设备标识/csrf 等）替换为占位符，再剔除控制字符并截断，防止把
-// 凭据值或伪造日志行写入诊断。
-func debugRedactedPreview(s string, secrets []string) string {
-	for _, secret := range secrets {
-		s = strings.ReplaceAll(s, secret, "[已脱敏]")
-	}
-	return truncateDebugText(s, 120)
-}
-
-// sessionSecrets 收集会话中的秘密值（cookie 值/设备标识/csrf），供形状诊断
-// 脱敏；短于 8 字符的值不做替换（替换无意义且会破坏片段可读性）。
-func sessionSecrets(data model.SessionData) []string {
-	secrets := make([]string, 0, len(data.Cookies)+2)
-	for _, c := range data.Cookies {
-		if len(c.Value) >= 8 {
-			secrets = append(secrets, c.Value)
-		}
-	}
-	if len(data.DeviceID) >= 8 {
-		secrets = append(secrets, data.DeviceID)
-	}
-	if len(data.CSRFToken) >= 8 {
-		secrets = append(secrets, data.CSRFToken)
-	}
-	return secrets
 }

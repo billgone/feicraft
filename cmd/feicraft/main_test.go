@@ -2,12 +2,127 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 )
+
+func TestRunParsesLogLevel(t *testing.T) {
+	for _, args := range [][]string{{"--log-level=debug"}, {"--log-level", "warn"}} {
+		_, level, rest, err := parseGlobalArgs(args)
+		if err != nil || level == "" || len(rest) != 0 {
+			t.Fatalf("%v: level = %q, rest = %v, err = %v", args, level, rest, err)
+		}
+	}
+	if _, _, _, err := parseGlobalArgs([]string{"--log-level=verbose"}); err == nil {
+		t.Fatal("非法日志级别应报错")
+	}
+}
+
+func TestRunHelpDocumentsLogging(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--help"}, &stdout, &stderr, func(auth.Region) error { return nil }); code != 0 {
+		t.Fatal(code)
+	}
+	for _, marker := range []string{"--log-level", "FEICRAFT_LOG_LEVEL", "FEICRAFT_LOGIN_DEBUG"} {
+		if !strings.Contains(stdout.String(), marker) {
+			t.Fatalf("帮助缺少 %s: %s", marker, stdout.String())
+		}
+	}
+}
+
+func TestRunLoggedCreatesAndClosesApplicationLog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("FEICRAFT_LOG_DIR", dir)
+	t.Setenv("FEICRAFT_LOG_LEVEL", "invalid-env-level")
+	old := logging.Default()
+	t.Cleanup(func() { logging.SetDefault(old) })
+	var stdout, stderr bytes.Buffer
+	code := runLogged([]string{"--log-level=info"}, &stdout, &stderr, func(auth.Region) error {
+		logging.Component("main-test").Info("启动成功", "ticket", "must-not-leak")
+		return nil
+	}, nil)
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "feicraft.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "must-not-leak") {
+		t.Fatalf("启动日志泄露秘密: %s", raw)
+	}
+	var record map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &record); err != nil {
+		t.Fatalf("启动日志不是 JSON: %v\n%s", err, raw)
+	}
+	if record["component"] != "main-test" || record["ticket"] != "[已脱敏]" {
+		t.Fatalf("启动日志字段不正确: %#v", record)
+	}
+}
+
+func TestRunLoggedRejectsInvalidEnvironmentLevel(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	t.Setenv("FEICRAFT_LOG_DIR", dir)
+	t.Setenv("FEICRAFT_LOG_LEVEL", "invalid-env-level")
+	var stdout, stderr bytes.Buffer
+	code := runLogged(nil, &stdout, &stderr, func(auth.Region) error {
+		t.Fatal("非法日志级别不得启动应用")
+		return nil
+	}, nil)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2; stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "未知日志级别") {
+		t.Fatalf("非法级别错误不明确: %q", stderr.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("非法级别不应创建日志目录: %v", err)
+	}
+}
+
+func TestRunLoggedFallsBackOnlyForLogDirectoryFailure(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FEICRAFT_LOG_DIR", blocked)
+	t.Setenv("FEICRAFT_LOG_LEVEL", "info")
+	old := logging.Default()
+	t.Cleanup(func() { logging.SetDefault(old) })
+	var stdout, stderr bytes.Buffer
+	code := runLogged(nil, &stdout, &stderr, func(auth.Region) error {
+		logging.Component("main-test").Info("控制台降级仍可启动")
+		return nil
+	}, nil)
+	if code != 0 {
+		t.Fatalf("目录失败应降级启动，exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "改用控制台日志") || !strings.Contains(stderr.String(), "控制台降级仍可启动") {
+		t.Fatalf("目录失败降级不完整: %q", stderr.String())
+	}
+}
+
+func TestRunLoggedHelpDoesNotCreateLogDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "logs")
+	t.Setenv("FEICRAFT_LOG_DIR", dir)
+	var stdout, stderr bytes.Buffer
+	if code := runLogged([]string{"--help"}, &stdout, &stderr, func(auth.Region) error {
+		t.Fatal("帮助不得启动应用")
+		return nil
+	}, nil); code != 0 {
+		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("帮助命令不应创建日志目录: %v", err)
+	}
+}
 
 func TestRunVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer

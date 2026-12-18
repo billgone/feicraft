@@ -17,6 +17,7 @@ import (
 
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/desktop"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 
 	"github.com/skip2/go-qrcode"
 )
@@ -45,6 +46,7 @@ type loginDeps struct {
 func runLogin(args []string, stdout, stderr io.Writer, region auth.Region, deps loginDeps) int {
 	pngPath, help, err := parseLoginArgs(args)
 	if err != nil {
+		logging.Component("login").Error("登录命令参数错误", "error", logging.RedactText(err.Error()))
 		fmt.Fprintf(stderr, "feicraft login: %v\n", err)
 		return 2
 	}
@@ -54,6 +56,7 @@ func runLogin(args []string, stdout, stderr io.Writer, region auth.Region, deps 
 	}
 	if pngPath != "" {
 		if err := validatePngPath(pngPath); err != nil {
+			logging.Component("login").Error("二维码图片路径不可写", "error", logging.RedactText(err.Error()))
 			fmt.Fprintf(stderr, "feicraft login: %v\n", err)
 			return 2
 		}
@@ -70,6 +73,7 @@ func runLogin(args []string, stdout, stderr io.Writer, region auth.Region, deps 
 		LoginPacer: deps.pace,
 	})
 	if err != nil {
+		logging.Component("login").Error("初始化认证服务失败", "error", logging.RedactText(err.Error()))
 		fmt.Fprintf(stderr, "feicraft login: 初始化认证服务失败：%v\n", err)
 		return 1
 	}
@@ -93,6 +97,12 @@ func runLogin(args []string, stdout, stderr io.Writer, region auth.Region, deps 
 		Pace: deps.pace,
 	})
 	if err != nil {
+		level := logging.Component("login")
+		if errors.Is(err, context.Canceled) {
+			level.Info("终端登录已取消")
+		} else {
+			level.Warn("终端登录失败", "error", logging.RedactText(err.Error()))
+		}
 		reason := loginFailureText(err)
 		if errors.Is(err, context.Canceled) {
 			fmt.Fprintf(stderr, "feicraft login: %s\n", reason)
@@ -102,6 +112,7 @@ func runLogin(args []string, stdout, stderr io.Writer, region auth.Region, deps 
 		return 1
 	}
 	fmt.Fprintln(stdout, "登录成功")
+	logging.Component("login").Info("终端登录成功")
 	if name := strings.TrimSpace(data.User.Name); name != "" {
 		fmt.Fprintf(stdout, "已登录：%s（%s）\n", name, data.User.ID)
 	} else {
@@ -188,9 +199,10 @@ func parseLoginArgs(args []string) (pngPath string, help bool, err error) {
 
 // printLoginHelp 输出 login 子命令的用法说明。
 func printLoginHelp(stdout io.Writer) {
-	fmt.Fprintln(stdout, "Usage: feicraft [--region=feishu|lark] login [--qr-png=<路径>]")
+	fmt.Fprintln(stdout, "Usage: feicraft [--region=feishu|lark] [--log-level=debug|info|warn|error] login [--qr-png=<路径>]")
 	fmt.Fprintln(stdout, "在无桌面的终端（如 SSH 连接的 Linux 服务器）完成飞书扫码登录。")
 	fmt.Fprintln(stdout, "二维码以半块字符渲染到终端；--qr-png=<路径> 同时把二维码导出为 PNG 图片。")
+	fmt.Fprintln(stdout, "日志级别也可用 FEICRAFT_LOG_LEVEL 设置；登录诊断默认开启，FEICRAFT_LOGIN_DEBUG=0/false/off 只关闭 login-debug 组件。")
 	fmt.Fprintln(stdout, "退出码：0 登录成功；1 登录失败或被取消（Ctrl+C）；2 参数或路径错误。")
 }
 
