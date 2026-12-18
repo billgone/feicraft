@@ -82,29 +82,38 @@ func TestQrEnterAppDirectlyRunsAllOfficialModesWithoutUserID(t *testing.T) {
 }
 
 func TestQrLoginAppPostsRootParamsThenRunsResponseMode(t *testing.T) {
-	d := newScriptDoer(initResponse(), loginAppPoll(),
-		jsonResponse(200, `{"code":0,"data":{"step_info":{"mode":"redirect","cross_login_uri":"`+crossURI+`"}}}`, nil),
-		jsonResponse(200, `{}`, nil))
-	data, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{})
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name string
+		app  string
+	}{
+		{"无 next_step 时 data 根级", `{"code":0,"data":{"mode":"redirect","cross_login_uri":"` + crossURI + `"}}`},
+		{"next_step=enter_app 时 data.step_info", `{"code":0,"data":{"next_step":"enter_app","step_info":{"mode":"redirect","cross_login_uri":"` + crossURI + `"}}}`},
 	}
-	if d.requestCount() != 4 {
-		t.Fatalf("请求数=%d，期望 4", d.requestCount())
-	}
-	req, body := d.requestAt(2)
-	if req.Method != http.MethodPost || req.URL.Path != "/accounts/app" {
-		t.Fatalf("login_app 必须 POST /accounts/app: %s %s", req.Method, req.URL.Path)
-	}
-	if body != `{"user_id":"ou_final","flow_type":"qr"}` || strings.Contains(body, "ou_wrong") {
-		t.Fatalf("请求体必须使用根级 user_id/flow_type: %q", body)
-	}
-	last, _ := d.requestAt(3)
-	if last.URL.Host != "open-dev.feishu.cn" {
-		t.Fatalf("未按响应 redirect 模式执行: %s", last.URL.Host)
-	}
-	if len(data.Cookies) == 0 {
-		t.Fatal("未返回会话")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := newScriptDoer(initResponse(), loginAppPoll(), jsonResponse(200, tt.app, nil), jsonResponse(200, `{}`, nil))
+			data, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d.requestCount() != 4 {
+				t.Fatalf("请求数=%d，期望 4", d.requestCount())
+			}
+			req, body := d.requestAt(2)
+			if req.Method != http.MethodPost || req.URL.Path != "/accounts/app" {
+				t.Fatalf("login_app 必须 POST /accounts/app: %s %s", req.Method, req.URL.Path)
+			}
+			if body != `{"user_id":"ou_final","flow_type":"qr"}` || strings.Contains(body, "ou_wrong") {
+				t.Fatalf("请求体必须使用根级 user_id/flow_type: %q", body)
+			}
+			last, _ := d.requestAt(3)
+			if last.URL.Host != "open-dev.feishu.cn" {
+				t.Fatalf("未按响应 redirect 模式执行: %s", last.URL.Host)
+			}
+			if len(data.Cookies) == 0 {
+				t.Fatal("未返回会话")
+			}
+		})
 	}
 }
 
@@ -117,6 +126,18 @@ func TestQrDualDomainSyncPreservesExistingRedirectURI(t *testing.T) {
 	req, _ := d.requestAt(2)
 	if req.URL.Query().Get("redirect_uri") != "https://open-dev.feishu.cn/existing" {
 		t.Fatalf("已有 redirect_uri 被覆盖: %q", req.URL.RawQuery)
+	}
+}
+
+func TestQrDualDomainSyncMatchesStartSyncPathVariants(t *testing.T) {
+	uri := "https://accounts.feishu.cn/prefix/accounts/web/dual_domain/start_sync/complete?bind=1"
+	d := newScriptDoer(initResponse(), enterAppPoll("dual_domain_sync", uri, crossURI), jsonResponse(200, `{}`, nil))
+	if _, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := d.requestAt(2)
+	if req.URL.Query().Get("redirect_uri") != redirectURI {
+		t.Fatalf("start_sync 路径变体未补齐 redirect_uri: %q", req.URL.RawQuery)
 	}
 }
 

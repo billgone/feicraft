@@ -186,7 +186,7 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		f.mu.Lock()
 		f.appPosts++
 		f.mu.Unlock()
-		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"step_info":{"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`))
+		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}`))
 	case strings.Contains(r.URL.Path, "frontier_ticket"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"ticket":"t"}`))
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):

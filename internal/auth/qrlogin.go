@@ -480,6 +480,9 @@ func (q *QrLogin) requestEnterApp(ctx context.Context, step *qrEnterApp) error {
 		Code *int `json:"code"`
 		Data struct {
 			NextStep string     `json:"next_step"`
+			Mode     string     `json:"mode"`
+			LocalURI string     `json:"local_login_uri"`
+			CrossURI string     `json:"cross_login_uri"`
 			StepInfo qrEnterApp `json:"step_info"`
 		} `json:"data"`
 	}
@@ -492,19 +495,23 @@ func (q *QrLogin) requestEnterApp(ctx context.Context, step *qrEnterApp) error {
 	if out.Data.NextStep != "" && out.Data.NextStep != "enter_app" {
 		return finalizeError("进应用返回不支持的 next_step")
 	}
-	step.Mode = strings.TrimSpace(out.Data.StepInfo.Mode)
-	step.LocalURI = strings.TrimSpace(out.Data.StepInfo.LocalURI)
-	step.CrossURI = strings.TrimSpace(out.Data.StepInfo.CrossURI)
+	selected := qrEnterApp{Mode: out.Data.Mode, LocalURI: out.Data.LocalURI, CrossURI: out.Data.CrossURI}
+	if out.Data.NextStep == "enter_app" {
+		selected = out.Data.StepInfo
+	}
+	step.Mode = strings.TrimSpace(selected.Mode)
+	step.LocalURI = strings.TrimSpace(selected.LocalURI)
+	step.CrossURI = strings.TrimSpace(selected.CrossURI)
 	return nil
 }
 
-// ensureRedirectURI 严格复刻官方 Wt：仅 start_sync 路径且缺少 redirect_uri 时补参。
+// ensureRedirectURI 复刻官方 Wt：URL 路径包含 start_sync 且缺少 redirect_uri 时补参。
 func ensureRedirectURI(raw, redirectURI string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", finalizeError("最终化地址无法解析")
 	}
-	if u.Path != "/accounts/web/dual_domain/start_sync" || u.Query().Has("redirect_uri") {
+	if !strings.Contains(u.Path, "/accounts/web/dual_domain/start_sync") || u.Query().Has("redirect_uri") {
 		return raw, nil
 	}
 	qry := u.Query()

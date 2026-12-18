@@ -288,7 +288,7 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		if !f.finalize {
 			return response(200, `{}`), nil
 		}
-		appResp := response(200, `{"code":0,"data":{"step_info":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}}`)
+		appResp := response(200, `{"code":0,"data":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}`)
 		return appResp, nil
 	case f.finalize && strings.Contains(r.URL.Path, "/accounts/web/dual_domain/start_sync"):
 		f.mu.Lock()
