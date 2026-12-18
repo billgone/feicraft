@@ -792,6 +792,7 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 				a.loadEarlierNow()
 			}
 		})
+		a.messageList.selfID = a.controller.AccountID()
 		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
 		ui.Row(c).Gap(8).Children(func() {
 			draft := state.draft

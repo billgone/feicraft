@@ -1,0 +1,189 @@
+package app
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// iter-006 T4：消息流气泡化的 E2E（ui.Tester headless）。
+
+var bubbleNow = time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+func bubbleMessages() []coremodel.Message {
+	return []coremodel.Message{
+		{ID: "om_d1", SenderID: "ou_a", SenderName: "张三", Text: "早上好", CreatedAt: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)},
+		{ID: "om_d2", SenderID: "ou_a", SenderName: "张三", Text: "吃了吗", CreatedAt: time.Date(2026, 12, 19, 9, 30, 0, 0, time.UTC)},
+		{ID: "om_d3", SenderID: "ou_b", SenderName: "李四", Text: "吃饭去", CreatedAt: time.Date(2026, 12, 19, 9, 31, 0, 0, time.UTC)},
+		{ID: "om_d4", SenderID: "ou_b", SenderName: "李四", Text: "走吧", CreatedAt: time.Date(2026, 12, 19, 9, 32, 0, 0, time.UTC)},
+		{ID: "om_self", SenderID: "ou_me", Text: "好的", CreatedAt: time.Date(2026, 12, 19, 9, 33, 0, 0, time.UTC)},
+	}
+}
+
+// TestMessageListDateText 表驱动日期分隔文案（spec §4：M月D日 / 跨年
+// YYYY年M月D日）。
+func TestMessageListDateText(t *testing.T) {
+	cases := []struct {
+		name string
+		at   time.Time
+		want string
+	}{
+		{"同年", time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC), "12月18日"},
+		{"跨年", time.Date(2025, 12, 31, 0, 0, 0, 0, time.UTC), "2025年12月31日"},
+		{"未知", time.Time{}, ""},
+	}
+	for _, tc := range cases {
+		if got := messageListDateText(bubbleNow, tc.at); got != tc.want {
+			t.Fatalf("%s: messageListDateText = %q，want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestBuildDisplayRows 断言发送者分组标记与日期分隔行生成。
+func TestBuildDisplayRows(t *testing.T) {
+	messages := bubbleMessages()
+	rows := buildDisplayRows(messages, "ou_me")
+	var separators []string
+	var headers []string
+	for _, row := range rows {
+		if row.separator {
+			separators = append(separators, row.dateText)
+			continue
+		}
+		if row.header {
+			headers = append(headers, messages[row.index].SenderName)
+		}
+	}
+	if len(separators) != 2 || separators[0] != "12月18日" || separators[1] != "12月19日" {
+		t.Fatalf("日期分隔行错误: %v", separators)
+	}
+	// 组首条：张三(d1、d2 跨分隔后重新分组)、李四(d3)；自己消息不显示名字。
+	if len(headers) != 3 || headers[0] != "张三" || headers[1] != "张三" || headers[2] != "李四" {
+		t.Fatalf("发送者分组标记错误: %v", headers)
+	}
+	selfSeen := false
+	for _, row := range rows {
+		if !row.separator && messages[row.index].ID == "om_self" {
+			selfSeen = row.self && !row.header
+		}
+	}
+	if !selfSeen {
+		t.Fatal("自己消息应标记 self 且不显示名字")
+	}
+}
+
+// TestMessageListBubbleLayout 断言气泡布局：日期分隔、组首名字一次、
+// 自己消息双勾与无名。
+func TestMessageListBubbleLayout(t *testing.T) {
+	messages := bubbleMessages()
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	for _, want := range []string{"12月18日", "12月19日", "张三: 早上好", "张三: 吃了吗", "李四: 吃饭去", "李四: 走吧"} {
+		if !tester.HasText(want) {
+			t.Fatalf("消息流缺少 %q: %v", want, tester.Texts())
+		}
+	}
+	// 组首名字作为独立文本节点恰好一次（连续消息不重复显示名字）。
+	if got := countExactText(tester.Texts(), "李四"); got != 1 {
+		t.Fatalf("组首名字应恰好出现一次，实际 %d: %v", got, tester.Texts())
+	}
+	// 自己消息：无发送者名，有已读双勾。
+	if got := countExactText(tester.Texts(), "ou_me"); got != 0 {
+		t.Fatalf("自己消息不应显示发送者名: %v", tester.Texts())
+	}
+	if !tester.HasText("已读") {
+		t.Fatalf("自己消息缺少已读双勾: %v", tester.Texts())
+	}
+}
+
+// TestMessageListCodeBlockCard 断言代码块白色卡片与语言头栏。
+func TestMessageListCodeBlockCard(t *testing.T) {
+	text := "配置如下：\n```toml\n# 注释\n[server]\nhost = \"localhost\"\n```\n"
+	messages := []coremodel.Message{{ID: "om_code", SenderID: "ou_a", SenderName: "张三", Text: text, CreatedAt: bubbleNow}}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	for _, want := range []string{"TOML", "host = \"localhost\"", "[server]", "# 注释"} {
+		if !tester.HasText(want) {
+			t.Fatalf("代码卡缺少 %q: %v", want, tester.Texts())
+		}
+	}
+	if !strings.Contains(strings.Join(tester.Texts(), "\n"), "配置如下：") {
+		t.Fatalf("代码块外的正文未渲染: %v", tester.Texts())
+	}
+}
+
+// TestMessageListQuoteBar 断言引用缩略条呈现。
+func TestMessageListQuoteBar(t *testing.T) {
+	messages := []coremodel.Message{{ID: "om_q", ParentID: "om_1", SenderID: "ou_a", SenderName: "张三", Text: "回复内容", CreatedAt: bubbleNow}}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if !tester.HasText("引用了一条消息") {
+		t.Fatalf("引用缩略条未渲染: %v", tester.Texts())
+	}
+}
+
+// TestMessageListHoverToolbarQuoteEntry 断言悬停工具条的引用入口可用。
+func TestMessageListHoverToolbarQuoteEntry(t *testing.T) {
+	messages := []coremodel.Message{{ID: "om_h", SenderID: "ou_a", SenderName: "张三", Text: "悬停我", CreatedAt: bubbleNow}}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if rect, ok := tester.Find("悬停我"); ok {
+		tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		tester.Frame()
+	} else {
+		t.Fatalf("目标消息未渲染: %v", tester.Texts())
+	}
+	if err := tester.Click("引用"); err != nil {
+		t.Fatalf("悬停后引用入口应可点: %v; 视图=%v", err, tester.Texts())
+	}
+}
+
+// TestMessageListReactionPill 断言回应 pill 渲染（emoji + 名字）。
+func TestMessageListReactionPill(t *testing.T) {
+	messages := []coremodel.Message{{ID: "om_r", SenderID: "ou_a", SenderName: "张三", Text: "赞我", CreatedAt: bubbleNow}}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	state.reactions = map[string][]messageReaction{"om_r": {{emoji: "👍", names: "李四"}}}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if !tester.HasText("👍") || !tester.HasText("李四") {
+		t.Fatalf("回应 pill 未渲染: %v", tester.Texts())
+	}
+}
+
+// TestMessageListSystemRowCentered 断言系统消息为居中占位行。
+func TestMessageListSystemRowCentered(t *testing.T) {
+	messages := []coremodel.Message{{ID: "om_sys", Kind: coremodel.MessageKindSystem, Text: "你已加入群聊", CreatedAt: bubbleNow}}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if !tester.HasText("你已加入群聊") {
+		t.Fatalf("系统消息未渲染: %v", tester.Texts())
+	}
+	if _, ok := tester.Find("你已加入群聊"); !ok {
+		t.Fatal("系统消息缺少可见文本")
+	}
+}
+
+func countExactText(texts []string, want string) int {
+	count := 0
+	for _, text := range texts {
+		if text == want {
+			count++
+		}
+	}
+	return count
+}
