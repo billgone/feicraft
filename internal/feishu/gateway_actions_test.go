@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/qiangyt/FeiCraft/internal/auth"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -93,9 +94,57 @@ func mustActionMarshal(t *testing.T, message goproto.Message) []byte {
 	t.Helper()
 	payload, err := goproto.Marshal(message)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("序列化测试载荷失败: %v", err)
 	}
 	return payload
+}
+
+// TestUploadAndDownloadUseRegionWebOrigin 验证上传与媒体下载的 Origin/Referer
+// 来自区域派生的 webOrigin，而不是写死的 open-dev.feishu.cn。
+func TestUploadAndDownloadUseRegionWebOrigin(t *testing.T) {
+	lark, err := auth.RegionByName("lark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lark.WebOrigin() != "https://open-dev.larksuite.com" {
+		t.Fatalf("lark webOrigin = %q", lark.WebOrigin())
+	}
+	var violations []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got, want := r.Header.Get("Origin"), lark.WebOrigin(); got != want {
+			violations = append(violations, r.URL.Path+" Origin="+got)
+		}
+		if got, want := r.Header.Get("Referer"), lark.WebOrigin()+"/"; got != want {
+			violations = append(violations, r.URL.Path+" Referer="+got)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data"))
+	}))
+	t.Cleanup(server.Close)
+
+	oldValidator := validateMediaURL
+	validateMediaURL = func(raw string) error { return nil }
+	t.Cleanup(func() { validateMediaURL = oldValidator })
+
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{},
+		GatewayURL: server.URL + "/im/gateway/", Region: lark})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 上传响应体不含有效 key，UploadImage 会报错，但请求头已在 handler 内断言。
+	_, _ = client.UploadImage(context.Background(), []byte("img"), "a.png")
+
+	metadata, err := DecodeMediaMetadata(mediaMessage(t, pbentities.Message_FILE, &pbentities.FileContent{Key: goproto.String("k"), Name: goproto.String("f.txt"), Mime: goproto.String("text/plain")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	download, err := client.DownloadMedia(context.Background(), metadata, 1024)
+	if err != nil || string(download.Data) != "data" {
+		t.Fatalf("DownloadMedia = %+v, %v", download, err)
+	}
+	if len(violations) != 0 {
+		t.Fatalf("Origin/Referer 未按区域派生: %v", violations)
+	}
 }
 
 func actionPutRequest(t *testing.T, payload []byte) *pbmessages.PutMessageRequest {

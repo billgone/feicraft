@@ -475,8 +475,8 @@ func (c *Client) uploadPost(ctx context.Context, endpoint string, body io.Reader
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Origin", "https://open-dev.feishu.cn")
-	req.Header.Set("Referer", "https://open-dev.feishu.cn/")
+	req.Header.Set("Origin", c.webOrigin)
+	req.Header.Set("Referer", c.webOrigin+"/")
 	for _, cookie := range c.session.Cookies {
 		if cookieApplies(cookie, req, c.now()) {
 			req.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})

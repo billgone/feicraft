@@ -145,8 +145,8 @@ func (c *Client) DownloadMedia(ctx context.Context, metadata *MediaMetadata, max
 	if err != nil {
 		return nil, errors.New("build Feishu media download request failed")
 	}
-	request.Header.Set("Origin", "https://open-dev.feishu.cn")
-	request.Header.Set("Referer", "https://open-dev.feishu.cn/")
+	request.Header.Set("Origin", c.webOrigin)
+	request.Header.Set("Referer", c.webOrigin+"/")
 	for _, cookie := range c.session.Cookies {
 		if cookieApplies(cookie, request, c.now()) {
 			request.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
