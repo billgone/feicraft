@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
@@ -18,6 +19,19 @@ type messageListState struct {
 	revealID string
 	Media    *MediaUI
 	selected int
+
+	labelMu        sync.Mutex
+	labelTexts     []string
+	labelSummary   string
+	labelPrint     uint64
+	labelRebuildNn int
+}
+
+// labelRebuilds 返回标签缓存重建次数，供确定性测试观察。
+func (s *messageListState) labelRebuilds() int {
+	s.labelMu.Lock()
+	defer s.labelMu.Unlock()
+	return s.labelRebuildNn
 }
 
 func (s *messageListState) reset(chatID string) {
@@ -28,6 +42,51 @@ func (s *messageListState) reset(chatID string) {
 	s.revealID = ""
 	s.list = ui.ListState{}
 	s.selected = -1
+	s.labelMu.Lock()
+	s.labelTexts = nil
+	s.labelSummary = ""
+	s.labelPrint = 0
+	s.labelMu.Unlock()
+}
+
+// messageListFingerprint 计算消息切片的廉价内容指纹（FNV-1a，不做字符串
+// 分配）。消息一经入库不可变，同 ID 只会补充元数据，长度指纹足以判定
+// 标签缓存失效；应用不支持对已入库消息做等长文本编辑。
+func messageListFingerprint(messages []coremodel.Message) uint64 {
+	const (
+		fnvOffset uint64 = 14695981039346656037
+		fnvPrime  uint64 = 1099511628211
+	)
+	h := fnvOffset
+	mix := func(value uint64) {
+		for i := 0; i < 8; i++ {
+			h ^= value & 0xff
+			h *= fnvPrime
+			value >>= 8
+		}
+	}
+	mixText := func(text string) {
+		mix(uint64(len(text)))
+	}
+	mix(uint64(len(messages)))
+	for _, message := range messages {
+		mixText(message.ID)
+		mix(uint64(message.Position))
+		mixText(string(message.Kind))
+		mix(uint64(message.Status))
+		if message.AtMe {
+			mix(1)
+		} else {
+			mix(0)
+		}
+		mixText(message.SenderName)
+		mixText(message.Text)
+		mixText(message.FileName)
+		mix(uint64(message.FileSize))
+		mix(uint64(message.Duration))
+		mixText(message.CardSummary)
+	}
+	return h
 }
 
 // revealMessage 在目标消息已加载时将其滚动到可见位置；未加载时由集成层继续补拉。
@@ -46,14 +105,11 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 		s.Media.mu.Unlock()
 	}
 	theme := c.Theme()
-	labels := make([]string, len(messages))
-	for i, message := range messages {
-		labels[i] = messageListLabel(message)
-	}
 	summary := emptyText
 	if len(messages) > 0 {
-		summary = strings.Join(labels, "\n")
+		summary = s.cachedLabels(messages)
 	}
+	labels := s.cachedTexts(messages)
 	ui.Column(c).Grow(1).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
 		// 保留稳定的 RoleStatus 文本节点，让屏幕阅读器宣告完整消息变化；
 		// 零高度且透明不会影响原生列表布局。
@@ -177,4 +233,31 @@ func messageListLabel(message coremodel.Message) string {
 		return sender + ": " + body
 	}
 	return body
+}
+
+// cachedTexts 返回当前消息切片的标签文本；指纹未变化时复用缓存，避免每帧
+// 重新构建全部标签与无障碍摘要字符串。
+func (s *messageListState) cachedTexts(messages []coremodel.Message) []string {
+	s.labelMu.Lock()
+	defer s.labelMu.Unlock()
+	return s.labelTexts
+}
+
+// cachedLabels 按指纹重建或复用标签数组与摘要字符串，返回摘要。
+func (s *messageListState) cachedLabels(messages []coremodel.Message) string {
+	print := messageListFingerprint(messages)
+	s.labelMu.Lock()
+	defer s.labelMu.Unlock()
+	if s.labelPrint == print && s.labelTexts != nil {
+		return s.labelSummary
+	}
+	labels := make([]string, len(messages))
+	for i, message := range messages {
+		labels[i] = messageListLabel(message)
+	}
+	s.labelTexts = labels
+	s.labelSummary = strings.Join(labels, "\n")
+	s.labelPrint = print
+	s.labelRebuildNn++
+	return s.labelSummary
 }

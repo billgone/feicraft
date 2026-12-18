@@ -218,3 +218,43 @@ func waitMessageListState(t *testing.T, tester *ui.Tester, controller *uimodel.C
 	}
 	t.Fatalf("未达到消息列表状态: %+v; 视图=%v", controller.State(), tester.Texts())
 }
+
+// TestMessageListLabelsCachedAcrossFrames 验证无障碍标签与摘要按内容指纹
+// 缓存：内容未变的多帧渲染不重建字符串，新消息或切换会话才重建。
+func TestMessageListLabelsCachedAcrossFrames(t *testing.T) {
+	messages := []coremodel.Message{
+		{ID: "om_1", ChatID: "oc_1", SenderName: "张三", Kind: coremodel.MessageKindText, Text: "第一条"},
+		{ID: "om_2", ChatID: "oc_1", SenderName: "李四", Kind: coremodel.MessageKindText, Text: "第二条"},
+	}
+	state := messageListState{chatID: "oc_1"}
+	current := messages
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, current, "暂无消息") }, 640, 480, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.UseScreenReader()
+	tester.Frame()
+	tester.Frame()
+	tester.Frame()
+	if got := state.labelRebuilds(); got != 1 {
+		t.Fatalf("内容未变的多帧渲染应复用标签缓存，重建 %d 次", got)
+	}
+	if !tester.HasText("张三: 第一条") || !tester.HasText("李四: 第二条") {
+		t.Fatalf("缓存标签未正确渲染: %v", tester.Texts())
+	}
+	// 新消息到达触发一次重建。
+	current = append(append([]coremodel.Message(nil), messages...), coremodel.Message{ID: "om_3", ChatID: "oc_1", SenderName: "王五", Kind: coremodel.MessageKindText, Text: "第三条"})
+	tester.Frame()
+	if got := state.labelRebuilds(); got != 2 {
+		t.Fatalf("新消息应重建标签缓存，重建 %d 次", got)
+	}
+	if !tester.HasText("王五: 第三条") {
+		t.Fatalf("重建后未渲染新消息: %v", tester.Texts())
+	}
+	// 切换会话清空缓存，下一次渲染重建。
+	state.reset("oc_2")
+	tester.Frame()
+	if got := state.labelRebuilds(); got != 3 {
+		t.Fatalf("切换会话后应重建标签缓存，重建 %d 次", got)
+	}
+}
