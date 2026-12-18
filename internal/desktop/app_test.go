@@ -72,7 +72,7 @@ func (gatewayHTTP) Do(r *http.Request) (*http.Response, error) {
 		resp.Header.Add("Set-Cookie", "session=s; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
 		resp.Header.Add("Set-Cookie", "passport_web_did=d; Domain=.feishu.cn; Path=/")
 		resp.Header.Add("Set-Cookie", "swp_csrf_token=c; Domain=.feishu.cn; Path=/")
-		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`))
+		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`))
 	case strings.Contains(r.URL.Path, "frontier_ticket"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"ticket":"t"}`))
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):

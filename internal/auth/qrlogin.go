@@ -18,7 +18,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strings"
@@ -74,16 +76,21 @@ type QrLogin struct {
 	token     string
 	flowKey   string
 	refreshes int
-	// enterUserID/enterFlowType 是成功轮询 data 携带的进应用参数
-	// （官方登录页 POST /accounts/app 的请求体来源）。
-	enterUserID   string
-	enterFlowType string
-	// pollCarried* 记录最近一次轮询响应 data 是否携带进应用参数与最终化
-	// 地址（脱敏诊断：只记布尔，绝不记值）。真机 0a695e8 的进应用 4401
-	// 候选根因是成功轮询未携带这些字段。
-	pollCarriedUserID   bool
-	pollCarriedFlowType bool
-	pollCarriedLocalURI bool
+	// pendingFinalize 保存官方 next_step 对应的 EnterApp 步骤；nil 表示尚未进入最终化。
+	pendingFinalize *qrEnterApp
+	finalizing      bool
+	finalizeHops    int
+	finalizeSeen    map[string]bool
+}
+
+// qrEnterApp 承载服务端下发的步骤信息与 login_app 请求参数；参数不进入日志。
+type qrEnterApp struct {
+	Mode     string `json:"mode"`
+	LocalURI string `json:"local_login_uri"`
+	CrossURI string `json:"cross_login_uri"`
+	LoginApp bool   `json:"-"`
+	UserID   string `json:"-"`
+	FlowType string `json:"-"`
 }
 
 // StartQrLogin 执行 Init，创建登录流程。
@@ -192,10 +199,8 @@ func (q *QrLogin) Refresh(ctx context.Context) error {
 	return q.init(ctx)
 }
 
-// Poll 执行一次轮询：带上 X-Flow-Key 与已收集 cookie，返回当前状态。
-// 成功判据：轮询会话中出现 session cookie，或 step_info.status==0。
-// 真机确认成功的那次响应同时跳出 next_step；session cookie 缺失时按协议
-// 异常处理（与网页端行为一致），避免把流程结束误判成继续等待。
+// Poll 执行一次轮询。next_step 决定状态：qr_login_polling 继续轮询，
+// enter_app 直接进入最终化，login_app 先请求 /accounts/app；其他步骤立即失败。
 func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.region.AccountsOrigin()+"/accounts/qrlogin/polling", strings.NewReader("{}"))
 	if err != nil {
@@ -211,23 +216,25 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 		return 0, errors.New("QR login polling request failed")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("%w: polling HTTP status %d", ErrQrPollingRejected, resp.StatusCode)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, qrMaxJSONBytes))
 	if err != nil {
 		return 0, fmt.Errorf("read QR polling response: %w", err)
 	}
 	q.collectCookies(resp, req.URL.Hostname())
 	var out struct {
-		Code *int   `json:"code"`
-		Msg  string `json:"msg"`
+		Code *int `json:"code"`
 		Data struct {
-			NextStep      string `json:"next_step"`
-			UserID        string `json:"user_id"`
-			FlowType      string `json:"flow_type"`
-			LocalLoginURI string `json:"local_login_uri"`
-			StepInfo      struct {
-				Status   *int   `json:"status"`
-				UserID   string `json:"user_id"`
-				FlowType string `json:"flow_type"`
+			NextStep string `json:"next_step"`
+			UserID   string `json:"user_id"`
+			FlowType string `json:"flow_type"`
+			StepInfo struct {
+				Status        *int   `json:"status"`
+				Mode          string `json:"mode"`
+				LocalLoginURI string `json:"local_login_uri"`
+				CrossLoginURI string `json:"cross_login_uri"`
 			} `json:"step_info"`
 		} `json:"data"`
 	}
@@ -237,45 +244,40 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 	if out.Code == nil || *out.Code != 0 {
 		return 0, ErrQrPollingRejected
 	}
-	// 记录进应用参数：官方登录页用成功步骤 data 的 user_id/flow_type
-	// 构造 POST /accounts/app 请求体；data 根或 step_info 均可能出现。
-	if v := strings.TrimSpace(out.Data.UserID); v != "" {
-		q.enterUserID = v
-	} else if v := strings.TrimSpace(out.Data.StepInfo.UserID); v != "" {
-		q.enterUserID = v
-	}
-	if v := strings.TrimSpace(out.Data.FlowType); v != "" {
-		q.enterFlowType = v
-	} else if v := strings.TrimSpace(out.Data.StepInfo.FlowType); v != "" {
-		q.enterFlowType = v
-	}
-	// 诊断：记录本次轮询响应是否携带进应用参数与最终化地址（布尔，不含值）。
-	q.pollCarriedUserID = strings.TrimSpace(out.Data.UserID) != "" || strings.TrimSpace(out.Data.StepInfo.UserID) != ""
-	q.pollCarriedFlowType = strings.TrimSpace(out.Data.FlowType) != "" || strings.TrimSpace(out.Data.StepInfo.FlowType) != ""
-	q.pollCarriedLocalURI = strings.TrimSpace(out.Data.LocalLoginURI) != ""
-	// 诊断：成功轮询响应的 data/step_info 键名清单（不含值）。真机 0a695e8
-	// 的成功轮询未携带 user_id/flow_type，键名清单用于判定这些字段是否嵌套
-	// 在解析未覆盖的位置（本流程解析 data 根与 step_info 两层）。
-	if q.hasSessionCookie() || (out.Data.StepInfo.Status != nil && *out.Data.StepInfo.Status == 0) {
-		loginDebugf("轮询形状 data=[%s] step_info=[%s]", debugJSONKeysAt(raw, "data"), debugJSONKeysAt(raw, "data", "step_info"))
-	}
-	if q.hasSessionCookie() {
+	next := strings.TrimSpace(out.Data.NextStep)
+	switch next {
+	case "enter_app":
+		loginDebugf("轮询结束 next_step=enter_app")
+		q.pendingFinalize = &qrEnterApp{
+			Mode: strings.TrimSpace(out.Data.StepInfo.Mode), LocalURI: strings.TrimSpace(out.Data.StepInfo.LocalLoginURI),
+			CrossURI: strings.TrimSpace(out.Data.StepInfo.CrossLoginURI),
+		}
 		return QrStatusSuccess, nil
-	}
-	if out.Data.NextStep != "" && out.Data.NextStep != "qr_login_polling" {
-		// 流程跳出了轮询步骤却没有下发 session：按协议异常处理。
-		return QrStatusError, nil
-	}
-	if out.Data.StepInfo.Status == nil {
-		return QrStatusWaiting, nil
-	}
-	status := QrPollStatus(*out.Data.StepInfo.Status)
-	switch status {
-	case QrStatusSuccess, QrStatusWaiting, QrStatusScanned, QrStatusCanceled, QrStatusError, QrStatusExpired:
-		return status, nil
+	case "login_app":
+		loginDebugf("轮询结束 next_step=login_app")
+		userID, flowType := strings.TrimSpace(out.Data.UserID), strings.TrimSpace(out.Data.FlowType)
+		if userID == "" || flowType == "" {
+			return 0, fmt.Errorf("%w: login_app 缺少根级 user_id 或 flow_type", ErrQrFlowAborted)
+		}
+		q.pendingFinalize = &qrEnterApp{LoginApp: true, UserID: userID, FlowType: flowType}
+		return QrStatusSuccess, nil
+	case "qr_login_polling":
+		if out.Data.StepInfo.Status == nil {
+			return QrStatusWaiting, nil
+		}
+		status := QrPollStatus(*out.Data.StepInfo.Status)
+		switch status {
+		case QrStatusWaiting, QrStatusScanned, QrStatusCanceled, QrStatusError, QrStatusExpired:
+			return status, nil
+		case QrStatusSuccess:
+			// 官方轮询组件在仍处于 qr_login_polling 时没有成功出口；
+			// 成功必须由 enter_app 或 login_app 驱动，不能把 status=0 当成功。
+			return 0, fmt.Errorf("%w: qr_login_polling 返回 status=0", ErrQrFlowAborted)
+		default:
+			return QrStatusError, fmt.Errorf("%w: 未知轮询状态", ErrQrFlowAborted)
+		}
 	default:
-		// 未知状态按等待处理，保持与网页端行为一致。
-		return QrStatusWaiting, nil
+		return 0, fmt.Errorf("%w: 不支持的 next_step", ErrQrFlowAborted)
 	}
 }
 
@@ -342,19 +344,11 @@ func (q *QrLogin) Run(ctx context.Context, opts QrRunOptions) (model.SessionData
 		}
 		switch status {
 		case QrStatusSuccess:
-			if loginDebugEnabled() {
-				cookies := q.jarCookies()
-				loginDebugf("轮询成功 cookies=%d [%s]", len(cookies), cookieDebugSummary(cookies))
-				loginDebugf("轮询数据 user_id=%t flow_type=%t local_login_uri=%t", q.pollCarriedUserID, q.pollCarriedFlowType, q.pollCarriedLocalURI)
-			}
-			// 官方网页端在轮询成功后执行"进应用"最终化：POST /accounts/app
-			// 请求体携带成功步骤 data 的 user_id/flow_type。轮询未携带参数时
-			// 绝不发送空值请求（真机 0a695e8 曾以 4401 无效参数拒绝），跳过
-			// 并记录脱敏诊断，会话可用性交由校验链路裁决。
-			if q.enterUserID != "" && q.enterFlowType != "" {
-				q.finalize(ctx)
-			} else {
-				loginDebugf("进应用跳过 error=轮询未携带 user_id 或 flow_type")
+			if q.pendingFinalize != nil {
+				loginDebugf("最终化开始 mode=%s", safeFinalizeMode(q.pendingFinalize.Mode))
+				if err := q.finalize(ctx); err != nil {
+					return model.SessionData{}, err
+				}
 			}
 			return q.Session()
 		case QrStatusExpired:
@@ -391,148 +385,215 @@ func (q *QrLogin) applyQrHeaders(req *http.Request, flowKey string) {
 	}
 }
 
-// finalize 在轮询成功后执行官方登录页的"进应用"步骤（extracted JS
-// 58eca31a06.js：enterApp="app" 端点，gm.preprocess 以成功步骤 data 的
-// user_id/flow_type 构造请求体）：
-//  1. POST {accounts}/accounts/app，body 携带成功轮询 data 的 user_id/flow_type；
-//  2. 响应 data.mode ∈ {redirect,proxy,dual_domain_sync}，data.local_login_uri
-//     指向会话最终化地址（含 start_sync 时官方 Wt 函数补齐 redirect_uri）；
-//  3. 手动逐跳 GET（HTTPDoer 不自动跟随 302），每跳收集 Set-Cookie——
-//     这一步把轮询下发的部分会话升级为跨子域全量 cookie（含 swp_csrf_token）。
-//
-// 产品路径不存在任何 start_sync 兜底：官方登录页在进应用失败（HTTP 错误、
-// 非 JSON、业务码拒绝、未返回最终化地址）时只报错结束流程，绝不改走
-// dual_domain_sync（extracted JS gm.preprocess 的 catch 分支与 Wt 函数均
-// 证实这一点——Wt 仅改写 enterApp 成功返回的 local_login_uri）。本流程与之
-// 对齐：任何失败只输出脱敏诊断后跳过，会话是否可用由 csrf 补取与
-// ticket/user-info 校验链路裁决（LoginFailure 向 UI 透出脱敏原因）。诊断只
-// 输出非秘密事实（字段有无/状态/服务端 code/message/键名），绝不输出 cookie
-// 值或带参数完整 URL。
-func (q *QrLogin) finalize(ctx context.Context) {
-	if loginDebugEnabled() {
-		loginDebugf("进应用请求 user_id=%t flow_type=%t", q.enterUserID != "", q.enterFlowType != "")
+// finalize 按官方 EnterApp 步骤执行最终化。enter_app 直接消费 step_info；
+// login_app 才以根级 user_id/flow_type 请求 /accounts/app，并消费响应 step_info。
+// 任一协议、网络、HTTP 或 URL 安全错误均向上传播，绝不返回部分成功。
+func (q *QrLogin) finalize(ctx context.Context) error {
+	step := q.pendingFinalize
+	if step == nil {
+		return nil
 	}
-	body := `{"user_id":` + mustJSONString(q.enterUserID) + `,"flow_type":` + mustJSONString(q.enterFlowType) + `}`
+	q.finalizing = true
+	q.finalizeHops = 0
+	q.finalizeSeen = map[string]bool{}
+	defer func() { q.finalizing = false }()
+	if step.LoginApp {
+		if err := q.requestEnterApp(ctx, step); err != nil {
+			return err
+		}
+	}
+	var uris []string
+	switch step.Mode {
+	case "redirect":
+		if step.CrossURI == "" {
+			return finalizeError("redirect 缺少 cross_login_uri")
+		}
+		uris = []string{step.CrossURI}
+	case "proxy":
+		if step.LocalURI == "" || step.CrossURI == "" {
+			return finalizeError("proxy 缺少 local_login_uri 或 cross_login_uri")
+		}
+		uris = []string{step.LocalURI, step.CrossURI}
+	case "dual_domain_sync":
+		if step.LocalURI == "" {
+			return finalizeError("dual_domain_sync 缺少 local_login_uri")
+		}
+		uris = []string{step.LocalURI}
+	default:
+		return finalizeError("未知最终化 mode")
+	}
+	for i, uri := range uris {
+		if step.Mode == "dual_domain_sync" {
+			var err error
+			uri, err = ensureRedirectURI(uri, q.region.QrRedirectURI())
+			if err != nil {
+				return err
+			}
+		}
+		if err := q.followFinalizeHops(ctx, uri); err != nil {
+			return err
+		}
+		loginDebugf("最终化跳转链完成 mode=%s chain=%d", step.Mode, i+1)
+	}
+	return nil
+}
+
+func safeFinalizeMode(mode string) string {
+	switch mode {
+	case "redirect", "proxy", "dual_domain_sync":
+		return mode
+	default:
+		return "unknown"
+	}
+}
+
+func finalizeError(reason string) error {
+	return fmt.Errorf("%w: %s", ErrQrFlowAborted, reason)
+}
+
+// requestEnterApp 仅实现 login_app 的官方预处理，不把 front_user_id 当作用户标识。
+func (q *QrLogin) requestEnterApp(ctx context.Context, step *qrEnterApp) error {
+	body := `{"user_id":` + mustJSONString(step.UserID) + `,"flow_type":` + mustJSONString(step.FlowType) + `}`
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.region.AccountsOrigin()+"/accounts/app", strings.NewReader(body))
 	if err != nil {
-		loginDebugf("进应用跳过 error=构造请求失败")
-		return
+		return finalizeError("构造进应用请求失败")
 	}
 	q.applyQrHeaders(req, q.flowKey)
 	q.sendJarCookies(req)
 	resp, err := q.http.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return
+			return ctxErr
 		}
-		loginDebugf("进应用跳过 error=请求失败")
-		return
+		return finalizeError("进应用请求失败")
 	}
 	defer resp.Body.Close()
-	contentType := resp.Header.Get("Content-Type")
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return finalizeError(fmt.Sprintf("进应用 HTTP 状态 %d", resp.StatusCode))
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, qrMaxJSONBytes))
 	if err != nil {
-		loginDebugf("进应用跳过 error=读取响应失败 status=%d", resp.StatusCode)
-		return
+		return finalizeError("读取进应用响应失败")
 	}
 	q.collectCookies(resp, req.URL.Hostname())
 	var out struct {
-		Code    *int   `json:"code"`
-		Msg     string `json:"msg"`
-		Message string `json:"message"`
-		Data    struct {
-			Mode          string `json:"mode"`
-			LocalLoginURI string `json:"local_login_uri"`
+		Code *int `json:"code"`
+		Data struct {
+			NextStep string     `json:"next_step"`
+			StepInfo qrEnterApp `json:"step_info"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		if loginDebugEnabled() {
-			loginDebugf("进应用跳过 error=响应非 JSON status=%d content_type=%s body_len=%d 形状=[已脱敏]", resp.StatusCode, debugSafe(contentType), len(raw))
-		}
-		return
+		return finalizeError("进应用响应非 JSON")
 	}
-	// 服务端两种文本键都出现（msg/message）：取非空者写入诊断。
-	serverMsg := out.Msg
-	if strings.TrimSpace(serverMsg) == "" {
-		serverMsg = out.Message
-	}
-	loginDebugf("进应用响应 status=%d code=%s msg=%s local_login_uri=%t", resp.StatusCode, debugOptionalInt(out.Code), debugMsg(serverMsg), out.Data.LocalLoginURI != "")
 	if out.Code == nil || *out.Code != 0 {
-		code := -1
-		if out.Code != nil {
-			code = *out.Code
-		}
-		loginDebugf("进应用跳过 error=code %d", code)
-		return
+		return finalizeError("进应用被服务端拒绝")
 	}
-	uri := strings.TrimSpace(out.Data.LocalLoginURI)
-	if uri == "" {
-		loginDebugf("进应用未返回 local_login_uri mode=%s", debugSafe(out.Data.Mode))
-		return
+	if out.Data.NextStep != "" && out.Data.NextStep != "enter_app" {
+		return finalizeError("进应用返回不支持的 next_step")
 	}
-	q.followFinalizeHops(ctx, uri)
+	step.Mode = strings.TrimSpace(out.Data.StepInfo.Mode)
+	step.LocalURI = strings.TrimSpace(out.Data.StepInfo.LocalURI)
+	step.CrossURI = strings.TrimSpace(out.Data.StepInfo.CrossURI)
+	return nil
 }
 
-// ensureRedirectURI 对含 start_sync 的地址补齐 redirect_uri 参数（官方登录页
-// Wt 函数行为：取本流程登录跳转地址）；非 start_sync 地址原样返回。
-func ensureRedirectURI(raw, redirectURI string) string {
-	if !strings.Contains(raw, "/accounts/web/dual_domain/start_sync") {
-		return raw
-	}
+// ensureRedirectURI 严格复刻官方 Wt：仅 start_sync 路径且缺少 redirect_uri 时补参。
+func ensureRedirectURI(raw, redirectURI string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return raw
+		return "", finalizeError("最终化地址无法解析")
 	}
-	if u.Query().Get("redirect_uri") != "" {
-		return raw
+	if u.Path != "/accounts/web/dual_domain/start_sync" || u.Query().Has("redirect_uri") {
+		return raw, nil
 	}
 	qry := u.Query()
 	qry.Set("redirect_uri", redirectURI)
 	u.RawQuery = qry.Encode()
-	return u.String()
+	return u.String(), nil
 }
 
-// followFinalizeHops 手动逐跳跟随最终化 302 链并逐跳收集 Set-Cookie。
-// HTTPDoer 不自动跟随重定向（生产默认客户端已禁用自动跟随），跳转响应中的
-// 域级全量会话 cookie 只有逐跳收集才能进入 jar。
-func (q *QrLogin) followFinalizeHops(ctx context.Context, uri string) {
-	uri = ensureRedirectURI(uri, q.region.QrRedirectURI())
-	for hop := 0; hop < qrFinalizeMaxRedirects; hop++ {
+// validateFinalizeURL 校验每次导航：精确区域主机、HTTPS、无 userinfo、默认端口、
+// 无控制字符，并拒绝 IP、localhost、内网与保留地址。返回的错误不含 URL。
+func validateFinalizeURL(u *url.URL, domain string) error {
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" && u.Port() != "443" {
+		return finalizeError("最终化地址 scheme、userinfo 或端口不合格")
+	}
+	if u.Hostname() == "" || strings.ContainsAny(u.Hostname(), "\x00\r\n\t /\\") || strings.Contains(u.Hostname(), ":") {
+		return finalizeError("最终化地址主机不合格")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "accounts."+domain && host != "open-dev."+domain {
+		return finalizeError("最终化地址主机不在区域白名单")
+	}
+	if strings.ContainsAny(u.String(), "\x00\r\n") {
+		return finalizeError("最终化地址含控制字符")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil && (addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() || addr.IsMulticast()) {
+		return finalizeError("最终化地址指向保留网络")
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast()) {
+		return finalizeError("最终化地址指向保留网络")
+	}
+	return nil
+}
+
+// followFinalizeHops 手动逐跳跟随 2xx/3xx 链，每跳重新校验 URL 并收集 Set-Cookie。
+func (q *QrLogin) followFinalizeHops(ctx context.Context, raw string) error {
+	uri := raw
+	for {
+		if q.finalizeHops >= qrFinalizeMaxRedirects {
+			return finalizeError("最终化跳转超过上限")
+		}
+		u, err := url.Parse(uri)
+		if err != nil {
+			return finalizeError("最终化地址无法解析")
+		}
+		if err := validateFinalizeURL(u, q.region.Domain); err != nil {
+			return err
+		}
+		key := u.Scheme + "://" + u.Host + u.EscapedPath()
+		if u.RawQuery != "" {
+			key += "?" + u.RawQuery
+		}
+		if q.finalizeSeen[key] {
+			return finalizeError("最终化重定向循环")
+		}
+		q.finalizeSeen[key] = true
+		q.finalizeHops++
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 		if err != nil {
-			loginDebugf("最终化跳转中断 error=构造请求失败 hop=%d", hop)
-			return
+			return finalizeError("构造最终化请求失败")
 		}
 		q.applyFinalizeHeaders(req)
 		q.sendJarCookies(req)
 		resp, err := q.http.Do(req)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return
+				return ctxErr
 			}
-			loginDebugf("最终化跳转中断 error=请求失败 hop=%d", hop)
-			return
+			return finalizeError("最终化请求失败")
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, qrMaxJSONBytes))
 		resp.Body.Close()
 		q.collectCookies(resp, req.URL.Hostname())
-		if resp.StatusCode < 300 || resp.StatusCode >= 400 {
-			loginDebugf("最终化完成 hops=%d status=%d", hop+1, resp.StatusCode)
-			return
+		loginDebugf("最终化跳转 mode=导航 host=%s status=%d hop=%d", req.URL.Hostname(), resp.StatusCode, q.finalizeHops)
+		if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+			return finalizeError(fmt.Sprintf("最终化 HTTP 状态 %d", resp.StatusCode))
+		}
+		if resp.StatusCode < 300 {
+			return nil
 		}
 		loc := strings.TrimSpace(resp.Header.Get("Location"))
 		if loc == "" {
-			loginDebugf("最终化跳转中断 error=缺少 Location hop=%d", hop)
-			return
+			return finalizeError("最终化重定向缺少 Location")
 		}
 		next, err := url.Parse(loc)
 		if err != nil {
-			loginDebugf("最终化跳转中断 error=Location 无法解析 hop=%d", hop)
-			return
+			return finalizeError("最终化 Location 无法解析")
 		}
 		uri = req.URL.ResolveReference(next).String()
 	}
-	loginDebugf("最终化跳转超过上限 hops=%d", qrFinalizeMaxRedirects)
 }
 
 // applyFinalizeHeaders 是最终化跳转请求头：浏览器导航形状（浏览器 UA +
@@ -602,6 +663,14 @@ func (q *QrLogin) collectCookies(resp *http.Response, host string) {
 		if domain == "" {
 			domain = cookieHost(host)
 		}
+		if c.MaxAge < 0 || (!c.Expires.IsZero() && !c.Expires.After(now)) {
+			delete(q.jar, name+"\x00"+domain+"\x00"+c.Path)
+			continue
+		}
+		if !q.cookieDomainAllowed(domain, host) {
+			loginDebugf("拒绝 cookie domain=%s host=%s", debugSafe(domain), debugSafe(cookieHost(host)))
+			continue
+		}
 		expires := time.Time{}
 		if c.Expires.After(now) {
 			expires = c.Expires
@@ -611,6 +680,20 @@ func (q *QrLogin) collectCookies(resp *http.Response, host string) {
 			Expires: expires, Secure: c.Secure, HTTPOnly: c.HttpOnly, SameSite: sameSiteText(c.SameSite),
 		}
 	}
+}
+
+// cookieDomainAllowed 只接受能作用于请求主机的本区域 cookie 域。Feishu
+// 最终化另接受真机已证实的精确 larkoffice.com 伴随域；不扩大全局准入。
+func (q *QrLogin) cookieDomainAllowed(domain, host string) bool {
+	d, h := cookieHost(domain), cookieHost(host)
+	if d == "" || h == "" || d == "com" || d == "cn" {
+		return false
+	}
+	root := q.region.Domain
+	if d != root && !strings.HasSuffix(d, "."+root) {
+		return q.finalizing && root == "feishu.cn" && d == "larkoffice.com"
+	}
+	return CookieAppliesToHost(d, h)
 }
 
 func (q *QrLogin) hasSessionCookie() bool {

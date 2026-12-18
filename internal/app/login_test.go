@@ -212,7 +212,12 @@ func (f *sessionQrHTTP) Do(r *http.Request) (*http.Response, error) {
 			resp.Header.Add("Set-Cookie", "passport_web_did=d; Domain=.feishu.cn; Path=/; Secure")
 			resp.Header.Add("Set-Cookie", "swp_csrf_token=c; Domain=.feishu.cn; Path=/; Secure")
 		}
-		resp.Body = stringBody(fmt.Sprintf(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":%d}}}`, st))
+		next, info := "qr_login_polling", fmt.Sprintf(`{"status":%d}`, st)
+		if st == 0 {
+			next = "enter_app"
+			info = `{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}`
+		}
+		resp.Body = stringBody(fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":%s}}`, next, info))
 	case strings.Contains(r.URL.Path, "frontier_ticket"):
 		resp.Body = stringBody(`{"code":0,"ticket":"t"}`)
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):

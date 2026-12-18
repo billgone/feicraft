@@ -174,8 +174,12 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		w.Header().Add("Set-Cookie", "passport_web_did=fake-device; Domain=.feishu.cn; Path=/; Secure")
 		w.Header().Add("Set-Cookie", "swp_csrf_token=fake-csrf; Domain=.feishu.cn; Path=/; Secure")
 		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
-			"next_step": "qr_login_polling", "step_info": map[string]any{"status": 0},
+			"next_step": "enter_app", "step_info": map[string]any{"status": 0, "mode": "redirect", "cross_login_uri": "https://open-dev.feishu.cn/next/messenger"},
 		}})
+	})
+	mux.HandleFunc("/next/messenger", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<script>appKey: "fake-app"; teaAppId: "161471"</script>`)
 	})
 	mux.HandleFunc("/suite/passport/frontier_ticket/", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("local_device_id"); got != "fake-device" {

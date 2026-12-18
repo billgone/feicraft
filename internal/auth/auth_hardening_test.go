@@ -304,7 +304,9 @@ func TestLocalHTTPServerEndToEndQrLoginRestoreAndSignOut(t *testing.T) {
 			w.Header().Add("Set-Cookie", "passport_web_did=synthetic-device; Domain=.feishu.cn; Path=/; Secure")
 			w.Header().Add("Set-Cookie", "swp_csrf_token=synthetic-csrf; Domain=.feishu.cn; Path=/; Secure")
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`)
+			fmt.Fprint(w, `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`)
+		case strings.HasSuffix(r.URL.Path, "/next/messenger"):
+			w.WriteHeader(http.StatusOK)
 		case strings.Contains(r.URL.Path, "frontier_ticket"):
 			ticketCalls.Add(1)
 			if r.URL.Query().Get("local_device_id") != "synthetic-device" {

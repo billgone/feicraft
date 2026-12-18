@@ -54,7 +54,12 @@ func (f *scriptedQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		f.polls++
 		f.mu.Unlock()
 		st := pick(f.statuses, i)
-		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":%d}}}`, st))
+		next, info := "qr_login_polling", fmt.Sprintf(`{"status":%d}`, st)
+		if st == 0 {
+			next = "enter_app"
+			info = fmt.Sprintf(`{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.%s/next/messenger"}`, testHostDomain(r.URL.Hostname()))
+		}
+		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":%s}}`, next, info))
 		if st == 0 {
 			resp.Header.Add("Set-Cookie", "session=qr-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
 			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device; Domain=.feishu.cn; Path=/; Secure")
@@ -143,6 +148,13 @@ type qrFlowHTTP struct {
 	ticketRawBody string
 }
 
+func testHostDomain(host string) string {
+	if strings.HasSuffix(host, ".larksuite.com") {
+		return "larksuite.com"
+	}
+	return "feishu.cn"
+}
+
 func (f *qrFlowHTTP) domain() string {
 	if f.cookieDomain != "" {
 		return f.cookieDomain
@@ -175,15 +187,13 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		if f.flowEnd && polls <= f.pollsBeforeEnd {
 			return response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`), nil
 		}
-		nextStep := "qr_login_polling"
-		if f.flowEnd {
-			nextStep = "qr_login_success"
-		}
-		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":{"status":0}}}`, nextStep))
+		nextStep := "enter_app"
+		stepInfo := fmt.Sprintf(`{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.%s/next/messenger"}`, testHostDomain(r.URL.Hostname()))
+		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":%s}}`, nextStep, stepInfo))
 		if f.finalize {
 			// 真机形状：host-only 部分会话（无 Domain 属性）+ 成功步骤携带
 			// user_id/flow_type（官方登录页 enterApp 请求体来源）。
-			finalizeResp := response(200, `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0},"user_id":"ou_final","flow_type":"qr"}}`)
+			finalizeResp := response(200, `{"code":0,"data":{"next_step":"login_app","user_id":"ou_final","flow_type":"qr","step_info":{"status":0}}}`)
 			finalizeResp.Header.Add("Set-Cookie", "passport_trace_id=trace-19char-000000; Domain=feishu.cn; Path=/; Secure")
 			finalizeResp.Header.Add("Set-Cookie", "session=sess-partial; Path=/; Secure; HttpOnly")
 			finalizeResp.Header.Add("Set-Cookie", "session_list=sesslist-50chars-00000000000000000000; Domain=feishu.cn; Path=/; Secure")
@@ -278,7 +288,7 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		if !f.finalize {
 			return response(200, `{}`), nil
 		}
-		appResp := response(200, `{"code":0,"data":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}`)
+		appResp := response(200, `{"code":0,"data":{"step_info":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}}`)
 		return appResp, nil
 	case f.finalize && strings.Contains(r.URL.Path, "/accounts/web/dual_domain/start_sync"):
 		f.mu.Lock()
@@ -628,43 +638,31 @@ func TestRegionDrivesValidationEndpoints(t *testing.T) {
 	}
 }
 
-// 真机 0a695e8 回归（产品路径收紧）：轮询成功后进应用被服务端拒绝
-// （code=4401）时，产品路径不存在任何 start_sync 兜底——官方登录页在进应用
-// 失败时只报错结束，绝不改走 dual_domain_sync。流程必须恰好发送一次进应用
-// 请求（携带成功步骤参数），被拒后跳过最终化、继续 csrf 补取与 ticket 校验
-// （校验链路是最终裁决者）；本测试的假 ticket 接受部分会话，证明链路未被
-// 兜底污染，也不得出现任何 start_sync 请求。
-func TestLoginProceedsWithoutFallbackAfterEnterAppRejection(t *testing.T) {
+// login_app 进应用被服务端拒绝时必须立即失败，不得进入校验或写入凭据。
+func TestLoginFailsAfterEnterAppRejection(t *testing.T) {
 	fake := &qrFlowHTTP{finalize: true, enterAppRejects: true}
 	service := newQrService(t, fake, nil)
 	data, err := service.Login(context.Background())
-	if err != nil {
-		t.Fatalf("进应用被拒后登录流程必须继续校验链路: %v", err)
+	if err == nil || !errors.Is(err, ErrQrFlowAborted) || len(data.Cookies) != 0 {
+		t.Fatalf("进应用被拒后必须失败且不返回部分会话: %v", err)
 	}
-	// enterApp 恰好请求一次并被 4401 拒绝。
 	if len(fake.appBodies) != 1 || fake.appRequests != 1 {
 		t.Fatalf("进应用应恰好请求一次，实际 %d 次: %v", fake.appRequests, fake.appBodies)
 	}
 	if !strings.Contains(fake.appBodies[0], `"user_id":"ou_final"`) {
-		t.Fatalf("进应用请求体必须携带成功步骤的 user_id: %q", fake.appBodies[0])
+		t.Fatalf("进应用请求体必须携带根级 user_id: %q", fake.appBodies[0])
 	}
-	// 产品路径不得出现任何 start_sync 兜底请求。
 	if fake.syncQuery != "" {
-		t.Fatalf("进应用被拒后不得发送 start_sync 兜底请求，实际 %q", fake.syncQuery)
+		t.Fatalf("进应用被拒后不得发送 start_sync，实际 %q", fake.syncQuery)
 	}
-	// 采纳会话不含任何最终化/兜底升级 cookie；ticket 以轮询部分会话完成。
-	if len(fake.ticketSession) == 0 || fake.ticketSession[len(fake.ticketSession)-1] != "sess-partial" {
-		t.Fatalf("ticket 必须携带轮询部分会话继续校验: %v", fake.ticketSession)
-	}
-	if data.User.ID != "ou_qr" {
-		t.Fatalf("登录身份错误: %+v", data.User)
+	vault := service.vault.(*memoryVault)
+	if vault.value != nil {
+		t.Fatal("最终化失败后凭据不得入库")
 	}
 }
 
-// 缺少进应用参数的轮询（真机 0a695e8 形状）绝不得发送空参数进应用请求：
-// 该请求曾被服务端以 4401 无效参数拒绝（无意义请求）。流程必须跳过进应用、
-// 完成 csrf 补取与 ticket 校验。
-func TestLoginSkipsEnterAppForParamLessPolling(t *testing.T) {
+// 无 user_id/flow_type 的 enter_app 直接最终化：不得发送 /accounts/app。
+func TestLoginDirectlyFinalizesParamLessEnterApp(t *testing.T) {
 	fake := &qrFlowHTTP{qrOnlyCookies: true, csrfToken: "tok-csrf-99"}
 	service := newQrService(t, fake, nil)
 	data, err := service.Login(context.Background())

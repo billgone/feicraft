@@ -48,7 +48,12 @@ func (f *fakeLoginGateway) Do(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
 		st := pickInt(f.statuses, f.polls)
 		f.polls++
-		resp := mustResponse(200, fmt.Sprintf(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":%d}}}`, st))
+		next, info := "qr_login_polling", fmt.Sprintf(`{"status":%d}`, st)
+		if st == 0 {
+			next = "enter_app"
+			info = `{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}`
+		}
+		resp := mustResponse(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":%s}}`, next, info))
 		if st == 0 {
 			resp.Header.Add("Set-Cookie", "session=cli-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
 			resp.Header.Add("Set-Cookie", "passport_web_did=cli-device; Domain=.feishu.cn; Path=/; Secure")

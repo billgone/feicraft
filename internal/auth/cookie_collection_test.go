@@ -31,7 +31,7 @@ func TestCollectCookiesHandlesRealDeviceShapes(t *testing.T) {
 				// 同一 cookie 的第一种拼写（无前导点）；轮询响应会以第二种拼写覆盖。
 				"Set-Cookie": {"swp_cc=first; Domain=feishu.cn; Path=/; Secure"},
 			}),
-		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`,
+		pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`,
 			// host-only：无 Domain 属性，必须归属请求主机 accounts.feishu.cn。
 			"session=sess-host-only; Path=/; Secure; HttpOnly",
 			// 带引号值：按 RFC/浏览器行为去引号存储。

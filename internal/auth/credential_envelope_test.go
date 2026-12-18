@@ -294,7 +294,7 @@ func TestLoginDebugDiagnosticsNeverLeakSecrets(t *testing.T) {
 	out := buf.String()
 	for _, marker := range []string{
 		"feicraft-login-debug:",
-		"轮询成功",
+		"轮询结束",
 		"会话收集",
 		"会话采纳",
 		"ticket 校验",

@@ -25,6 +25,17 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/logging"
 )
 
+func TestSafeFinalizeModeDoesNotEchoUntrustedText(t *testing.T) {
+	if got := safeFinalizeMode("ticket=secret"); got != "unknown" {
+		t.Fatalf("未知 mode 不得进入日志: %q", got)
+	}
+	for _, mode := range []string{"redirect", "proxy", "dual_domain_sync"} {
+		if got := safeFinalizeMode(mode); got != mode {
+			t.Fatalf("已知 mode 记录错误: %q", got)
+		}
+	}
+}
+
 // 登录诊断开关只关闭 login-debug 组件，不关闭应用其他日志。
 func TestLoginDebugSwitchDoesNotDisableApplicationLogging(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "0")
@@ -115,16 +126,7 @@ func TestLoginDiagnosticsReproduceRealDeviceShape(t *testing.T) {
 
 	out := buf.String()
 	for _, marker := range []string{
-		// 进应用请求体字段有无（布尔，不含值）。
-		"进应用请求 user_id=true flow_type=true",
-		// 进应用响应 HTTP 状态 + 服务端 code/message（非秘密值）。
-		"进应用响应 status=200 code=4401 msg=login flow rejected",
-		"进应用跳过 error=code 4401",
-		// 产品路径：进应用失败后不存在任何 start_sync 兜底请求。
-		"ticket 响应 status=200 content_type=application/json body_len=",
-		"ticket 拒绝 error=响应缺少 ticket keys=[",
-		"message",
-		"data:reason",
+		"轮询结束 next_step=login_app",
 	} {
 		if !strings.Contains(out, marker) {
 			t.Fatalf("诊断输出缺少标记 %q:\n%s", marker, out)
@@ -138,41 +140,25 @@ func TestLoginDiagnosticsReproduceRealDeviceShape(t *testing.T) {
 	}
 }
 
-// 成功轮询 data 的进应用参数有无必须进入诊断（布尔），并附带 data/step_info
-// 的键名清单：真机 4401 的根因是成功轮询未携带 user_id/flow_type，键名清单
-// 用于判定这些字段是否嵌套在解析未覆盖的位置。
-func TestLoginDebugLogsPollingEnterAppFieldPresence(t *testing.T) {
+// 最终化诊断只记录已知 mode 与主机事实，不记录用户标识或 URL 参数。
+func TestLoginDebugLogsFinalizationModeWithoutSecrets(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
 	buf := captureLoginDebug(t)
-
-	// 官方形状：成功轮询 data 携带 user_id/flow_type，无 local_login_uri。
 	fake := &qrFlowHTTP{finalize: true}
 	service := newQrService(t, fake, nil)
 	if _, err := service.Login(context.Background()); err != nil {
 		t.Fatalf("登录失败: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "轮询数据 user_id=true flow_type=true local_login_uri=false") {
-		t.Fatalf("诊断应记录成功轮询的进应用参数有无:\n%s", out)
+	for _, marker := range []string{"轮询结束 next_step=login_app", "最终化跳转链完成 mode=dual_domain_sync", "host=accounts.feishu.cn"} {
+		if !strings.Contains(out, marker) {
+			t.Fatalf("诊断缺少非秘密事实 %q:\n%s", marker, out)
+		}
 	}
-	// 键名清单：data 含 user_id/flow_type（键名不含值），step_info 含 status。
-	if !strings.Contains(out, "轮询形状 data=[flow_type,next_step,step_info,user_id] step_info=[status]") {
-		t.Fatalf("诊断应记录成功轮询 data/step_info 的键名清单:\n%s", out)
-	}
-
-	// 真机 5aa183e 形状：成功轮询 data 无 user_id/flow_type（仅 cookie）。
-	buf2 := captureLoginDebug(t)
-	fake2 := &qrFlowHTTP{qrOnlyCookies: true, csrfToken: "tok-csrf-99"}
-	service2 := newQrService(t, fake2, nil)
-	if _, err := service2.Login(context.Background()); err != nil {
-		t.Fatalf("登录失败: %v", err)
-	}
-	out2 := buf2.String()
-	if !strings.Contains(out2, "轮询数据 user_id=false flow_type=false local_login_uri=false") {
-		t.Fatalf("诊断应记录无进应用参数的轮询形状:\n%s", out2)
-	}
-	if !strings.Contains(out2, "轮询形状 data=[next_step,step_info] step_info=[status]") {
-		t.Fatalf("诊断应记录无进应用参数轮询的键名清单:\n%s", out2)
+	for _, forbidden := range []string{"ou_final", "sess-partial", "sess-final", "qr-device-did", "bind=1", "redirect_uri="} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("诊断泄露秘密或 URL 参数 %q", forbidden)
+		}
 	}
 }
 

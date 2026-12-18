@@ -216,7 +216,7 @@ func TestQrPollReportsWaitingScannedThenSuccess(t *testing.T) {
 		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok-123"}}}`, http.Header{"X-Flow-Key": {"flow-abc"}}),
 		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":1}}}`),
 		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
-		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`),
+		pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`),
 	)
 	flow := startFlow(t, d)
 	ctx := context.Background()
@@ -246,7 +246,7 @@ func TestQrPollReportsWaitingScannedThenSuccess(t *testing.T) {
 	}
 }
 
-func TestQrPollSucceedsWhenSessionCookieArrives(t *testing.T) {
+func TestQrPollDoesNotTreatCookieAloneAsStepSuccess(t *testing.T) {
 	d := newScriptDoer(
 		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok","status":2}}}`, http.Header{"X-Flow-Key": {"k"}}),
 		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
@@ -262,8 +262,8 @@ func TestQrPollSucceedsWhenSessionCookieArrives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != auth.QrStatusSuccess {
-		t.Fatalf("出现 session cookie 后应判成功，实际 %v", got)
+	if got != auth.QrStatusScanned {
+		t.Fatalf("next_step 仍为轮询时，cookie 本身不得改变步骤状态，实际 %v", got)
 	}
 }
 
@@ -289,7 +289,7 @@ func TestQrFlowSendsAccumulatedCookiesOnEveryRound(t *testing.T) {
 			"login_recently=1; Domain=feishu.cn; Path=/; Secure"),
 		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
 		// 成功轮询：服务器在此响应下发 session；请求必须已携带此前累积 cookie。
-		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`,
+		pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`,
 			"session=sess-abc; Domain=feishu.cn; Path=/; Secure; HttpOnly",
 			"session_list=sess-abc; Domain=feishu.cn; Path=/; Secure"),
 	)
@@ -350,7 +350,7 @@ func TestQrPollSucceedsWithHostOnlySessionCookieAndFlowEnd(t *testing.T) {
 	d := newScriptDoer(
 		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`, http.Header{"X-Flow-Key": {"k"}}),
 		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
-		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_success","step_info":{"status":0}}}`,
+		pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`,
 			"session=sess-real; Path=/; Secure; HttpOnly",
 			"passport_web_did=did-real; Path=/; Secure",
 			"swp_csrf_token=csrf-real; Path=/; Secure"),
@@ -400,15 +400,15 @@ func TestQrPollFlowEndWithoutSessionCookieIsError(t *testing.T) {
 	d := newScriptDoer(
 		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`, http.Header{"X-Flow-Key": {"k"}}),
 		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
-		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_success","step_info":{"status":0}}}`),
+		pollingResponse(`{"code":0,"data":{"next_step":"user_list","step_info":{"status":0}}}`),
 	)
 	flow := startFlow(t, d)
 	ctx := context.Background()
 	if _, err := flow.Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := flow.Poll(ctx); err != nil || got != auth.QrStatusError {
-		t.Fatalf("无 session 的流程结束应判协议错误，实际 %v, %v", got, err)
+	if _, err := flow.Poll(ctx); err == nil || !errors.Is(err, auth.ErrQrFlowAborted) {
+		t.Fatalf("未知流程结束步骤必须类型化失败，实际 %v", err)
 	}
 }
 
@@ -449,7 +449,7 @@ func TestQrSessionCollectsAllCookiesFromJar(t *testing.T) {
 	d := newScriptDoer(
 		jsonResponse(200, `{"code":0,"data":{"step_info":{"token":"tok"}}}`,
 			http.Header{"X-Flow-Key": {"k"}, "Set-Cookie": {"passport_web_did=device-9; Domain=.feishu.cn; Path=/; Secure"}}),
-		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`,
+		pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`,
 			"session=sess-42; Domain=.feishu.cn; Path=/; Secure; HttpOnly",
 			"swp_csrf_token=csrf-7; Domain=.feishu.cn; Path=/; Secure"),
 	)
@@ -555,9 +555,13 @@ func TestRunSuccessAfterRefreshCollectsSession(t *testing.T) {
 			return jsonResponse(200, `{"code":0,"data":{"step_info":{"token":"tok-2"}}}`, http.Header{"X-Flow-Key": {"k2"}})
 		case 4: // 等待
 			return pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":1}}}`)
-		default: // 成功并下发 session
-			return pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`,
+		case 5: // 成功并下发 session
+			return pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`,
 				"session=sess-ok; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
+		case 6: // enter_app 的 redirect 最终化导航
+			return jsonResponse(200, `{}`, nil)
+		default:
+			return jsonResponse(500, `{}`, nil)
 		}
 	}
 	d.mu.Unlock()

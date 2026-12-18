@@ -161,7 +161,7 @@ func TestTicketFailureDoesNotStore(t *testing.T) {
 			resp.Header.Set("X-Flow-Key", "k")
 			return resp, nil
 		case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
-			resp := response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`)
+			resp := response(200, `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`)
 			resp.Header.Add("Set-Cookie", "session=qr-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
 			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device; Domain=.feishu.cn; Path=/")
 			return resp, nil

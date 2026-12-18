@@ -117,6 +117,7 @@ type scriptQrHTTP struct {
 	statuses []int
 	inits    int
 	polls    int
+	appPosts int
 	initGate chan struct{}
 	// hostOnlySuccess 模拟真机确认成功那次轮询：Set-Cookie 不带 Domain 属性，
 	// 且 next_step 跳出 qr_login_polling（服务端结束流程信号）。
@@ -166,8 +167,12 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		f.mu.Unlock()
 		st := pickScript(f.statuses, i)
 		nextStep := "qr_login_polling"
+		stepInfo := fmt.Sprintf(`{"status":%d}`, st)
+		if st == 0 {
+			nextStep = "enter_app"
+			stepInfo = `{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}`
+		}
 		if st == 0 && f.hostOnlySuccess {
-			nextStep = "qr_login_success"
 			resp.Header.Add("Set-Cookie", "session=s; Path=/; Secure; HttpOnly")
 			resp.Header.Add("Set-Cookie", "passport_web_did=d; Path=/; Secure")
 			resp.Header.Add("Set-Cookie", "swp_csrf_token=c; Path=/; Secure")
@@ -176,7 +181,12 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 			resp.Header.Add("Set-Cookie", "passport_web_did=d; Domain=.feishu.cn; Path=/; Secure")
 			resp.Header.Add("Set-Cookie", "swp_csrf_token=c; Domain=.feishu.cn; Path=/; Secure")
 		}
-		resp.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":{"status":%d}}}`, nextStep, st)))
+		resp.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":%s}}`, nextStep, stepInfo)))
+	case strings.HasSuffix(r.URL.Path, "/accounts/app"):
+		f.mu.Lock()
+		f.appPosts++
+		f.mu.Unlock()
+		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"step_info":{"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}}}`))
 	case strings.Contains(r.URL.Path, "frontier_ticket"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"ticket":"t"}`))
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
@@ -271,10 +281,9 @@ func TestDesktopQrLoginWindowShowsScanRefreshAndSignsIn(t *testing.T) {
 	}
 }
 
-// 真机时序回归（用户反馈：手机确认成功后桌面停留在扫码窗口）：
-// 确认成功那次轮询携带 host-only session cookie 且 next_step 跳出轮询步骤时，
-// 登录窗口必须自动关闭，控制器进入已登录状态并持久化凭据。
-func TestDesktopQrLoginRealDeviceResponseShapeSignsIn(t *testing.T) {
+// 官方最终化 E2E：确认成功响应直接给出 enter_app/step_info，无 user_id/flow_type。
+// 窗口必须完成 redirect 最终化、关闭并保存凭据，且不得 POST /accounts/app。
+func TestDesktopQrEnterAppFinalizesWithoutAppPostAndSignsIn(t *testing.T) {
 	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 2, 0}, hostOnlySuccess: true}
 	factory, capture := captureFactory()
 	vault := &memoryVault{}
@@ -313,6 +322,12 @@ func TestDesktopQrLoginRealDeviceResponseShapeSignsIn(t *testing.T) {
 	}
 	if !capture.wasClosed() {
 		t.Fatal("登录成功后登录窗口未自动关闭")
+	}
+	script.mu.Lock()
+	appPosts := script.appPosts
+	script.mu.Unlock()
+	if appPosts != 0 {
+		t.Fatalf("enter_app 不得 POST /accounts/app，实际 %d 次", appPosts)
 	}
 }
 
