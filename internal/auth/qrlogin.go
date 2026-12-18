@@ -252,6 +252,9 @@ func (q *QrLogin) Session() (model.SessionData, error) {
 	data := model.SessionData{Cookies: cookies, SavedAt: q.now()}
 	data.DeviceID = cookieValueForPath(cookies, "passport_web_did", "accounts."+q.region.Domain, "/")
 	data.CSRFToken = cookieValueForPath(cookies, "swp_csrf_token", "accounts."+q.region.Domain, "/")
+	if loginDebugEnabled() {
+		loginDebugf("会话收集 cookies=%d device_id=%v csrf=%v 明文=%d 字节 [%s]", len(cookies), data.DeviceID != "", data.CSRFToken != "", plainCredentialSize(data), cookieDebugSummary(cookies))
+	}
 	return data, nil
 }
 
@@ -283,6 +286,13 @@ func (q *QrLogin) Run(ctx context.Context, opts QrRunOptions) (model.SessionData
 		}
 		switch status {
 		case QrStatusSuccess:
+			if loginDebugEnabled() {
+				cookies := make([]model.StoredCookie, 0, len(q.jar))
+				for _, c := range q.jar {
+					cookies = append(cookies, c)
+				}
+				loginDebugf("轮询成功 cookies=%d [%s]", len(cookies), cookieDebugSummary(cookies))
+			}
 			return q.Session()
 		case QrStatusExpired:
 			if err := q.Refresh(ctx); err != nil {
@@ -322,6 +332,9 @@ func (q *QrLogin) applyQrHeaders(req *http.Request, flowKey string) {
 // （Set-Cookie 无 Domain 属性）下发 session；RFC 6265 规定此类 cookie 归属
 // 请求主机，这里记录请求主机，否则会话 cookie 无法通过凭据形状校验，
 // 登录窗口会在手机确认后停留在原阶段。
+// cookie 域名统一按 cookieHost 归一化（去前导点、转小写）后再作为 jar 键与
+// 存储值：真机上同一 cookie 可能先以 feishu.cn、后以 .feishu.cn 两种拼写
+// 到达，二者语义相同，归一化后后者覆盖前者，避免近重复条目膨胀凭据体积。
 func (q *QrLogin) collectCookies(resp *http.Response, host string) {
 	if q.jar == nil {
 		q.jar = map[string]model.StoredCookie{}
@@ -332,15 +345,15 @@ func (q *QrLogin) collectCookies(resp *http.Response, host string) {
 		if name == "" || value == "" {
 			continue
 		}
-		domain := c.Domain
-		if strings.TrimSpace(domain) == "" {
-			domain = host
+		domain := cookieHost(c.Domain)
+		if domain == "" {
+			domain = cookieHost(host)
 		}
 		expires := time.Time{}
 		if c.Expires.After(now) {
 			expires = c.Expires
 		}
-		q.jar[c.Name+"\x00"+domain+"\x00"+c.Path] = model.StoredCookie{
+		q.jar[name+"\x00"+domain+"\x00"+c.Path] = model.StoredCookie{
 			Name: name, Value: value, Domain: domain, Path: c.Path,
 			Expires: expires, Secure: c.Secure, HTTPOnly: c.HttpOnly, SameSite: sameSiteText(c.SameSite),
 		}

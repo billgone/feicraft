@@ -87,6 +87,10 @@ type qrFlowHTTP struct {
 	flowEnd        bool
 	pollsBeforeEnd int
 	ticketSession  []string // ticket 请求携带的 session cookie 值（空串表示未携带）
+	// manyCookies 为 true 时，成功轮询响应下发 12 个真实体量的飞书 cookie
+	// （session 为 400+ 字符 JWT 形态），复现真机凭据明文 JSON 超过
+	// OS 凭据管理器 2560 字节上限的形状。
+	manyCookies bool
 }
 
 func (f *qrFlowHTTP) domain() string {
@@ -126,6 +130,12 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 			nextStep = "qr_login_success"
 		}
 		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":{"status":0}}}`, nextStep))
+		if f.manyCookies {
+			for _, line := range realisticSetCookieLines() {
+				resp.Header.Add("Set-Cookie", line)
+			}
+			return resp, nil
+		}
 		resp.Header.Add("Set-Cookie", "session=qr-session;"+f.cookieAttribute()+" Path=/; Secure; HttpOnly")
 		if !f.omitDevice {
 			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device;"+f.cookieAttribute()+" Path=/; Secure")

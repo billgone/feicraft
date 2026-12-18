@@ -390,7 +390,8 @@ func TestQrSessionCollectsAllCookiesFromJar(t *testing.T) {
 		t.Fatalf("应收集全部 3 个 cookie，实际 %d 个", len(data.Cookies))
 	}
 	if names["session"].Value != "sess-42" || !names["session"].HTTPOnly || !names["session"].Secure ||
-		names["session"].Domain != ".feishu.cn" || names["session"].Path != "/" {
+		names["session"].Domain != "feishu.cn" || names["session"].Path != "/" {
+		// 域名按 cookieHost 归一化存储（去前导点、转小写），与 RFC 域匹配语义一致。
 		t.Fatalf("session cookie 字段错误: %+v", names["session"])
 	}
 	if names["passport_web_did"].Value != "device-9" {

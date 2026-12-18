@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand"
 	"net/http"
 	"strings"
 	"testing"
@@ -133,7 +134,15 @@ func TestCredentialsRejectForeignDomain(t *testing.T) {
 func TestSecretLimitIsEnforcedBeforeWrite(t *testing.T) {
 	vault := &memoryVault{}
 	service, _ := New(Options{Vault: vault})
-	data := model.SessionData{Cookies: []model.StoredCookie{{Name: "session", Value: strings.Repeat("x", maxSecretSize), Domain: ".feishu.cn"}}}
+	// 凭据现以 gzip 信封压缩落库，重复字符会被高度压缩；本测试守护的是
+	// “超限凭据必须在写入凭据库之前被拒绝”，因此改用确定性伪随机、不可压缩
+	// 的可打印 ASCII 值，压缩后仍超过 2560 字节上限。
+	rng := rand.New(rand.NewSource(7))
+	raw := make([]byte, 3800)
+	for i := range raw {
+		raw[i] = byte(0x30 + rng.Intn(0x47))
+	}
+	data := model.SessionData{Cookies: []model.StoredCookie{{Name: "session", Value: string(raw), Domain: ".feishu.cn"}}}
 	if err := service.Save(context.Background(), data); err == nil {
 		t.Fatal("oversized credential was accepted")
 	}

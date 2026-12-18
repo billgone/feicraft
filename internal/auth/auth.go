@@ -4,8 +4,11 @@
 package auth
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -168,6 +171,9 @@ func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (mod
 	if err != nil {
 		return model.SessionData{}, err
 	}
+	if loginDebugEnabled() {
+		loginDebugf("会话采纳 cookies=%d device_id=%v csrf=%v 明文=%d 字节", len(data.Cookies), data.DeviceID != "", data.CSRFToken != "", plainCredentialSize(data))
+	}
 	if strings.TrimSpace(data.DeviceID) == "" {
 		// 二维码会话未下发设备 cookie 时生成随机本地设备标识（仅用于网关票据参数）。
 		deviceID, err := randomDeviceID()
@@ -225,12 +231,16 @@ func (s *Service) Validate(ctx context.Context, data model.SessionData) (model.S
 		return data, fmt.Errorf("%w: missing device identity", ErrInvalidSession)
 	}
 	if _, err := s.Ticket(ctx, data); err != nil {
+		loginDebugf("ticket 校验失败 error=%v", err)
 		return data, err
 	}
+	loginDebugf("ticket 校验成功")
 	user, err := s.UserInfo(ctx, data)
 	if err != nil {
+		loginDebugf("用户信息校验失败 error=%v", err)
 		return data, err
 	}
+	loginDebugf("用户信息校验成功 user_id_len=%d", len(user.ID))
 	data.User = user
 	data.AppKey, data.WebAppID = s.gatewayIdentity(ctx, data)
 	data.SavedAt = s.now()
@@ -401,15 +411,23 @@ func (s *Service) Save(ctx context.Context, data model.SessionData) error {
 	if err != nil {
 		return err
 	}
+	if loginDebugEnabled() {
+		loginDebugf("凭据保存开始 cookies=%d 明文=%d 字节", len(data.Cookies), plainCredentialSize(data))
+	}
 	raw, err := EncodeCredentials(data)
 	if err != nil {
 		return err
 	}
 	if len(raw) > maxSecretSize {
-		return fmt.Errorf("Feishu credentials exceed the %d-byte secure-store limit", maxSecretSize)
+		loginDebugf("凭据保存失败 error=压缩后仍超限 stored=%d 上限=%d", len(raw), maxSecretSize)
+		return fmt.Errorf("飞书凭据压缩后仍超过安全存储上限 %d 字节，已放弃保存且未截断任何数据", maxSecretSize)
 	}
 	if err := s.vault.Set(ctx, s.credentialKey(), raw); err != nil {
+		loginDebugf("凭据保存失败 error=凭据库写入被拒绝 stored=%d", len(raw))
 		return fmt.Errorf("store Feishu credentials: %w", err)
+	}
+	if loginDebugEnabled() {
+		loginDebugf("凭据保存成功 stored=%d 字节", len(raw))
 	}
 	return nil
 }
@@ -420,8 +438,62 @@ func (s *Service) SignOut(ctx context.Context) error {
 }
 
 // EncodeCredentials and DecodeCredentials are separate so tests never need a vault.
+
+// credentialEnvelopePrefix 标识 gzip+base64 压缩信封；无前缀的字节按旧版
+// 纯 JSON 凭据解码，保证信封引入前已保存的凭据继续可用。
+const credentialEnvelopePrefix = "gz1:"
+
+// EncodeCredentials 把会话数据编码为压缩信封 "gz1:" + base64(gzip(json))。
+// 真机二维码登录会下发十余个 cookie（session 为 400+ 字符 JWT 形态），
+// 明文 JSON 普遍超过 OS 凭据管理器的 2560 字节上限（mygo.MaxSecretSize）；
+// cookie JSON 高度可压缩，压缩后远低于上限。
 func EncodeCredentials(data model.SessionData) ([]byte, error) {
-	return json.Marshal(data)
+	plain, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return compressCredentialPayload(plain)
+}
+
+// compressCredentialPayload 压缩明文凭据 JSON 为带版本前缀的信封。
+func compressCredentialPayload(plain []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(plain); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
+	out := make([]byte, 0, len(credentialEnvelopePrefix)+len(encoded))
+	out = append(out, credentialEnvelopePrefix...)
+	return append(out, encoded...), nil
+}
+
+// decodeCredentialPayload 识别 "gz1:" 压缩信封并解压；其余字节视为旧版
+// 纯 JSON 凭据原样返回（向后兼容）。解压结果超过 maxJSONBytes 视为异常凭据。
+func decodeCredentialPayload(raw []byte) ([]byte, error) {
+	if !bytes.HasPrefix(raw, []byte(credentialEnvelopePrefix)) {
+		return raw, nil
+	}
+	gz, err := base64.StdEncoding.DecodeString(string(raw[len(credentialEnvelopePrefix):]))
+	if err != nil {
+		return nil, fmt.Errorf("decode saved credentials: %w", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
+	if err != nil {
+		return nil, fmt.Errorf("decode saved credentials: %w", err)
+	}
+	defer zr.Close()
+	plain, err := io.ReadAll(io.LimitReader(zr, maxJSONBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("decode saved credentials: %w", err)
+	}
+	if len(plain) > maxJSONBytes {
+		return nil, fmt.Errorf("%w: credential payload too large", ErrInvalidSession)
+	}
+	return plain, nil
 }
 
 func DecodeCredentials(raw []byte) (model.SessionData, error) {
@@ -429,13 +501,17 @@ func DecodeCredentials(raw []byte) (model.SessionData, error) {
 	if len(raw) == 0 || len(raw) > maxSecretSize {
 		return data, fmt.Errorf("%w: invalid credential size", ErrInvalidSession)
 	}
-	if err := json.Unmarshal(raw, &data); err != nil {
+	plain, err := decodeCredentialPayload(raw)
+	if err != nil {
+		return data, err
+	}
+	if err := json.Unmarshal(plain, &data); err != nil {
 		return data, fmt.Errorf("decode saved credentials: %w", err)
 	}
 	if err := validateCredentialShape(data); err != nil {
 		return model.SessionData{}, err
 	}
-	data, err := sanitizeSession(data, time.Now())
+	data, err = sanitizeSession(data, time.Now())
 	if err != nil {
 		return model.SessionData{}, err
 	}
