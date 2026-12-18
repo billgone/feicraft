@@ -148,7 +148,7 @@ func (s *Service) Login(ctx context.Context) (model.SessionData, error) {
 func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (model.SessionData, error) {
 	flow, err := StartQrLogin(ctx, QrLoginOptions{Region: s.region, HTTP: s.http, Now: s.now})
 	if err != nil {
-		return model.SessionData{}, err
+		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	pacer := s.loginPacer
 	if opts.Pace != nil {
@@ -169,7 +169,7 @@ func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (mod
 	}
 	data, err := flow.Run(ctx, runOpts)
 	if err != nil {
-		return model.SessionData{}, err
+		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	if loginDebugEnabled() {
 		loginDebugf("会话采纳 cookies=%d device_id=%v csrf=%v 明文=%d 字节", len(data.Cookies), data.DeviceID != "", data.CSRFToken != "", plainCredentialSize(data))
@@ -178,16 +178,16 @@ func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (mod
 		// 二维码会话未下发设备 cookie 时生成随机本地设备标识（仅用于网关票据参数）。
 		deviceID, err := randomDeviceID()
 		if err != nil {
-			return model.SessionData{}, fmt.Errorf("generate local device id: %w", err)
+			return model.SessionData{}, WrapLoginFailure(fmt.Errorf("generate local device id: %w", err))
 		}
 		data.DeviceID = deviceID
 	}
 	data, err = s.Validate(ctx, data)
 	if err != nil {
-		return model.SessionData{}, err
+		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	if err := s.Save(ctx, data); err != nil {
-		return model.SessionData{}, err
+		return model.SessionData{}, WrapLoginFailure(err)
 	}
 	return data, nil
 }
@@ -280,7 +280,9 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 		return "", err
 	}
 	if out.Code == nil || (*out.Code != 0 && *out.Code != 200) || strings.TrimSpace(out.Ticket) == "" {
-		return "", fmt.Errorf("%w: ticket rejected", ErrInvalidSession)
+		// 双重 %w：errors.Is 对 ErrInvalidSession 与 ErrTicketRejected 均成立，
+		// 文本与历史链路完全一致。
+		return "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)
 	}
 	return strings.TrimSpace(out.Ticket), nil
 }
@@ -302,7 +304,7 @@ func (s *Service) UserInfo(ctx context.Context, data model.SessionData) (model.U
 		return model.User{}, err
 	}
 	if out.Code == nil || (*out.Code != 0 && *out.Code != 200) {
-		return model.User{}, fmt.Errorf("%w: user-info rejected", ErrInvalidSession)
+		return model.User{}, fmt.Errorf("%w: %w", ErrInvalidSession, ErrUserInfoRejected)
 	}
 	if strings.TrimSpace(out.Data.User.ID) == "" {
 		return model.User{}, fmt.Errorf("%w: user-info missing identity", ErrInvalidSession)

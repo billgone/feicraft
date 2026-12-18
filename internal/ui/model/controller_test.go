@@ -305,6 +305,57 @@ func TestRestoreAndLoginInstallUsableClients(t *testing.T) {
 	}
 }
 
+// fakeSafeError 模拟 auth 层的类型化登录失败：SafeMessage 提供脱敏文案，
+// Error() 携带含秘密值的原始细节（控制器绝不能把它显示到主窗口）。
+type fakeSafeError struct {
+	safe   string
+	detail string
+}
+
+func (e *fakeSafeError) Error() string       { return e.detail }
+func (e *fakeSafeError) SafeMessage() string { return e.safe }
+
+// 用户真机反馈：ticket 校验被拒时主窗口只显示泛化的
+// "Sign-in did not complete. Please try again."，真实原因被折叠。
+// LoginWith 必须把认证层的脱敏失败原因显示到主窗口状态，
+// 且绝不透出错误细节中的 cookie 值、ticket 或 URL。
+func TestLoginWithShowsSanitizedFailureReason(t *testing.T) {
+	c := NewController(ControllerConfig{})
+	defer c.Close()
+	secretErr := &fakeSafeError{
+		safe:   "登录失败：ticket 校验被拒",
+		detail: "Feishu session is invalid or expired: ticket rejected cookie=TOPSECRET url=https://login.feishu.cn/x",
+	}
+	err := c.LoginWith(context.Background(), func(context.Context) (coremodel.SessionData, error) {
+		return coremodel.SessionData{}, secretErr
+	})
+	if !errors.Is(err, secretErr) {
+		t.Fatalf("LoginWith 必须原样返回登录错误: %v", err)
+	}
+	s := c.State()
+	if s.Busy {
+		t.Fatal("登录失败后不应保持 Busy")
+	}
+	if !strings.Contains(s.Status, "ticket 校验被拒") {
+		t.Fatalf("主窗口状态应包含脱敏原因，实际 %q", s.Status)
+	}
+	for _, secret := range []string{"TOPSECRET", "https://", "cookie="} {
+		if strings.Contains(s.Status, secret) {
+			t.Fatalf("主窗口状态泄漏 %q: %q", secret, s.Status)
+		}
+	}
+
+	// 对照：无脱敏文案的普通错误保持既有英文提示，行为不变。
+	if err := c.LoginWith(context.Background(), func(context.Context) (coremodel.SessionData, error) {
+		return coremodel.SessionData{}, errors.New("boom")
+	}); err == nil {
+		t.Fatal("登录失败必须返回错误")
+	}
+	if got := c.State().Status; got != "Sign-in did not complete. Please try again." {
+		t.Fatalf("普通错误的回退提示变更: %q", got)
+	}
+}
+
 func TestReceiveSendDisconnectAndSignOutLifecycle(t *testing.T) {
 	ctx := context.Background()
 	chat := newFakeChat()

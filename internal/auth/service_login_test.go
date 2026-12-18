@@ -91,6 +91,9 @@ type qrFlowHTTP struct {
 	// （session 为 400+ 字符 JWT 形态），复现真机凭据明文 JSON 超过
 	// OS 凭据管理器 2560 字节上限的形状。
 	manyCookies bool
+	// ticketRejects 为 true 时 frontier_ticket 返回 code=9 拒绝，复现真机
+	// "ticket 校验失败 error=Feishu session is invalid or expired: ticket rejected"。
+	ticketRejects bool
 }
 
 func (f *qrFlowHTTP) domain() string {
@@ -153,6 +156,9 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		f.mu.Unlock()
 		if r.URL.Query().Get("local_device_id") == "" {
 			return response(401, `{"code":1}`), nil
+		}
+		if f.ticketRejects {
+			return response(200, `{"code":9,"message":"session expired"}`), nil
 		}
 		return response(200, `{"code":0,"ticket":"qr-ticket"}`), nil
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):

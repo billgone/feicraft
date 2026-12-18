@@ -490,12 +490,26 @@ func (c *Controller) LoginWith(ctx context.Context, login func(context.Context) 
 		c.update(func(s *State) {
 			s.Busy = false
 			if ctx.Err() == nil {
-				s.Status = "Sign-in did not complete. Please try again."
+				s.Status = loginFailureStatus(err)
 			}
 		})
 		return err
 	}
 	return c.install(data)
+}
+
+// loginFailureStatus 优先显示认证层提供的脱敏失败原因（SafeMessage，
+// 如“登录失败：ticket 校验被拒”），避免真实拒绝原因被折叠成泛化提示；
+// 其余错误保持既有英文提示。脱敏文案由 auth 层固定常量生成，
+// 绝不包含 cookie 值、ticket、token、设备标识或 URL。
+func loginFailureStatus(err error) string {
+	var safe interface{ SafeMessage() string }
+	if errors.As(err, &safe) {
+		if msg := strings.TrimSpace(safe.SafeMessage()); msg != "" {
+			return msg
+		}
+	}
+	return "Sign-in did not complete. Please try again."
 }
 
 type hydratedChat struct {

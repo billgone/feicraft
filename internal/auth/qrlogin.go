@@ -147,7 +147,7 @@ func (q *QrLogin) init(ctx context.Context) error {
 		return fmt.Errorf("decode QR init response: %w", err)
 	}
 	if out.Code == nil || *out.Code != 0 {
-		return errors.New("QR login init was rejected")
+		return ErrQrInitRejected
 	}
 	token := strings.TrimSpace(out.Data.StepInfo.Token)
 	if token == "" {
@@ -207,7 +207,7 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 		return 0, fmt.Errorf("decode QR polling response: %w", err)
 	}
 	if out.Code == nil || *out.Code != 0 {
-		return 0, errors.New("QR login polling was rejected")
+		return 0, ErrQrPollingRejected
 	}
 	if q.hasSessionCookie() {
 		return QrStatusSuccess, nil
@@ -302,9 +302,9 @@ func (q *QrLogin) Run(ctx context.Context, opts QrRunOptions) (model.SessionData
 				opts.OnRefresh()
 			}
 		case QrStatusCanceled:
-			return model.SessionData{}, errors.New("QR login was canceled on the phone")
+			return model.SessionData{}, ErrQrCanceledOnPhone
 		case QrStatusError:
-			return model.SessionData{}, errors.New("QR login failed")
+			return model.SessionData{}, ErrQrFlowAborted
 		default: // 等待扫码 / 已扫码待确认
 		}
 		if opts.Pacer != nil {
