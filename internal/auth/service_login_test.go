@@ -108,6 +108,14 @@ type qrFlowHTTP struct {
 	// dual_domain_sync 与 local_login_uri；start_sync 302 到登录页并在跳转
 	// 响应中把会话升级为域级 session 与 swp_csrf_token。
 	finalize bool
+	// enterAppRejects 为 true 时 POST /accounts/app 返回 code=4401（真机
+	// 0a695e8 诊断形状"进应用跳过 error=code 4401"）；登录流程必须在进应用
+	// 失败后仍按官方 dual_domain_sync 行为兜底 GET start_sync 升级会话。
+	enterAppRejects bool
+	// ticketNeedsFinalSession 为 true 时 frontier_ticket 只接受携带域级最终
+	// 会话 cookie（sess-final，仅由最终化/start_sync 下发）的请求；携带部分
+	// 会话（sess-partial）时按真机形状拒绝，验证兜底确已升级会话。
+	ticketNeedsFinalSession bool
 	// 最终化链路观察：各请求携带的 Cookie 头（非秘密断言用）。
 	appBodies        []string
 	appCookieHeader  string
@@ -120,6 +128,16 @@ type qrFlowHTTP struct {
 	ticketReferer    string
 	ticketAppID      string
 	ticketCookieHead string
+	// ticketWrapped 为 true 时 frontier_ticket 返回 {"data":{"ticket":...}}
+	// 包装形状（响应缺少顶层 code/ticket 的另一候选解释），验证形状容忍。
+	ticketWrapped bool
+	// ticketNoFields 为 true 时 frontier_ticket 返回缺少 code/ticket 的 JSON
+	//（真机 0a695e8 诊断"响应缺少 code 或 ticket"的复现体），验证严格失败
+	// 与脱敏键诊断。
+	ticketNoFields bool
+	// ticketRawBody 非空时 frontier_ticket 返回该原始体（HTML 等非 JSON），
+	// 验证非 JSON 响应的严格失败与形状诊断（含秘密值脱敏）。
+	ticketRawBody string
 }
 
 func (f *qrFlowHTTP) domain() string {
@@ -212,6 +230,30 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		if f.ticketRejects {
 			return response(200, `{"code":9,"message":"session expired"}`), nil
 		}
+		if f.ticketNeedsFinalSession {
+			last := ""
+			if len(f.ticketSession) > 0 {
+				last = f.ticketSession[len(f.ticketSession)-1]
+			}
+			if last != "sess-final" {
+				// 部分会话请求票据按真机形状拒绝：只有经最终化/start_sync
+				// 升级的域级会话才能换取 ticket。
+				return response(200, `{"code":9,"message":"session expired"}`), nil
+			}
+		}
+		if f.ticketWrapped {
+			return response(200, `{"data":{"code":0,"ticket":"qr-ticket"}}`), nil
+		}
+		if f.ticketNoFields {
+			noFields := response(200, `{"message":"denied","data":{"reason":"expired"}}`)
+			noFields.Header.Set("Content-Type", "application/json")
+			return noFields, nil
+		}
+		if f.ticketRawBody != "" {
+			rawResp := response(200, f.ticketRawBody)
+			rawResp.Header.Set("Content-Type", "text/html")
+			return rawResp, nil
+		}
 		return response(200, `{"code":0,"ticket":"qr-ticket"}`), nil
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
 		if _, err := r.Cookie("session"); err != nil {
@@ -223,6 +265,10 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		f.appBodies = append(f.appBodies, readAllString(r))
 		f.appCookieHeader = r.Header.Get("Cookie")
 		f.mu.Unlock()
+		if f.enterAppRejects {
+			// 真机形状：进应用被服务端以 code=4401 拒绝。
+			return response(200, `{"code":4401,"message":"login flow rejected"}`), nil
+		}
 		appResp := response(200, `{"code":0,"data":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}`)
 		return appResp, nil
 	case f.finalize && strings.Contains(r.URL.Path, "/accounts/web/dual_domain/start_sync"):
@@ -570,5 +616,77 @@ func TestRegionDrivesValidationEndpoints(t *testing.T) {
 	}
 	if data.User.ID != "ou_qr" {
 		t.Fatalf("lark 登录身份错误: %+v", data.User)
+	}
+}
+
+// 真机 0a695e8 回归：轮询成功后进应用被服务端拒绝（code=4401）时，登录流程
+// 此前直接跳过最终化，拿着部分会话请求 ticket 即被拒。修复要求：进应用失败
+// 后仍按官方 dual_domain_sync 行为兜底 GET start_sync（携带 redirect_uri），
+// 逐跳收集 Set-Cookie 把部分会话升级为域级全量 cookie，随后 ticket 以最终
+// 会话成功。假链路：轮询 → enterApp(4401) → start_sync(302 下发域级会话)
+// → 最终跳；ticket 只接受 sess-final，任何未升级会话一律拒绝。
+func TestLoginStartSyncFallbackAfterEnterAppRejection(t *testing.T) {
+	fake := &qrFlowHTTP{finalize: true, enterAppRejects: true, ticketNeedsFinalSession: true}
+	service := newQrService(t, fake, nil)
+	data, err := service.Login(context.Background())
+	if err != nil {
+		t.Fatalf("进应用被拒后 start_sync 兜底必须完成登录: %v", err)
+	}
+	// enterApp 恰好请求一次并被 4401 拒绝。
+	if len(fake.appBodies) != 1 {
+		t.Fatalf("进应用应恰好请求一次，实际 %d 次: %v", len(fake.appBodies), fake.appBodies)
+	}
+	if !strings.Contains(fake.appBodies[0], `"user_id":"ou_final"`) {
+		t.Fatalf("进应用请求体必须携带成功步骤的 user_id: %q", fake.appBodies[0])
+	}
+	// start_sync 兜底必须携带 redirect_uri（官方 Wt 补参行为）。
+	if !strings.Contains(fake.syncQuery, "redirect_uri=https%3A%2F%2Fopen-dev.feishu.cn%2Fnext%2Fmessenger") {
+		t.Fatalf("start_sync 兜底必须补齐 redirect_uri，实际 %q", fake.syncQuery)
+	}
+	// 兜底收集的域级最终会话与 csrf 进入采纳会话并持久化。
+	if data.CSRFToken != "csrf-sync" {
+		t.Fatalf("兜底必须补齐 swp_csrf_token，实际 %q", data.CSRFToken)
+	}
+	foundFinal := false
+	for _, c := range data.Cookies {
+		if c.Name == "session" && c.Domain == "feishu.cn" && c.Value == "sess-final" {
+			foundFinal = true
+		}
+	}
+	if !foundFinal {
+		t.Fatalf("兜底收集的域级 session 必须记入采纳会话: %v", data.Cookies)
+	}
+	// ticket 必须以域级最终会话成功（假服务器只接受 sess-final）。
+	if len(fake.ticketSession) == 0 || fake.ticketSession[len(fake.ticketSession)-1] != "sess-final" {
+		t.Fatalf("ticket 必须携带兜底升级的最终会话: %v", fake.ticketSession)
+	}
+	if data.User.ID != "ou_qr" {
+		t.Fatalf("兜底登录身份错误: %+v", data.User)
+	}
+}
+
+// ticket 响应形状容忍：官方网页客户端按顶层 {ticket, device_id} 解包，但服务端
+// 可能返回 {"data":{"ticket":...}} 包装形状（真机 0a695e8 诊断"响应缺少 code
+// 或 ticket"的候选解释）。包装形状必须被接受；顶层缺少 code 的扁平形状保持
+// 严格拒绝（既有契约不变）。
+func TestTicketAcceptsDataWrappedShape(t *testing.T) {
+	fake := &qrFlowHTTP{ticketWrapped: true}
+	service := newQrService(t, fake, nil)
+	data, err := service.Login(context.Background())
+	if err != nil {
+		t.Fatalf("data 包装形状的 ticket 响应必须被接受: %v", err)
+	}
+	if data.User.ID != "ou_qr" {
+		t.Fatalf("包装形状登录身份错误: %+v", data.User)
+	}
+	// 扁平形状缺少顶层 code 时仍严格拒绝（不得因容忍放宽契约）。
+	service2 := newQrService(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "frontier_ticket") {
+			return response(200, `{"ticket":"flat-ticket-without-code"}`), nil
+		}
+		return fake.Do(r)
+	}), nil)
+	if _, err := service2.Ticket(context.Background(), validSessionData()); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("顶层缺少 code 的扁平 ticket 响应必须严格拒绝: %v", err)
 	}
 }

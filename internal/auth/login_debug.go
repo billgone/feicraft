@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/qiangyt/FeiCraft/internal/model"
@@ -66,4 +67,75 @@ func plainCredentialSize(data model.SessionData) int {
 		return -1
 	}
 	return len(raw)
+}
+
+// debugOptionalInt 把可空的服务端 code 渲染为诊断值；缺失显示 -。
+func debugOptionalInt(code *int) string {
+	if code == nil {
+		return "-"
+	}
+	return fmt.Sprint(*code)
+}
+
+// debugMsg 把服务端声明的 message 渲染为诊断值：空值显示 -，非空剔除控制
+// 字符并截断（只用于协议返回文本，绝不用于任何凭据）。
+func debugMsg(msg string) string {
+	if strings.TrimSpace(msg) == "" {
+		return "-"
+	}
+	return truncateDebugText(msg, 200)
+}
+
+// debugJSONKeySummary 列出 JSON 对象的顶层键；对象值再列一层子键。只含键名，
+// 绝不含任何值，供"响应缺少 code 或 ticket"类形状诊断定位信封差异。
+// 非对象 JSON 返回空串。
+func debugJSONKeySummary(raw []byte) string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return ""
+	}
+	keys := make([]string, 0, len(top))
+	for k, v := range top {
+		var sub map[string]json.RawMessage
+		if json.Unmarshal(v, &sub) == nil && len(sub) > 0 {
+			subKeys := make([]string, 0, len(sub))
+			for sk := range sub {
+				subKeys = append(subKeys, debugSafe(sk))
+			}
+			sort.Strings(subKeys)
+			keys = append(keys, debugSafe(k)+":"+strings.Join(subKeys, ","))
+			continue
+		}
+		keys = append(keys, debugSafe(k))
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
+// debugRedactedPreview 把响应体片段渲染为脱敏形状诊断：先按 secrets（本会话
+// cookie 值/设备标识/csrf 等）替换为占位符，再剔除控制字符并截断，防止把
+// 凭据值或伪造日志行写入诊断。
+func debugRedactedPreview(s string, secrets []string) string {
+	for _, secret := range secrets {
+		s = strings.ReplaceAll(s, secret, "[已脱敏]")
+	}
+	return truncateDebugText(s, 120)
+}
+
+// sessionSecrets 收集会话中的秘密值（cookie 值/设备标识/csrf），供形状诊断
+// 脱敏；短于 8 字符的值不做替换（替换无意义且会破坏片段可读性）。
+func sessionSecrets(data model.SessionData) []string {
+	secrets := make([]string, 0, len(data.Cookies)+2)
+	for _, c := range data.Cookies {
+		if len(c.Value) >= 8 {
+			secrets = append(secrets, c.Value)
+		}
+	}
+	if len(data.DeviceID) >= 8 {
+		secrets = append(secrets, data.DeviceID)
+	}
+	if len(data.CSRFToken) >= 8 {
+		secrets = append(secrets, data.CSRFToken)
+	}
+	return secrets
 }

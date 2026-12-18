@@ -124,6 +124,72 @@ func TestQrRunFinalizesSessionViaEnterAppAndStartSync(t *testing.T) {
 	}
 }
 
+// TestQrRunStartSyncFallbackAfterEnterAppFailure 覆盖进应用失败的兜底链：
+// 轮询成功 → enterApp 返回 code=4401（真机形状）→ 仍按官方 dual_domain_sync
+// 行为 GET start_sync（携带 redirect_uri）→ 302 下发域级最终会话 → 最后一跳。
+// jar 必须在兜底后获得升级 cookie，采纳会话包含最终会话与 csrf。
+func TestQrRunStartSyncFallbackAfterEnterAppFailure(t *testing.T) {
+	d := newScriptDoer(
+		// init：下发设备 cookie。
+		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`,
+			http.Header{
+				"X-Flow-Key": {"flow-k"},
+				"Set-Cookie": {"passport_web_did=dev-init; Domain=feishu.cn; Path=/; Secure"},
+			}),
+		// 轮询：确认成功；host-only 部分会话 + enterApp 参数。
+		pollingResponse(`{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0},"user_id":"ou_final","flow_type":"qr"}}`,
+			"session=sess-partial; Path=/; Secure; HttpOnly"),
+		// enterApp：真机形状 code=4401 拒绝。
+		jsonResponse(200, `{"code":4401,"message":"login flow rejected"}`, nil),
+		// start_sync 兜底：302 下发域级最终会话与 csrf。
+		jsonResponse(302, ``, http.Header{
+			"Location": {"/accounts/page/login?finish=1"},
+			"Set-Cookie": {
+				"session=sess-final; Domain=feishu.cn; Path=/; Secure; HttpOnly",
+				"swp_csrf_token=csrf-sync; Domain=feishu.cn; Path=/; Secure",
+			},
+		}),
+		// 最后一跳：200 结束跳转链。
+		jsonResponse(200, `{"code":0}`, nil),
+	)
+	flow := startFlow(t, d)
+	data, err := flow.Run(context.Background(), auth.QrRunOptions{Pacer: func(context.Context) {}})
+	if err != nil {
+		t.Fatalf("进应用失败后的 start_sync 兜底登录失败: %v", err)
+	}
+	// 请求序列：init + 轮询 + enterApp + start_sync + 最后一跳。
+	if got := d.requestCount(); got != 5 {
+		t.Fatalf("进应用失败后必须走 start_sync 兜底（5 个请求），实际 %d", got)
+	}
+	// 兜底 start_sync：携带部分会话与 redirect_uri（区域感知，官方 Wt 补参）。
+	// 请求序列：0=init、1=轮询、2=enterApp、3=start_sync、4=最后一跳。
+	syncReq, _ := d.requestAt(3)
+	if got := syncReq.URL.String(); got != "https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?redirect_uri=https%3A%2F%2Fopen-dev.feishu.cn%2Fnext%2Fmessenger" {
+		t.Fatalf("start_sync 兜底地址错误: %s", got)
+	}
+	if c, err := syncReq.Cookie("session"); err != nil || c.Value != "sess-partial" {
+		t.Fatalf("start_sync 兜底必须携带部分会话 cookie: %v", err)
+	}
+	// 最后一跳携带兜底响应收集的域级 cookie（逐跳手动收集）。
+	hopReq, _ := d.requestAt(4)
+	if c, err := hopReq.Cookie("session"); err != nil || c.Value != "sess-final" {
+		t.Fatalf("最后一跳必须携带兜底收集的域级 session: %v", err)
+	}
+	// 采纳会话包含最终会话与 csrf。
+	if data.CSRFToken != "csrf-sync" {
+		t.Fatalf("兜底必须补齐 csrf: %q", data.CSRFToken)
+	}
+	found := false
+	for _, c := range data.Cookies {
+		if c.Name == "session" && c.Domain == "feishu.cn" && c.Value == "sess-final" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("兜底收集的域级 session 必须记入采纳会话: %v", data.Cookies)
+	}
+}
+
 // TestSendJarCookiesPrefersDomainLevelSession 固定：jar 同时存在 host-only 与
 // 域级同名 session 时，发给 accounts 主机的 Cookie 头只含域级一份。
 func TestSendJarCookiesPrefersDomainLevelSession(t *testing.T) {

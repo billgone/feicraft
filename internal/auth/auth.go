@@ -333,27 +333,62 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 		return "", err
 	}
 	s.applyTicketHeaders(req, data)
+	vr, err := s.fetchValidated(req)
+	if loginDebugEnabled() && vr.status != 0 {
+		loginDebugf("ticket 响应 status=%d content_type=%s body_len=%d", vr.status, debugSafe(vr.contentType), len(vr.body))
+	}
+	if err != nil {
+		return "", err
+	}
 	var out struct {
 		Code    *int   `json:"code"`
 		Ticket  string `json:"ticket"`
 		Message string `json:"message"`
 	}
-	if err := s.doJSON(req, &out); err != nil {
-		return "", err
-	}
-	if out.Code == nil || (*out.Code != 0 && *out.Code != 200) || strings.TrimSpace(out.Ticket) == "" {
-		// 服务端拒绝原因写入脱敏诊断（官方协议返回字段，不含凭据；
-		// 控制字符剔除并截断，防止伪造日志行），供真机排障定位。
-		if out.Code != nil {
-			loginDebugf("ticket 拒绝 code=%d message=%s", *out.Code, truncateDebugText(out.Message))
-		} else {
-			loginDebugf("ticket 拒绝 error=响应缺少 code 或 ticket")
+	if err := json.Unmarshal(vr.body, &out); err != nil {
+		// 非 JSON 体（HTML 错误页等）保持严格失败；形状诊断只输出
+		// Content-Type、体长与脱敏片段（命中本会话凭据值的部分替换为
+		// 占位符），绝不输出响应体原文。
+		if loginDebugEnabled() {
+			loginDebugf("ticket 响应非 JSON content_type=%s body_len=%d 形状=%s", debugSafe(vr.contentType), len(vr.body), debugRedactedPreview(string(vr.body), sessionSecrets(data)))
 		}
-		// 双重 %w：errors.Is 对 ErrInvalidSession 与 ErrTicketRejected 均成立，
-		// 文本与历史链路完全一致。
-		return "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)
+		return "", fmt.Errorf("decode Feishu validation response: %w", err)
 	}
-	return strings.TrimSpace(out.Ticket), nil
+	// 官方网页客户端按顶层 {ticket, device_id} 解包（extracted JS
+	// 539ba521c1.js）。真机 0a695e8 观察到可解析但缺少顶层 code/ticket 的
+	// JSON 体：服务端可能以 {"data":{"ticket":...}} 包装，同体二次解码并按
+	// 包装形状兜底接受；顶层 code 明确拒绝（非 0/200）时仍按拒绝处理。
+	var wrapped struct {
+		Data struct {
+			Code   *int   `json:"code"`
+			Ticket string `json:"ticket"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(vr.body, &wrapped)
+	flatTicket := strings.TrimSpace(out.Ticket)
+	wrappedTicket := strings.TrimSpace(wrapped.Data.Ticket)
+	flatOK := out.Code != nil && (*out.Code == 0 || *out.Code == 200) && flatTicket != ""
+	topCodeAllows := out.Code == nil || *out.Code == 0 || *out.Code == 200
+	wrappedOK := wrappedTicket != "" && (wrapped.Data.Code == nil || *wrapped.Data.Code == 0 || *wrapped.Data.Code == 200)
+	switch {
+	case flatOK:
+		return flatTicket, nil
+	case wrappedOK && topCodeAllows:
+		loginDebugf("ticket 采纳 data 包装形状")
+		return wrappedTicket, nil
+	}
+	// 服务端拒绝原因写入脱敏诊断（官方协议返回字段，不含凭据；
+	// 控制字符剔除并截断，防止伪造日志行），供真机排障定位。
+	if out.Code != nil {
+		loginDebugf("ticket 拒绝 code=%d message=%s", *out.Code, truncateDebugText(out.Message, 200))
+	} else {
+		// 真机 0a695e8 形状：响应缺少 code 或 ticket。键名（含一层子键）
+		// 与体长写入诊断，定位信封差异；绝不输出键值。
+		loginDebugf("ticket 拒绝 error=响应缺少 code 或 ticket keys=[%s] body_len=%d", debugJSONKeySummary(vr.body), len(vr.body))
+	}
+	// 双重 %w：errors.Is 对 ErrInvalidSession 与 ErrTicketRejected 均成立，
+	// 文本与历史链路完全一致。
+	return "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)
 }
 
 // applyTicketHeaders 是 frontier_ticket 的请求头：官方客户端仅
@@ -376,13 +411,13 @@ func randomRequestID() string {
 	return hex.EncodeToString(buf)
 }
 
-// truncateDebugText 截断并剔除控制字符，用于把服务端声明的 code/message
-// 写入脱敏诊断；只用于协议返回文本，绝不用于任何凭据。
-func truncateDebugText(s string) string {
+// truncateDebugText 截断并剔除控制字符，用于把服务端声明的 code/message 或
+// 响应体形状写入脱敏诊断；只用于协议返回文本，绝不用于任何凭据。
+func truncateDebugText(s string, limit int) string {
 	s = debugSafe(s)
 	runes := []rune(s)
-	if len(runes) > 200 {
-		return string(runes[:200])
+	if len(runes) > limit {
+		return string(runes[:limit])
 	}
 	return s
 }
@@ -490,27 +525,53 @@ func (s *Service) appendSessionCookies(req *http.Request, data model.SessionData
 	}
 }
 
-func (s *Service) doJSON(req *http.Request, out any) error {
+// validatedResponse 保存一次校验类 HTTP 交互的非秘密形状事实（诊断用）。
+// body 仅在内存中用于解码与键名/脱敏形状诊断，绝不进入日志原文。
+type validatedResponse struct {
+	status      int
+	contentType string
+	body        []byte
+}
+
+// fetchValidated 执行校验类请求：非 2xx 返回错误但保留形状事实；传输错误
+// 保持既有非秘密错误文本（不得暴露含设备标识的完整 URL）。
+func (s *Service) fetchValidated(req *http.Request) (validatedResponse, error) {
+	vr := validatedResponse{}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		if ctxErr := req.Context().Err(); ctxErr != nil {
-			return ctxErr
+			return vr, ctxErr
 		}
 		if errors.Is(err, context.Canceled) {
-			return context.Canceled
+			return vr, context.Canceled
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return context.DeadlineExceeded
+			return vr, context.DeadlineExceeded
 		}
 		// net/http transport errors include the full request URL. The ticket URL
 		// contains a device identifier, so retain only a non-secret failure.
-		return errors.New("Feishu validation request failed")
+		return vr, errors.New("Feishu validation request failed")
 	}
 	defer resp.Body.Close()
+	vr.status = resp.StatusCode
+	vr.contentType = resp.Header.Get("Content-Type")
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
+	vr.body = body
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("Feishu validation returned HTTP %d", resp.StatusCode)
+		return vr, fmt.Errorf("Feishu validation returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONBytes)).Decode(out); err != nil {
+	if readErr != nil {
+		return vr, fmt.Errorf("read Feishu validation response: %w", readErr)
+	}
+	return vr, nil
+}
+
+func (s *Service) doJSON(req *http.Request, out any) error {
+	vr, err := s.fetchValidated(req)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(vr.body, out); err != nil {
 		return fmt.Errorf("decode Feishu validation response: %w", err)
 	}
 	return nil
