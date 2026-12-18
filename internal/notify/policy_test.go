@@ -3,6 +3,7 @@ package notify_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,9 +109,14 @@ func TestMuteDNDForegroundAndDisabled(t *testing.T) {
 
 func TestPolicyOrderAndFailureIsObservable(t *testing.T) {
 	s := &sink{err: errors.New("权限拒绝")}
+	var mu sync.Mutex
 	var failures []error
 	v := notify.NewService(notify.ServiceOptions{
-		Sink: s, OnError: func(err error) { failures = append(failures, err) },
+		Sink: s, OnError: func(err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			failures = append(failures, err)
+		},
 		Now: func() time.Time { return event().CreatedAt },
 	})
 	defer v.Shutdown()
@@ -127,6 +133,8 @@ func TestPolicyOrderAndFailureIsObservable(t *testing.T) {
 	if err := v.WaitIdle(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if len(failures) != 2 || !errors.Is(failures[0], s.err) || !errors.Is(failures[1], s.err) {
 		t.Fatalf("投递错误应经 OnError 上报: %v", failures)
 	}
