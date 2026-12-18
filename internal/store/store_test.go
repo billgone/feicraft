@@ -359,6 +359,42 @@ func TestMarkChatReadClearsUnreadAndPersistsCursor(t *testing.T) {
 	}
 }
 
+// 历史/补收消息入库不得把会话 active_at 拉到入库时刻：最近活动排序必须
+// 保留原消息时间戳，否则补收一个久远的会话会把它顶到列表最前。
+func TestHistoryAndCatchupKeepMessageTimeOrdering(t *testing.T) {
+	s, _ := openTestStore(t)
+	history := testMessage("a", "old_history", "h1", 1)
+	history.Origin = OriginHistory
+	catchup := testMessage("a", "old_catchup", "c1", 2)
+	catchup.Origin = OriginCatchup
+	catchup.CreatedAt = fixedTime.Add(2 * time.Second)
+	live := testMessage("a", "live_chat", "l1", 1)
+	mustAppend(t, s, history, catchup, live)
+
+	start := time.Now().UTC().Add(-time.Minute)
+	chats, err := s.RecentChats(context.Background(), "a", 10)
+	if err != nil || len(chats) != 3 {
+		t.Fatalf("会话列表 = %+v, %v", chats, err)
+	}
+	activeAt := map[string]*time.Time{}
+	for _, chat := range chats {
+		activeAt[chat.ChatID] = chat.ActiveAt
+	}
+	if got := activeAt["old_history"]; got == nil || !got.Equal(fixedTime.Add(time.Second)) {
+		t.Fatalf("历史消息应保留原时间戳: %v", got)
+	}
+	if got := activeAt["old_catchup"]; got == nil || !got.Equal(fixedTime.Add(2*time.Second)) {
+		t.Fatalf("补收消息应保留原时间戳: %v", got)
+	}
+	if got := activeAt["live_chat"]; got == nil || got.Before(start) {
+		t.Fatalf("实时消息应以入库时刻为活动时间: %v", got)
+	}
+	// 排序按消息时间：实时会话最新，补收次之，历史最早。
+	if chats[0].ChatID != "live_chat" || chats[1].ChatID != "old_catchup" || chats[2].ChatID != "old_history" {
+		t.Fatalf("最近活动排序错误: %+v", chats)
+	}
+}
+
 func TestBatchPartialFailureAndAtomicChatProjection(t *testing.T) {
 	s, _ := openTestStore(t)
 	ctx := context.Background()

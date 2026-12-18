@@ -332,9 +332,18 @@ func duplicateIdentity(ctx context.Context, tx *sql.Tx, input Message) (string, 
 }
 
 func upsertChatProjection(ctx context.Context, tx *sql.Tx, row Message, now time.Time) error {
-	active := now
-	if row.CreatedAt.After(active) {
-		active = row.CreatedAt
+	// 最近活动时间保留原消息时间戳：历史/补收是补齐旧数据，不得把会话
+	// 顶到列表最前；实时与发送以本地时间为准。
+	active := row.CreatedAt
+	switch row.Origin {
+	case OriginHistory, OriginCatchup:
+		if active.IsZero() {
+			active = now
+		}
+	default:
+		if active.IsZero() || now.After(active) {
+			active = now
+		}
 	}
 	stamp := active.UTC().Format(time.RFC3339Nano)
 	unread := 0
