@@ -32,6 +32,15 @@ const (
 	loginTimeout = 180 * time.Second
 )
 
+// CredentialKeyForRegion 返回区域隔离的凭据库键。默认（feishu）区域沿用
+// 历史键保证兼容；其他区域（lark）使用独立键，避免两区凭据互相覆盖。
+func CredentialKeyForRegion(region Region) string {
+	if region.Name == "" || region.Name == DefaultRegion().Name {
+		return CredentialKey
+	}
+	return CredentialKey + "." + region.Name
+}
+
 var (
 	ErrInvalidSession = errors.New("Feishu session is invalid or expired")
 	ErrNoCredentials  = errors.New("no saved Feishu credentials")
@@ -188,7 +197,7 @@ func randomDeviceID() (string, error) {
 // Restore loads and revalidates saved credentials. Missing credentials are a
 // normal state; invalid or unreachable sessions are reported to the caller.
 func (s *Service) Restore(ctx context.Context) (model.SessionData, error) {
-	raw, err := s.vault.Get(ctx, CredentialKey)
+	raw, err := s.vault.Get(ctx, s.credentialKey())
 	if err != nil {
 		return model.SessionData{}, fmt.Errorf("%w: %v", ErrNoCredentials, err)
 	}
@@ -227,6 +236,9 @@ func (s *Service) Validate(ctx context.Context, data model.SessionData) (model.S
 	data.SavedAt = s.now()
 	return data, nil
 }
+
+// credentialKey 返回本服务区域的凭据库键。
+func (s *Service) credentialKey() string { return CredentialKeyForRegion(s.region) }
 
 func (s *Service) webHost() string {
 	u, err := url.Parse(s.region.WebOrigin())
@@ -396,7 +408,7 @@ func (s *Service) Save(ctx context.Context, data model.SessionData) error {
 	if len(raw) > maxSecretSize {
 		return fmt.Errorf("Feishu credentials exceed the %d-byte secure-store limit", maxSecretSize)
 	}
-	if err := s.vault.Set(ctx, CredentialKey, raw); err != nil {
+	if err := s.vault.Set(ctx, s.credentialKey(), raw); err != nil {
 		return fmt.Errorf("store Feishu credentials: %w", err)
 	}
 	return nil
@@ -404,7 +416,7 @@ func (s *Service) Save(ctx context.Context, data model.SessionData) error {
 
 // SignOut 只清理凭据库；二维码登录流程不存在任何浏览器会话或 WebView 窗口。
 func (s *Service) SignOut(ctx context.Context) error {
-	return s.vault.Delete(ctx, CredentialKey)
+	return s.vault.Delete(ctx, s.credentialKey())
 }
 
 // EncodeCredentials and DecodeCredentials are separate so tests never need a vault.

@@ -178,6 +178,29 @@ func TestDesktopDefaultsToFeishuRegion(t *testing.T) {
 	}
 }
 
+// 桌面装配必须把区域传给协议客户端选项：网关/WS/网页来源随区域派生
+// （域名派生行为由 feishu 包测试覆盖）。
+func TestFeishuOptionsForCarriesRegion(t *testing.T) {
+	lark, err := auth.RegionByName("lark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doer := gatewayHTTP{}
+	options := feishuOptionsFor(lark, doer, nil)
+	if options.Region.Name != "lark" {
+		t.Fatalf("区域未传入协议选项: %+v", options.Region)
+	}
+	if options.HTTP == nil {
+		t.Fatal("HTTP 注入未传入协议选项")
+	}
+
+	// 零值区域原样传入（由协议层回退默认区域）。
+	options = feishuOptionsFor(auth.Region{}, doer, nil)
+	if options.Region.Name != "" {
+		t.Fatalf("零值区域应原样传入: %+v", options.Region)
+	}
+}
+
 // 空实现守卫：凭据库 key 含空字节时必须拒绝写入。
 func TestSecretVaultRejectsInvalidKey(t *testing.T) {
 	// 生产凭据库包装 mygo.Secrets；这里仅验证 key 校验逻辑分支不越界。

@@ -54,3 +54,13 @@ func (r Region) UserInfoURL() string {
 
 // MessengerPageURL 返回信使页面地址，用于读取网关身份。
 func (r Region) MessengerPageURL() string { return r.WebOrigin() + "/messenger/" }
+
+// MessageGatewayURL 返回 HTTP 消息网关地址（cmd 5/8/64/12001 等共用）。
+func (r Region) MessageGatewayURL() string {
+	return "https://internal-api-lark-api." + r.Domain + "/im/gateway/"
+}
+
+// FrontierWebSocketURL 返回 WS 消息推送地址（连接参数之外的固定前缀）。
+func (r Region) FrontierWebSocketURL() string {
+	return "wss://msg-frontier." + r.Domain + "/ws/v2"
+}

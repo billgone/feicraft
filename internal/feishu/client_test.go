@@ -73,7 +73,7 @@ func TestGatewayURLValidation(t *testing.T) {
 }
 
 func TestBuildURLUsesDeviceAndTicket(t *testing.T) {
-	raw, err := BuildURL(testSession(), "synthetic-ticket", "request")
+	raw, err := BuildURL(auth.DefaultRegion(), testSession(), "synthetic-ticket", "request")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +85,67 @@ func TestBuildURLUsesDeviceAndTicket(t *testing.T) {
 		t.Fatal("gateway URL is incomplete")
 	}
 	for _, tc := range []struct{ ticket, request string }{{"", "request"}, {"ticket", ""}} {
-		if _, err := BuildURL(testSession(), tc.ticket, tc.request); err == nil {
+		if _, err := BuildURL(auth.DefaultRegion(), testSession(), tc.ticket, tc.request); err == nil {
 			t.Fatal("accepted missing gateway parameter")
 		}
+	}
+}
+
+// 区域必须决定网关与 WS 域名：Lark 区域不得沿用 feishu.cn 主机。
+func TestRegionDerivesGatewayAndWebSocketHosts(t *testing.T) {
+	lark, err := auth.RegionByName("lark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := BuildURL(lark, testSession(), "t", "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := url.Parse(raw); u.Host != "msg-frontier.larksuite.com" {
+		t.Fatalf("Lark WS 主机错误: %s", u.Host)
+	}
+	if got := lark.MessageGatewayURL(); got != "https://internal-api-lark-api.larksuite.com/im/gateway/" {
+		t.Fatalf("Lark HTTP 网关错误: %s", got)
+	}
+	if got := auth.DefaultRegion().FrontierWebSocketURL(); got != "wss://msg-frontier.feishu.cn/ws/v2" {
+		t.Fatalf("feishu WS 地址错误: %s", got)
+	}
+}
+
+// 客户端未显式给 GatewayURL 时必须按区域派生；显式注入（本地假网关）优先。
+func TestNewDerivesGatewayAndOriginFromRegion(t *testing.T) {
+	lark, err := auth.RegionByName("lark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, Region: lark})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.gatewayURL != "https://internal-api-lark-api.larksuite.com/im/gateway/" {
+		t.Fatalf("Lark 网关未按区域派生: %s", client.gatewayURL)
+	}
+	if client.webOrigin != "https://open-dev.larksuite.com" {
+		t.Fatalf("Lark 网页来源未按区域派生: %s", client.webOrigin)
+	}
+	// 默认区域（零值 Region）保持 feishu.cn。
+	client, err = New(Options{Session: testSession(), Tickets: fakeTickets{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.gatewayURL != "https://internal-api-lark-api.feishu.cn/im/gateway/" {
+		t.Fatalf("默认网关错误: %s", client.gatewayURL)
+	}
+	// 显式 GatewayURL（确定性本地假网关）不被区域默认覆盖。
+	client, err = New(Options{Session: testSession(), Tickets: fakeTickets{}, Region: lark, GatewayURL: "http://127.0.0.1:1234/im/gateway/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.gatewayURL != "http://127.0.0.1:1234/im/gateway/" {
+		t.Fatalf("显式网关注入被覆盖: %s", client.gatewayURL)
+	}
+	if client.webOrigin != "https://open-dev.larksuite.com" {
+		t.Fatalf("显式网关下网页来源仍应按区域派生: %s", client.webOrigin)
 	}
 }
 

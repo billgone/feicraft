@@ -53,6 +53,16 @@ type LoginWindow interface {
 	Invalidate()
 }
 
+// feishuOptionsFor 组装协议客户端选项：区域决定网关/WS/网页来源域名，
+// HTTP 与凭据票据复用认证服务的注入实现（测试可替换）。
+func feishuOptionsFor(region auth.Region, httpDoer auth.HTTPDoer, tickets auth.TicketProvider) feishu.Options {
+	options := feishu.Options{Region: region, Tickets: tickets}
+	if httpDoer != nil {
+		options.HTTP = httpDoer
+	}
+	return options
+}
+
 type App struct {
 	window         *app.App
 	service        *auth.Service
@@ -94,11 +104,7 @@ func New(opts Options) (*App, error) {
 		}
 		return nil, fmt.Errorf("initialize authentication service: %w", err)
 	}
-	clientOptions := feishu.Options{}
-	clientOptions.Tickets = service
-	if clientOptions.HTTP == nil {
-		clientOptions.HTTP = authOptions.HTTP
-	}
+	clientOptions := feishuOptionsFor(opts.Region, authOptions.HTTP, service)
 	gateway := &desktopContactsGateway{}
 	sessions := &desktopSessions{}
 	var shell *app.App

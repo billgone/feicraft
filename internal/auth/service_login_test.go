@@ -185,6 +185,52 @@ func newQrService(t *testing.T, httpDoer HTTPDoer, mutate func(*Options)) *Servi
 	return service
 }
 
+// 凭据库键必须按区域隔离：feishu 沿用历史键（兼容已存凭据），
+// lark 使用独立键，两个区域的凭据不得互相覆盖。
+func TestCredentialKeyIsRegionScoped(t *testing.T) {
+	lark, err := RegionByName("lark")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CredentialKeyForRegion(lark) != CredentialKey+".lark" {
+		t.Fatalf("lark 凭据键错误: %s", CredentialKeyForRegion(lark))
+	}
+	if CredentialKeyForRegion(Region{}) != CredentialKey || CredentialKeyForRegion(DefaultRegion()) != CredentialKey {
+		t.Fatal("默认区域必须沿用历史凭据键")
+	}
+
+	larkVault := &memoryVault{}
+	larkService, err := New(Options{Vault: larkVault, HTTP: &qrFlowHTTP{cookieDomain: ".larksuite.com"}, Region: lark})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := larkService.LoginWithHooks(context.Background(), LoginRunOptions{Pace: func(context.Context) {}}); err != nil {
+		t.Fatalf("lark 登录失败: %v", err)
+	}
+	if larkVault.setKey != CredentialKey+".lark" {
+		t.Fatalf("lark 凭据未写入独立键: %s", larkVault.setKey)
+	}
+	if err := larkService.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !larkVault.deleted || larkVault.deleteKey != CredentialKey+".lark" {
+		t.Fatalf("lark 登出未清理独立键: deleted=%v key=%s", larkVault.deleted, larkVault.deleteKey)
+	}
+
+	// 默认区域读写沿用历史键，升级不丢已存凭据。
+	feishuVault := &memoryVault{}
+	feishuService, err := New(Options{Vault: feishuVault, HTTP: &qrFlowHTTP{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := feishuService.LoginWithHooks(context.Background(), LoginRunOptions{Pace: func(context.Context) {}}); err != nil {
+		t.Fatalf("feishu 登录失败: %v", err)
+	}
+	if feishuVault.setKey != CredentialKey {
+		t.Fatalf("默认区域凭据键变更: %s", feishuVault.setKey)
+	}
+}
+
 // Login 必须走二维码扫码流程并复用既有校验与凭据库存储。
 func TestLoginRunsQrFlowValidatesAndStores(t *testing.T) {
 	fake := &qrFlowHTTP{}

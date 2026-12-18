@@ -36,7 +36,6 @@ const (
 	defaultReconnectDelay    = time.Second
 	defaultMaxReconnectDelay = 30 * time.Second
 	maxFrameBytes            = 8 << 20
-	defaultGatewayURL        = "https://internal-api-lark-api.feishu.cn/im/gateway/"
 )
 
 // WebSocketConn is the small RFC 6455 surface used by the client. It is
@@ -65,6 +64,9 @@ type Options struct {
 	HeartbeatInterval time.Duration
 	ReconnectDelay    time.Duration
 	MaxReconnectDelay time.Duration
+	// Region 决定网关/WS/网页来源域名；零值使用默认区域（feishu）。
+	// 显式 GatewayURL（本地假网关测试）优先于区域派生。
+	Region auth.Region
 	// OnConnected 在每次成功进入 Connected 后异步触发，包含内部重连。
 	// 回调不得依赖同步返回；传 nil 时保持原有行为。
 	OnConnected func()
@@ -78,7 +80,9 @@ type Client struct {
 	now      func() time.Time
 	messages chan model.Message
 
+	region            auth.Region
 	gatewayURL        string
+	webOrigin         string
 	heartbeatInterval time.Duration
 	reconnectDelay    time.Duration
 	maxReconnectDelay time.Duration
@@ -111,11 +115,18 @@ func New(opts Options) (*Client, error) {
 	if opts.MessageBuffer <= 0 {
 		opts.MessageBuffer = 64
 	}
+	if opts.Region.Name == "" {
+		opts.Region = auth.DefaultRegion()
+	}
+	webOrigin := opts.Region.WebOrigin()
 	if opts.GatewayURL == "" {
-		opts.GatewayURL = defaultGatewayURL
+		opts.GatewayURL = opts.Region.MessageGatewayURL()
 	}
 	if err := validateGatewayURL(opts.GatewayURL); err != nil {
 		return nil, err
+	}
+	if opts.Dial == nil {
+		opts.Dial = defaultDialer{origin: webOrigin}
 	}
 	if opts.HeartbeatInterval <= 0 {
 		opts.HeartbeatInterval = defaultHeartbeatInterval
@@ -132,7 +143,7 @@ func New(opts Options) (*Client, error) {
 	return &Client{
 		session: opts.Session, tickets: opts.Tickets, http: opts.HTTP, dial: opts.Dial, now: opts.Now,
 		messages: make(chan model.Message, opts.MessageBuffer), state: model.Disconnected,
-		gatewayURL: opts.GatewayURL, heartbeatInterval: opts.HeartbeatInterval,
+		region: opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
 		onConnected: opts.OnConnected,
 	}, nil
@@ -153,9 +164,9 @@ func validateGatewayURL(raw string) error {
 	return errors.New("feishu: message gateway must use HTTPS")
 }
 
-type defaultDialer struct{}
+type defaultDialer struct{ origin string }
 
-func (defaultDialer) Dial(ctx context.Context, raw string) (WebSocketConn, error) {
+func (d defaultDialer) Dial(ctx context.Context, raw string) (WebSocketConn, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "wss" || u.Host == "" || u.User != nil {
 		return nil, errors.New("invalid gateway URL")
@@ -165,7 +176,7 @@ func (defaultDialer) Dial(ctx context.Context, raw string) (WebSocketConn, error
 		HandshakeTimeout: 15 * time.Second,
 		NetDialContext:   (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 	}
-	conn, resp, err := dialer.DialContext(ctx, raw, http.Header{"Origin": []string{"https://open-dev.feishu.cn"}})
+	conn, resp, err := dialer.DialContext(ctx, raw, http.Header{"Origin": []string{d.origin}})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
@@ -176,8 +187,9 @@ func (defaultDialer) Dial(ctx context.Context, raw string) (WebSocketConn, error
 	return conn, nil
 }
 
-// BuildURL constructs the authenticated gateway URL. The returned value is secret-bearing.
-func BuildURL(session model.SessionData, ticket, requestID string) (string, error) {
+// BuildURL constructs the authenticated gateway URL for the region. The
+// returned value is secret-bearing.
+func BuildURL(region auth.Region, session model.SessionData, ticket, requestID string) (string, error) {
 	if session.DeviceID == "" || session.AppKey == "" || ticket == "" || requestID == "" {
 		return "", errors.New("missing gateway connection parameters")
 	}
@@ -190,7 +202,7 @@ func BuildURL(session model.SessionData, ticket, requestID string) (string, erro
 		"request_id": {requestID}, "aid": {"1"}, "fpid": {"2"}, "device_id": {session.DeviceID},
 		"access_key": {hex.EncodeToString(sum[:])}, "ticket": {ticket},
 	}
-	return "wss://msg-frontier.feishu.cn/ws/v2?" + q.Encode(), nil
+	return region.FrontierWebSocketURL() + "?" + q.Encode(), nil
 }
 
 // Run connects and processes frames until ctx is canceled, Disconnect is called,
@@ -260,7 +272,7 @@ func (c *Client) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	raw, err := BuildURL(c.session, ticket, requestID)
+	raw, err := BuildURL(c.region, c.session, ticket, requestID)
 	if err != nil {
 		return err
 	}
@@ -616,8 +628,8 @@ func (c *Client) gatewayPost(ctx context.Context, command int32, payload []byte)
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("Accept", "*/*")
-	req.Header.Set("Origin", "https://open-dev.feishu.cn")
-	req.Header.Set("Referer", "https://open-dev.feishu.cn/")
+	req.Header.Set("Origin", c.webOrigin)
+	req.Header.Set("Referer", c.webOrigin+"/")
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
 	req.Header.Set("X-Appid", c.session.WebAppID)
 	req.Header.Set("X-Command", fmt.Sprint(command))
