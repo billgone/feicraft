@@ -2,11 +2,10 @@ package auth
 
 // 登录链路脱敏诊断。
 //
-// 仅当环境变量 FEICRAFT_LOGIN_DEBUG=1（或 true）时，向 stderr 输出登录各步骤的
-// 非秘密事实：步骤结果、cookie 数量/名称/域名/值长度、凭据 JSON 字节数等。
-// 绝不输出 cookie 值、ticket、token、设备标识值或带参数的完整 URL；
-// 名称与域名中的控制字符一律剔除，防止伪造日志行。
-// 生产环境默认关闭，不影响任何登录行为。
+// 默认向 stderr 输出登录各步骤的非秘密事实：步骤结果、cookie 数量/名称/域名/
+// 值长度、凭据 JSON 字节数等。绝不输出 cookie 值、ticket、token、设备标识值
+// 或带参数的完整 URL；名称与域名中的控制字符一律剔除，防止伪造日志行。
+// 显式设置 FEICRAFT_LOGIN_DEBUG=0/false/off 可关闭输出。
 
 import (
 	"encoding/json"
@@ -21,13 +20,14 @@ import (
 // loginDebugOut 是诊断输出目标；生产为 stderr，测试可替换为缓冲区捕获。
 var loginDebugOut io.Writer = os.Stderr
 
-// loginDebugEnabled 每次读取 FEICRAFT_LOGIN_DEBUG，取值 "1" 或 "true" 时开启。
+// loginDebugEnabled 默认开启（真机排障要求）；显式设置
+// FEICRAFT_LOGIN_DEBUG=0/false/off 时关闭。
 func loginDebugEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FEICRAFT_LOGIN_DEBUG"))) {
-	case "1", "true":
-		return true
-	default:
+	case "0", "false", "off":
 		return false
+	default:
+		return true
 	}
 }
 

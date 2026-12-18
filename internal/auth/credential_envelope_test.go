@@ -323,9 +323,10 @@ func TestLoginDebugDiagnosticsNeverLeakSecrets(t *testing.T) {
 	}
 }
 
-// 诊断开关默认关闭：不设置 FEICRAFT_LOGIN_DEBUG 时登录全程不得产生任何诊断输出。
-func TestLoginDebugDisabledByDefault(t *testing.T) {
-	t.Setenv("FEICRAFT_LOGIN_DEBUG", "")
+// 诊断默认开启（真机排障要求）；显式设置 FEICRAFT_LOGIN_DEBUG=0 时关闭，
+// 登录全程不得产生任何诊断输出。
+func TestLoginDebugDisabledByExplicitOff(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "0")
 	buf := captureLoginDebug(t)
 
 	service, err := New(Options{Vault: &limitingVault{}, HTTP: &qrFlowHTTP{manyCookies: true}})
@@ -336,6 +337,36 @@ func TestLoginDebugDisabledByDefault(t *testing.T) {
 		t.Fatalf("登录失败: %v", err)
 	}
 	if buf.Len() != 0 {
-		t.Fatalf("诊断关闭时不得有输出，实际:\n%s", buf.String())
+		t.Fatalf("诊断显式关闭时不得有输出，实际:\n%s", buf.String())
+	}
+}
+
+// 不设置环境变量时诊断默认开启，且输出不含任何秘密值。
+func TestLoginDebugEnabledByDefaultWithoutLeaks(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "")
+	buf := captureLoginDebug(t)
+
+	fake := &qrFlowHTTP{manyCookies: true}
+	vault := &limitingVault{}
+	service, err := New(Options{Vault: vault, HTTP: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := service.LoginWithHooks(context.Background(), LoginRunOptions{Pace: func(context.Context) {}})
+	if err != nil {
+		t.Fatalf("诊断默认开启不得影响登录成功: %v", err)
+	}
+	if data.User.ID != "ou_qr" {
+		t.Fatalf("登录身份错误: %+v", data.User)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "feicraft-login-debug:") || !strings.Contains(out, "凭据保存") {
+		t.Fatalf("诊断默认应输出步骤标记:\n%s", out)
+	}
+	for _, forbidden := range []string{fixtureSessionValue, "fake-ticket", "fake-qr-token"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("诊断输出泄露秘密值 %q:\n%s", forbidden, out)
+		}
 	}
 }
