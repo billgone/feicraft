@@ -74,7 +74,7 @@ func (f *fakeLoginGateway) Do(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
 		return mustResponse(200, `{}`), nil
 	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
-		return mustResponse(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"cli-app"}}}`), nil
+		return mustResponse(200, `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"cli-app"}}}`), nil
 	default:
 		return mustResponse(500, `unexpected request`), nil
 	}

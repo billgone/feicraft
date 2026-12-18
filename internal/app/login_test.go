@@ -225,7 +225,7 @@ func (f *sessionQrHTTP) Do(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
 		resp.Body = stringBody(`{}`)
 	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
-		resp.Body = stringBody(`{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`)
+		resp.Body = stringBody(`{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`)
 	default:
 		resp.Body = stringBody(`unexpected request`)
 	}

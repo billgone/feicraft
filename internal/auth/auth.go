@@ -36,8 +36,8 @@ const (
 	qrPollInterval = 2 * time.Second
 	// gatewaySettingsVersion 取自所检查官方资产 getLarkVersion()=7.65.2。
 	gatewaySettingsVersion = "7.65.2"
-	// gatewaySettingsTag 取自同资产 SettingsService 默认 tag/fgTag。
-	gatewaySettingsTag = "passportWeb"
+	// maxGatewaySettingsBytes 覆盖实时采集约 1.8MB 的主 settings 响应。
+	maxGatewaySettingsBytes = 4 << 20
 	// loginTimeout 是无 session 时的轮询截止时间。
 	loginTimeout = 180 * time.Second
 )
@@ -495,8 +495,8 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 		return appKey, webAppID, nil
 	}
 	query := url.Values{
-		"platform": {"web"}, "app_id": {s.region.WebAppID}, "version": {gatewaySettingsVersion},
-		"tags": {gatewaySettingsTag}, "fg_tags": {gatewaySettingsTag},
+		"version": {gatewaySettingsVersion}, "app_id": {s.region.WebAppID}, "app": {"lark"}, "platform": {"web"},
+		"action": {"startup"}, "locale": {s.region.Locale}, "app_channel": {"saas"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.region.APIOrigin()+"/settings/v3/?"+query.Encode(), nil)
 	if err != nil {
@@ -504,6 +504,7 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 	}
 	req.Header.Set("User-Agent", browserUserAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("X-LS-Caller-Type", "web-core")
 	resp, err := s.http.Do(req)
 	if err != nil {
 		loginDebugf("网关配置 status=0 content_type=missing body_len=0 app_key=false app_key_len=0")
@@ -511,12 +512,15 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 	}
 	defer resp.Body.Close()
 	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGatewaySettingsBytes+1))
 	loginDebugf("网关配置 status=%d content_type=%s body_len=%d app_key=false app_key_len=0", resp.StatusCode, debugSafe(contentType), len(body))
-	if readErr != nil || resp.StatusCode != http.StatusOK {
+	if readErr != nil || resp.StatusCode != http.StatusOK || len(body) > maxGatewaySettingsBytes {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
 	var out struct {
+		Meta struct {
+			Complete *bool `json:"complete"`
+		} `json:"meta"`
 		Data struct {
 			ClientFrontierConfig struct {
 				LarkFrontierAppKey string `json:"lark_frontier_app_key"`
@@ -527,8 +531,9 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
 	appKey := strings.TrimSpace(out.Data.ClientFrontierConfig.LarkFrontierAppKey)
-	valid := appKey != "" && appKeyRE.MatchString(appKey)
-	loginDebugf("网关配置形状 app_key=%t app_key_len=%d web_app_id=%t", valid, len(appKey), s.region.WebAppID != "")
+	complete := out.Meta.Complete != nil && *out.Meta.Complete
+	valid := complete && appKey != "" && appKeyRE.MatchString(appKey)
+	loginDebugf("网关配置形状 meta_complete=%t app_key=%t app_key_len=%d web_app_id=%t", complete, valid, len(appKey), s.region.WebAppID != "")
 	if !valid {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}

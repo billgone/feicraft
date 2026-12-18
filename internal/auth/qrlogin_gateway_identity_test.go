@@ -5,6 +5,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,18 +54,23 @@ func gatewaySessionDataForRegion(region Region) model.SessionData {
 	}
 }
 
+func validSettingsBody(appKey string) string {
+	return fmt.Sprintf(`{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":%q}}}`, appKey)
+}
+
 func TestGatewayIdentityUsesOfficialSettingsRequestShape(t *testing.T) {
 	tests := []struct {
 		region Region
 		appID  string
+		locale string
 		host   string
 	}{
-		{DefaultRegion(), "161471", "internal-api-lark-api.feishu.cn"},
-		{Regions["lark"], "166462", "internal-api-lark-api.larksuite.com"},
+		{DefaultRegion(), "161471", "zh_CN", "internal-api-lark-api.feishu.cn"},
+		{Regions["lark"], "166462", "en_US", "internal-api-lark-api.larksuite.com"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.region.Name, func(t *testing.T) {
-			fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`}
+			fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: validSettingsBody("cli_test_123")}
 			service := newQrService(t, fake, func(o *Options) { o.Region = tt.region })
 			data, err := service.Validate(context.Background(), gatewaySessionDataForRegion(tt.region))
 			if err != nil {
@@ -81,15 +87,15 @@ func TestGatewayIdentityUsesOfficialSettingsRequestShape(t *testing.T) {
 				t.Fatalf("settings 请求形状错误: %s %s", req.Method, req.URL)
 			}
 			wantQuery := url.Values{
-				"platform": {"web"}, "app_id": {tt.appID}, "version": {"7.65.2"},
-				"tags": {"passportWeb"}, "fg_tags": {"passportWeb"},
+				"version": {"7.65.2"}, "app_id": {tt.appID}, "app": {"lark"}, "platform": {"web"},
+				"action": {"startup"}, "locale": {tt.locale}, "app_channel": {"saas"},
 			}
 			if req.URL.Query().Encode() != wantQuery.Encode() {
 				t.Fatalf("settings query=%q，期望 %q", req.URL.Query().Encode(), wantQuery.Encode())
 			}
-			for _, key := range []string{"user_brand", "user_unit", "device_id", "app", "action", "locale", "app_channel"} {
+			for _, key := range []string{"tags", "fg_tags", "user_brand", "user_unit", "device_id"} {
 				if req.URL.Query().Has(key) {
-					t.Fatalf("settings 不得发送未证实参数 %s", key)
+					t.Fatalf("主 settings 不得发送 passport 参数 %s", key)
 				}
 			}
 			if got := req.Header.Get("User-Agent"); got != browserUserAgent {
@@ -97,6 +103,9 @@ func TestGatewayIdentityUsesOfficialSettingsRequestShape(t *testing.T) {
 			}
 			if got := req.Header.Get("Accept"); got != "application/json, text/plain, */*" {
 				t.Fatalf("settings Accept=%q", got)
+			}
+			if got := req.Header.Get("X-LS-Caller-Type"); got != "web-core" {
+				t.Fatalf("settings X-LS-Caller-Type=%q，期望 web-core", got)
 			}
 			for _, header := range []string{"Cookie", "Authorization", "X-Csrf-Token", "X-Ticket", "X-Flow-Key", "X-App-Id", "X-Appid", "X-Device-Info", "Origin", "Referer"} {
 				if req.Header.Get(header) != "" {
@@ -112,15 +121,19 @@ func TestGatewayIdentityRejectsInvalidSettingsResponses(t *testing.T) {
 		name, contentType, body string
 		status                  int
 	}{
-		{"缺 data", "application/json", `{}`, 200},
-		{"缺 client_frontier_config", "application/json", `{"data":{}}`, 200},
-		{"缺 appKey", "application/json", `{"data":{"client_frontier_config":{}}}`, 200},
-		{"空 appKey", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":""}}}`, 200},
-		{"非法 appKey 字符", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":"bad key"}}}`, 200},
-		{"appKey 数字", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":123}}}`, 200},
-		{"appKey null", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":null}}}`, 200},
+		{"缺 meta", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`, 200},
+		{"meta.complete=false", "application/json", `{"meta":{"complete":false},"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`, 200},
+		{"meta.complete 缺失", "application/json", `{"meta":{},"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`, 200},
+		{"meta.complete 类型错误", "application/json", `{"meta":{"complete":"true"},"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`, 200},
+		{"缺 data", "application/json", `{"meta":{"complete":true}}`, 200},
+		{"缺 client_frontier_config", "application/json", `{"meta":{"complete":true},"data":{}}`, 200},
+		{"缺 appKey", "application/json", `{"meta":{"complete":true},"data":{"client_frontier_config":{}}}`, 200},
+		{"空 appKey", "application/json", `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":""}}}`, 200},
+		{"非法 appKey 字符", "application/json", `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"bad key"}}}`, 200},
+		{"appKey 数字", "application/json", `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":123}}}`, 200},
+		{"appKey null", "application/json", `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":null}}}`, 200},
 		{"非 JSON", "text/html", `<html>login required</html>`, 200},
-		{"HTTP 错误", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`, 500},
+		{"HTTP 错误", "application/json", validSettingsBody("cli_test_123"), 500},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -140,11 +153,20 @@ func TestGatewayIdentityRejectsInvalidSettingsResponses(t *testing.T) {
 	}
 }
 
+func TestGatewayIdentityRejectsOversizedSettingsResponse(t *testing.T) {
+	body := validSettingsBody("cli_test_123") + strings.Repeat(" ", (4<<20)+1)
+	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: body}
+	service := newQrService(t, fake, nil)
+	if _, err := service.Validate(context.Background(), gatewaySessionData()); err == nil || !errors.Is(err, ErrGatewayIdentity) {
+		t.Fatalf("超过 4MiB 的 settings 响应必须失败: %v", err)
+	}
+}
+
 func TestGatewayIdentityDiagnosticsDoNotLeakAppKey(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
 	buf := captureLoginDebug(t)
 	secret := "cli_super_secret_value"
-	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"data":{"client_frontier_config":{"lark_frontier_app_key":"` + secret + `"}}}`}
+	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: validSettingsBody(secret)}
 	service := newQrService(t, fake, nil)
 	if _, err := service.Validate(context.Background(), gatewaySessionData()); err != nil {
 		t.Fatal(err)
@@ -161,7 +183,7 @@ func TestGatewayIdentityDiagnosticsDoNotLeakAppKey(t *testing.T) {
 }
 
 func TestLoginAndRestoreFailClosedWhenSettingsIdentityMissing(t *testing.T) {
-	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"data":{}}`}
+	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"meta":{"complete":true},"data":{}}`}
 	vault := &memoryVault{}
 	service := newQrService(t, fake, func(o *Options) { o.Vault = vault })
 	if _, err := service.Login(context.Background()); err == nil || !errors.Is(err, ErrInvalidSession) {

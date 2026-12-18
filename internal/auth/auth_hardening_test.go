@@ -91,7 +91,7 @@ func TestValidateFiltersCookiesBeforeRequests(t *testing.T) {
 			return response(200, `{"code":0,"ticket":"synthetic-ticket"}`), nil
 		}
 		if strings.HasSuffix(req.URL.Path, "/settings/v3/") {
-			return response(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"synthetic-app"}}}`), nil
+			return response(200, `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"synthetic-app"}}}`), nil
 		}
 		return response(200, `{"code":0,"data":{"user":{"id":"ou_synthetic"}}}`), nil
 	}), Now: func() time.Time { return time.Unix(1000, 0) }})
@@ -335,7 +335,7 @@ func TestLocalHTTPServerEndToEndQrLoginRestoreAndSignOut(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
 			gatewayCalls.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"synthetic-app"}}}`)
+			fmt.Fprint(w, `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"synthetic-app"}}}`)
 		default:
 			http.NotFound(w, r)
 		}

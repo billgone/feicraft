@@ -97,7 +97,7 @@ func TestRegionByNameCoversFeishuAndLark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("feishu 区域解析失败: %v", err)
 	}
-	if feishu.Domain != "feishu.cn" || feishu.WebAppID != "161471" {
+	if feishu.Domain != "feishu.cn" || feishu.WebAppID != "161471" || feishu.Locale != "zh_CN" {
 		t.Fatalf("feishu 区域字段错误: %+v", feishu)
 	}
 	if feishu.AccountsOrigin() != "https://accounts.feishu.cn" {
@@ -110,7 +110,7 @@ func TestRegionByNameCoversFeishuAndLark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lark 区域解析失败: %v", err)
 	}
-	if lark.Domain != "larksuite.com" || lark.WebAppID != "166462" {
+	if lark.Domain != "larksuite.com" || lark.WebAppID != "166462" || lark.Locale != "en_US" {
 		t.Fatalf("lark 区域字段错误: %+v", lark)
 	}
 	if lark.AccountsOrigin() != "https://accounts.larksuite.com" ||

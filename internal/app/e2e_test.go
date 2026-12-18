@@ -190,7 +190,7 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user": map[string]string{"id": "ou_self", "name": "Test User"}}})
 	})
 	mux.HandleFunc("/settings/v3/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"data": map[string]any{"client_frontier_config": map[string]any{"lark_frontier_app_key": "fake-app"}}})
+		writeJSON(w, map[string]any{"meta": map[string]any{"complete": true}, "data": map[string]any{"client_frontier_config": map[string]any{"lark_frontier_app_key": "fake-app"}}})
 	})
 	mux.HandleFunc("/im/gateway/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

@@ -12,7 +12,8 @@ type Region struct {
 	Name     string // feishu | lark
 	Label    string // 展示用名称
 	Domain   string // feishu.cn | larksuite.com
-	WebAppID string // 网页端 appId 兜底值（非凭据）
+	WebAppID string // 网页端 appId（非凭据）
+	Locale   string // 主 Web Core settings 请求语言
 }
 
 // DefaultRegion 返回默认区域（飞书国内版）。
@@ -20,8 +21,8 @@ func DefaultRegion() Region { return Regions["feishu"] }
 
 // Regions 列出全部受支持的区域。
 var Regions = map[string]Region{
-	"feishu": {Name: "feishu", Label: "飞书", Domain: "feishu.cn", WebAppID: "161471"},
-	"lark":   {Name: "lark", Label: "Lark", Domain: "larksuite.com", WebAppID: "166462"},
+	"feishu": {Name: "feishu", Label: "飞书", Domain: "feishu.cn", WebAppID: "161471", Locale: "zh_CN"},
+	"lark":   {Name: "lark", Label: "Lark", Domain: "larksuite.com", WebAppID: "166462", Locale: "en_US"},
 }
 
 // RegionByName 按名称解析区域；未知名称返回简体中文错误并列出可选项。

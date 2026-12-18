@@ -214,7 +214,7 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		}
 		body := f.settingsBody
 		if body == "" {
-			body = `{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`
+			body = `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`
 		}
 		resp.StatusCode = status
 		resp.Header.Set("Content-Type", "application/json")
@@ -449,7 +449,7 @@ func TestDesktopQrLoginDoesNotShowSuccessBeforeFinalizationCompletes(t *testing.
 
 // 网关身份缺失必须终止登录，不能显示成功、关窗或保存半登录凭据。
 func TestDesktopQrLoginSettingsFailureKeepsWindowFailed(t *testing.T) {
-	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, settingsBody: `{"data":{}}`, finalizeGate: make(chan struct{}), finalizeStarted: make(chan struct{})}
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, settingsBody: `{"meta":{"complete":true},"data":{}}`, finalizeGate: make(chan struct{}), finalizeStarted: make(chan struct{})}
 	factory, capture := captureFactory()
 	vault := &memoryVault{}
 	a, err := New(Options{Vault: vault, HTTP: script, LoginManualPacing: true, NewLoginWindow: factory})

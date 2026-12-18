@@ -78,7 +78,7 @@ func (gatewayHTTP) Do(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"user":{"id":"ou_d","name":"Desktop User"}}}`))
 	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
-		resp.Body = io.NopCloser(strings.NewReader(`{"data":{"client_frontier_config":{"lark_frontier_app_key":"app"}}}`))
+		resp.Body = io.NopCloser(strings.NewReader(`{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"app"}}}`))
 	default:
 		resp.Body = io.NopCloser(strings.NewReader(`unexpected request`))
 	}

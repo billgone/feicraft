@@ -73,7 +73,7 @@ func (f *scriptedQrHTTP) Do(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
 		return response(200, `{}`), nil
 	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
-		return response(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`), nil
+		return response(200, `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`), nil
 	default:
 		return response(500, `unexpected request`), nil
 	}
@@ -325,7 +325,7 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
 		return response(200, `{}`), nil
 	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
-		return response(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`), nil
+		return response(200, `{"meta":{"complete":true},"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`), nil
 	default:
 		return response(500, `unexpected request`), nil
 	}
