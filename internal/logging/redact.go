@@ -3,6 +3,7 @@ package logging
 import (
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -82,6 +83,20 @@ func RedactValue(value slog.Value, secrets ...string) slog.Value {
 				out[i] = RedactText(item, secrets...)
 			}
 			return slog.AnyValue(out)
+		case http.Header:
+			out := make(map[string]any, len(v))
+			for key, items := range v {
+				if sensitiveKey(key) {
+					out[key] = redacted
+					continue
+				}
+				values := make([]any, len(items))
+				for i, item := range items {
+					values[i] = RedactText(item, secrets...)
+				}
+				out[key] = values
+			}
+			return slog.AnyValue(out)
 		case map[string]string:
 			out := make(map[string]any, len(v))
 			for key, item := range v {
@@ -113,12 +128,12 @@ func sensitiveKey(key string) bool {
 	case "authorization", "proxyauthorization", "authorizationheader", "cookie", "setcookie", "cookieheader", "setcookieheader", "ticket", "token", "csrftoken", "csrf", "deviceid", "deviceidentifier", "accesskey", "session", "sessionid", "sessiondata", "password", "secret", "apikey", "credential", "credentials", "qrtext", "qrcode":
 		return true
 	}
-	for _, suffix := range []string{"token", "ticket", "password", "secret", "deviceid", "sessionid"} {
+	for _, suffix := range []string{"token", "ticket", "password", "secret", "deviceid", "sessionid", "cookie", "cookies", "authorization", "credential"} {
 		if strings.HasSuffix(normalized, suffix) {
 			return true
 		}
 	}
-	return false
+	return strings.HasPrefix(normalized, "credential")
 }
 
 func replaceAttr(groups []string, attr slog.Attr) slog.Attr {

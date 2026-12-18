@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -176,6 +177,34 @@ func TestRedactValueRecursesMapsAndSlices(t *testing.T) {
 	text := fmt.Sprint(items)
 	if strings.Contains(text, "slice-secret") || strings.Contains(text, "url-secret") {
 		t.Fatalf("slice 中秘密未脱敏: %s", text)
+	}
+}
+
+func TestRedactValueRedactsCompositeSensitiveKeysAndHTTPHeaders(t *testing.T) {
+	headers := http.Header{
+		"Authorization": {"Bearer header-secret"},
+		"Cookie":        {"session=header-cookie"},
+		"X-Safe":        {"ok"},
+	}
+	value := RedactValue(slog.AnyValue(headers))
+	object, ok := value.Any().(map[string]any)
+	if !ok {
+		t.Fatalf("HTTP Header 脱敏结果类型 = %T", value.Any())
+	}
+	if object["Authorization"] != redacted || object["Cookie"] != redacted {
+		t.Fatalf("HTTP 秘密头未脱敏: %#v", object)
+	}
+	if fmt.Sprint(object["X-Safe"]) != "[ok]" {
+		t.Fatalf("安全头被误伤: %#v", object)
+	}
+	for _, key := range []string{"cookies", "requestCookie", "authCookie", "requestAuthorization", "credentialValue"} {
+		group := RedactValue(slog.GroupValue(slog.String(key, "composite-secret"))).Group()
+		if group[0].Value.String() != redacted {
+			t.Errorf("复合敏感键 %q 未脱敏: %#v", key, group)
+		}
+	}
+	if !RedactValue(slog.GroupValue(slog.String("cookieCount", "3"))).Group()[0].Value.Equal(slog.StringValue("3")) {
+		t.Fatal("非秘密计数字段不应被遮蔽")
 	}
 }
 
