@@ -564,6 +564,48 @@ func TestSelectChatPersistsReadStateAcrossReopen(t *testing.T) {
 	}
 }
 
+// 竞态回归：SelectChat 与实时消费并发时不得在解锁后读取会话登记项
+// （rec.log/rec.hasEarlier）。历史缺陷：SelectChat 在 c.mu.Unlock() 之后
+// 读取 rec.log[len(rec.log)-1] 做已读上报，与 consume 的追加并发竞争。
+func TestSelectChatConcurrentWithReceiveIsRaceFree(t *testing.T) {
+	messageStore := newRecordingStore(t)
+	chat := newFakeChat()
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+	})
+	defer controller.Close()
+	ctx := context.Background()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chat.mu.Lock()
+	chat.state = coremodel.Connected
+	chat.mu.Unlock()
+	chat.messages <- coremodel.Message{ID: "om_1", ChatID: "oc_a", SenderID: "ou_peer", Text: "首条", Position: 1}
+	waitFor(t, controller, func(s State) bool { return s.ActiveChatID == "oc_a" })
+
+	filled := make(chan struct{})
+	go func() {
+		defer close(filled)
+		for i := 0; i < 400; i++ {
+			chat.messages <- coremodel.Message{ID: fmt.Sprintf("om_race_%d", i+2), ChatID: "oc_a",
+				SenderID: "ou_peer", Text: "并发消息", Position: int32(i + 2)}
+		}
+	}()
+	for i := 0; i < 400; i++ {
+		if err := controller.SelectChat("oc_a"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-filled
+	waitFor(t, controller, func(s State) bool { return len(controller.ChatMessages("oc_a")) >= 2 })
+}
+
 func TestStoreFailureHasNoSuccessSideEffectsAndCanRetry(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
