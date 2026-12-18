@@ -124,11 +124,12 @@ func TestQrRunFinalizesSessionViaEnterAppAndStartSync(t *testing.T) {
 	}
 }
 
-// TestQrRunStartSyncFallbackAfterEnterAppFailure 覆盖进应用失败的兜底链：
-// 轮询成功 → enterApp 返回 code=4401（真机形状）→ 仍按官方 dual_domain_sync
-// 行为 GET start_sync（携带 redirect_uri）→ 302 下发域级最终会话 → 最后一跳。
-// jar 必须在兜底后获得升级 cookie，采纳会话包含最终会话与 csrf。
-func TestQrRunStartSyncFallbackAfterEnterAppFailure(t *testing.T) {
+// TestQrRunDoesNotSendStartSyncAfterEnterAppFailure 固定产品路径：进应用被拒
+// （真机形状 code=4401）后不存在任何 start_sync 兜底——官方登录页仅在
+// enterApp 成功且返回 local_login_uri（含 start_sync 地址）时才走 dual_domain_sync
+// 跳转；失败路径官方行为是报错结束，本流程同样跳过，会话升级交由校验链路
+// 裁决。start_sync 只能出现在 enterApp 成功返回的 local_login_uri 中。
+func TestQrRunDoesNotSendStartSyncAfterEnterAppFailure(t *testing.T) {
 	d := newScriptDoer(
 		// init：下发设备 cookie。
 		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`,
@@ -141,52 +142,56 @@ func TestQrRunStartSyncFallbackAfterEnterAppFailure(t *testing.T) {
 			"session=sess-partial; Path=/; Secure; HttpOnly"),
 		// enterApp：真机形状 code=4401 拒绝。
 		jsonResponse(200, `{"code":4401,"message":"login flow rejected"}`, nil),
-		// start_sync 兜底：302 下发域级最终会话与 csrf。
-		jsonResponse(302, ``, http.Header{
-			"Location": {"/accounts/page/login?finish=1"},
-			"Set-Cookie": {
-				"session=sess-final; Domain=feishu.cn; Path=/; Secure; HttpOnly",
-				"swp_csrf_token=csrf-sync; Domain=feishu.cn; Path=/; Secure",
-			},
-		}),
-		// 最后一跳：200 结束跳转链。
-		jsonResponse(200, `{"code":0}`, nil),
 	)
 	flow := startFlow(t, d)
 	data, err := flow.Run(context.Background(), auth.QrRunOptions{Pacer: func(context.Context) {}})
 	if err != nil {
-		t.Fatalf("进应用失败后的 start_sync 兜底登录失败: %v", err)
+		t.Fatalf("进应用失败不得阻塞会话采纳: %v", err)
 	}
-	// 请求序列：init + 轮询 + enterApp + start_sync + 最后一跳。
-	if got := d.requestCount(); got != 5 {
-		t.Fatalf("进应用失败后必须走 start_sync 兜底（5 个请求），实际 %d", got)
+	// 请求序列必须恰为 init + 轮询 + enterApp：不存在任何兜底请求。
+	if got := d.requestCount(); got != 3 {
+		t.Fatalf("进应用被拒后不得发送任何兜底请求（3 个请求），实际 %d", got)
 	}
-	// 兜底 start_sync：携带部分会话与 redirect_uri（区域感知，官方 Wt 补参）。
-	// 请求序列：0=init、1=轮询、2=enterApp、3=start_sync、4=最后一跳。
-	syncReq, _ := d.requestAt(3)
-	if got := syncReq.URL.String(); got != "https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?redirect_uri=https%3A%2F%2Fopen-dev.feishu.cn%2Fnext%2Fmessenger" {
-		t.Fatalf("start_sync 兜底地址错误: %s", got)
-	}
-	if c, err := syncReq.Cookie("session"); err != nil || c.Value != "sess-partial" {
-		t.Fatalf("start_sync 兜底必须携带部分会话 cookie: %v", err)
-	}
-	// 最后一跳携带兜底响应收集的域级 cookie（逐跳手动收集）。
-	hopReq, _ := d.requestAt(4)
-	if c, err := hopReq.Cookie("session"); err != nil || c.Value != "sess-final" {
-		t.Fatalf("最后一跳必须携带兜底收集的域级 session: %v", err)
-	}
-	// 采纳会话包含最终会话与 csrf。
-	if data.CSRFToken != "csrf-sync" {
-		t.Fatalf("兜底必须补齐 csrf: %q", data.CSRFToken)
-	}
+	// 采纳会话仍为轮询下发的部分会话（校验链路是最终裁决者）。
 	found := false
 	for _, c := range data.Cookies {
-		if c.Name == "session" && c.Domain == "feishu.cn" && c.Value == "sess-final" {
+		if c.Name == "session" && c.Domain == "accounts.feishu.cn" && c.Value == "sess-partial" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("兜底收集的域级 session 必须记入采纳会话: %v", data.Cookies)
+		t.Fatalf("采纳会话必须保留轮询下发的部分会话: %v", data.Cookies)
+	}
+}
+
+// TestQrRunSkipsEnterAppWithoutPollingParams 固定产品路径：成功轮询 data 未
+// 携带 user_id/flow_type（真机 0a695e8 形状）时，绝不得发送空参数的进应用
+// 请求（该请求曾被服务端以 4401 无效参数拒绝），也不得触发任何兜底跳转。
+func TestQrRunSkipsEnterAppWithoutPollingParams(t *testing.T) {
+	d := newScriptDoer(
+		// init：下发设备 cookie。
+		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`,
+			http.Header{
+				"X-Flow-Key": {"flow-k"},
+				"Set-Cookie": {"passport_web_did=dev-init; Domain=feishu.cn; Path=/; Secure"},
+			}),
+		// 轮询：确认成功；仅 host-only 部分会话，无 user_id/flow_type。
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`,
+			"session=sess-partial; Path=/; Secure; HttpOnly"),
+	)
+	flow := startFlow(t, d)
+	if _, err := flow.Run(context.Background(), auth.QrRunOptions{Pacer: func(context.Context) {}}); err != nil {
+		t.Fatalf("无进应用参数的登录流程失败: %v", err)
+	}
+	// 请求序列必须恰为 init + 轮询：无 /accounts/app、无 start_sync。
+	if got := d.requestCount(); got != 2 {
+		t.Fatalf("缺少进应用参数时不得发送进应用或兜底请求（2 个请求），实际 %d", got)
+	}
+	for i := range d.requestCount() {
+		req, _ := d.requestAt(i)
+		if strings.Contains(req.URL.Path, "/accounts/app") || strings.Contains(req.URL.Path, "start_sync") {
+			t.Fatalf("第 %d 个请求不应到达进应用或兜底端点: %s", i, req.URL)
+		}
 	}
 }
 

@@ -253,6 +253,12 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 	q.pollCarriedUserID = strings.TrimSpace(out.Data.UserID) != "" || strings.TrimSpace(out.Data.StepInfo.UserID) != ""
 	q.pollCarriedFlowType = strings.TrimSpace(out.Data.FlowType) != "" || strings.TrimSpace(out.Data.StepInfo.FlowType) != ""
 	q.pollCarriedLocalURI = strings.TrimSpace(out.Data.LocalLoginURI) != ""
+	// 诊断：成功轮询响应的 data/step_info 键名清单（不含值）。真机 0a695e8
+	// 的成功轮询未携带 user_id/flow_type，键名清单用于判定这些字段是否嵌套
+	// 在解析未覆盖的位置（本流程解析 data 根与 step_info 两层）。
+	if q.hasSessionCookie() || (out.Data.StepInfo.Status != nil && *out.Data.StepInfo.Status == 0) {
+		loginDebugf("轮询形状 data=[%s] step_info=[%s]", debugJSONKeysAt(raw, "data"), debugJSONKeysAt(raw, "data", "step_info"))
+	}
 	if q.hasSessionCookie() {
 		return QrStatusSuccess, nil
 	}
@@ -352,10 +358,15 @@ func (q *QrLogin) Run(ctx context.Context, opts QrRunOptions) (model.SessionData
 				loginDebugf("轮询成功 cookies=%d [%s]", len(cookies), cookieDebugSummary(cookies))
 				loginDebugf("轮询数据 user_id=%t flow_type=%t local_login_uri=%t", q.pollCarriedUserID, q.pollCarriedFlowType, q.pollCarriedLocalURI)
 			}
-			// 官方网页端在轮询成功后还有"进应用"最终化：POST /accounts/app 并
-			// 逐跳跟随 local_login_uri（start_sync）收集升级后的全量会话 cookie。
-			// 跳过该步骤会拿着部分会话去请求 ticket，真机表现为 ticket rejected。
-			q.finalize(ctx)
+			// 官方网页端在轮询成功后执行"进应用"最终化：POST /accounts/app
+			// 请求体携带成功步骤 data 的 user_id/flow_type。轮询未携带参数时
+			// 绝不发送空值请求（真机 0a695e8 曾以 4401 无效参数拒绝），跳过
+			// 并记录脱敏诊断，会话可用性交由校验链路裁决。
+			if q.enterUserID != "" && q.enterFlowType != "" {
+				q.finalize(ctx)
+			} else {
+				loginDebugf("进应用跳过 error=轮询未携带 user_id 或 flow_type")
+			}
 			return q.Session()
 		case QrStatusExpired:
 			if err := q.Refresh(ctx); err != nil {
@@ -392,18 +403,22 @@ func (q *QrLogin) applyQrHeaders(req *http.Request, flowKey string) {
 }
 
 // finalize 在轮询成功后执行官方登录页的"进应用"步骤（extracted JS
-// 58eca31a06.js：enterApp="app" 端点）：
+// 58eca31a06.js：enterApp="app" 端点，gm.preprocess 以成功步骤 data 的
+// user_id/flow_type 构造请求体）：
 //  1. POST {accounts}/accounts/app，body 携带成功轮询 data 的 user_id/flow_type；
 //  2. 响应 data.mode ∈ {redirect,proxy,dual_domain_sync}，data.local_login_uri
-//     指向会话最终化地址；
+//     指向会话最终化地址（含 start_sync 时官方 Wt 函数补齐 redirect_uri）；
 //  3. 手动逐跳 GET（HTTPDoer 不自动跟随 302），每跳收集 Set-Cookie——
 //     这一步把轮询下发的部分会话升级为跨子域全量 cookie（含 swp_csrf_token）。
 //
-// 真机 0a695e8：进应用可能被服务端拒绝（如 code=4401）。任何进应用失败都不
-// 阻塞登录，但必须改走官方 dual_domain_sync 兜底（GET start_sync 并逐跳收集
-// Set-Cookie，startSyncFallback）尽力升级会话——否则 ticket 会拿着部分会话
-// 被拒；校验链路仍是最终裁决者。诊断只输出非秘密事实（字段有无/状态/服务端
-// code/message/键名），绝不输出 cookie 值或带参数完整 URL。
+// 产品路径不存在任何 start_sync 兜底：官方登录页在进应用失败（HTTP 错误、
+// 非 JSON、业务码拒绝、未返回最终化地址）时只报错结束流程，绝不改走
+// dual_domain_sync（extracted JS gm.preprocess 的 catch 分支与 Wt 函数均
+// 证实这一点——Wt 仅改写 enterApp 成功返回的 local_login_uri）。本流程与之
+// 对齐：任何失败只输出脱敏诊断后跳过，会话是否可用由 csrf 补取与
+// ticket/user-info 校验链路裁决（LoginFailure 向 UI 透出脱敏原因）。诊断只
+// 输出非秘密事实（字段有无/状态/服务端 code/message/键名），绝不输出 cookie
+// 值或带参数完整 URL。
 func (q *QrLogin) finalize(ctx context.Context) {
 	if loginDebugEnabled() {
 		loginDebugf("进应用请求 user_id=%t flow_type=%t", q.enterUserID != "", q.enterFlowType != "")
@@ -412,7 +427,6 @@ func (q *QrLogin) finalize(ctx context.Context) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.region.AccountsOrigin()+"/accounts/app", strings.NewReader(body))
 	if err != nil {
 		loginDebugf("进应用跳过 error=构造请求失败")
-		q.startSyncFallback(ctx)
 		return
 	}
 	q.applyQrHeaders(req, q.flowKey)
@@ -423,7 +437,6 @@ func (q *QrLogin) finalize(ctx context.Context) {
 			return
 		}
 		loginDebugf("进应用跳过 error=请求失败")
-		q.startSyncFallback(ctx)
 		return
 	}
 	defer resp.Body.Close()
@@ -431,7 +444,6 @@ func (q *QrLogin) finalize(ctx context.Context) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, qrMaxJSONBytes))
 	if err != nil {
 		loginDebugf("进应用跳过 error=读取响应失败 status=%d", resp.StatusCode)
-		q.startSyncFallback(ctx)
 		return
 	}
 	q.collectCookies(resp, req.URL.Hostname())
@@ -448,7 +460,6 @@ func (q *QrLogin) finalize(ctx context.Context) {
 		if loginDebugEnabled() {
 			loginDebugf("进应用跳过 error=响应非 JSON status=%d content_type=%s body_len=%d 形状=%s", resp.StatusCode, debugSafe(contentType), len(raw), debugRedactedPreview(string(raw), q.jarSecrets()))
 		}
-		q.startSyncFallback(ctx)
 		return
 	}
 	// 服务端两种文本键都出现（msg/message）：取非空者写入诊断。
@@ -463,65 +474,14 @@ func (q *QrLogin) finalize(ctx context.Context) {
 			code = *out.Code
 		}
 		loginDebugf("进应用跳过 error=code %d", code)
-		q.startSyncFallback(ctx)
 		return
 	}
 	uri := strings.TrimSpace(out.Data.LocalLoginURI)
 	if uri == "" {
-		loginDebugf("进应用未返回 local_login_uri，改用 start_sync 兜底 mode=%s", debugSafe(out.Data.Mode))
-		q.startSyncFallback(ctx)
+		loginDebugf("进应用未返回 local_login_uri mode=%s", debugSafe(out.Data.Mode))
 		return
 	}
 	q.followFinalizeHops(ctx, uri)
-}
-
-// startSyncFallback 是进应用失败（被拒、非 JSON、请求/读取失败）或未返回
-// 最终化地址时的官方 dual_domain_sync 兜底：GET
-// /accounts/web/dual_domain/start_sync?redirect_uri=<登录跳转地址>（区域感知）
-// 并逐跳跟随 302 收集 Set-Cookie，尽力把部分会话升级为跨子域全量 cookie。
-// 失败只输出脱敏诊断，不阻塞登录。
-func (q *QrLogin) startSyncFallback(ctx context.Context) {
-	before := len(q.jar)
-	beforeKeys := jarEntryKeys(q.jar)
-	uri := q.region.AccountsOrigin() + "/accounts/web/dual_domain/start_sync?redirect_uri=" + url.QueryEscape(q.region.QrRedirectURI())
-	loginDebugf("进应用失败改用 start_sync 兜底")
-	q.followFinalizeHops(ctx, uri)
-	added := jarAddedEntries(q.jar, beforeKeys)
-	if len(added) > 0 {
-		loginDebugf("start_sync 兜底收集 cookies=%d→%d 新增=[%s]", before, len(q.jar), strings.Join(added, ","))
-	} else {
-		loginDebugf("start_sync 兜底未新增 cookies=%d", before)
-	}
-}
-
-// jarEntryKeys 记录 jar 当前的条目键集合（name+domain+path）。
-func jarEntryKeys(jar map[string]model.StoredCookie) map[string]struct{} {
-	keys := make(map[string]struct{}, len(jar))
-	for _, c := range jar {
-		keys[c.Name+"\x00"+c.Domain+"\x00"+c.Path] = struct{}{}
-	}
-	return keys
-}
-
-// jarAddedEntries 返回 jar 中不在 before 集合里的新增条目（name@domain，
-// 排序去重），供兜底收集诊断；无新增返回空。
-func jarAddedEntries(jar map[string]model.StoredCookie, before map[string]struct{}) []string {
-	seen := map[string]struct{}{}
-	added := make([]string, 0)
-	for _, c := range jar {
-		key := c.Name + "\x00" + c.Domain + "\x00" + c.Path
-		if _, existed := before[key]; existed {
-			continue
-		}
-		entry := c.Name + "@" + c.Domain
-		if _, dup := seen[entry]; dup {
-			continue
-		}
-		seen[entry] = struct{}{}
-		added = append(added, entry)
-	}
-	sort.Strings(added)
-	return added
 }
 
 // ensureRedirectURI 对含 start_sync 的地址补齐 redirect_uri 参数（官方登录页

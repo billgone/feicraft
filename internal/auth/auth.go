@@ -322,6 +322,12 @@ func (s *Service) webHost() string {
 }
 
 // Ticket returns a short-lived gateway ticket. It is never persisted or logged.
+// 信封契约以官方网页客户端为主（extracted JS 539ba521c1.js 的 E 函数：
+// `{device_id,ticket}=await response.json()`，无 code 检查、无 data 包装）：
+// 2xx + JSON 中存在非空 ticket（顶层优先，data 包装同样接受）即成功；
+// 顶层 code 缺失或为 null 不再拒绝（真机 0a695e8 的官方形状响应没有 code）；
+// LarkAgentX 风格 {code,ticket} 保留为兼容形状。仅当 2xx 但任何位置都没有
+// 非空 ticket、顶层 code 明确拒绝（非 0/200）或响应非 JSON 时失败。
 func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, error) {
 	deviceID := strings.TrimSpace(data.DeviceID)
 	if deviceID == "" {
@@ -354,38 +360,30 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 		}
 		return "", fmt.Errorf("decode Feishu validation response: %w", err)
 	}
-	// 官方网页客户端按顶层 {ticket, device_id} 解包（extracted JS
-	// 539ba521c1.js）。真机 0a695e8 观察到可解析但缺少顶层 code/ticket 的
-	// JSON 体：服务端可能以 {"data":{"ticket":...}} 包装，同体二次解码并按
-	// 包装形状兜底接受；顶层 code 明确拒绝（非 0/200）时仍按拒绝处理。
+	// data 包装形状（{"data":{"ticket":...}}）一并解析：信封位置不影响语义，
+	// 顶层优先。官方响应只有顶层 {ticket, device_id}，包装形状是防御分支。
 	var wrapped struct {
 		Data struct {
-			Code   *int   `json:"code"`
 			Ticket string `json:"ticket"`
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(vr.body, &wrapped)
-	flatTicket := strings.TrimSpace(out.Ticket)
-	wrappedTicket := strings.TrimSpace(wrapped.Data.Ticket)
-	flatOK := out.Code != nil && (*out.Code == 0 || *out.Code == 200) && flatTicket != ""
-	topCodeAllows := out.Code == nil || *out.Code == 0 || *out.Code == 200
-	wrappedOK := wrappedTicket != "" && (wrapped.Data.Code == nil || *wrapped.Data.Code == 0 || *wrapped.Data.Code == 200)
-	switch {
-	case flatOK:
-		return flatTicket, nil
-	case wrappedOK && topCodeAllows:
-		loginDebugf("ticket 采纳 data 包装形状")
-		return wrappedTicket, nil
-	}
-	// 服务端拒绝原因写入脱敏诊断（官方协议返回字段，不含凭据；
-	// 控制字符剔除并截断，防止伪造日志行），供真机排障定位。
-	if out.Code != nil {
+	// 顶层 code 明确拒绝（非 0/200）按服务端拒绝处理；缺失或 0/200 均放行
+	// （官方客户端不做 code 检查）。服务端拒绝的 code/message 写入脱敏诊断
+	// （官方协议返回字段，不含凭据；控制字符剔除并截断，防止伪造日志行）。
+	if out.Code != nil && *out.Code != 0 && *out.Code != 200 {
 		loginDebugf("ticket 拒绝 code=%d message=%s", *out.Code, truncateDebugText(out.Message, 200))
-	} else {
-		// 真机 0a695e8 形状：响应缺少 code 或 ticket。键名（含一层子键）
-		// 与体长写入诊断，定位信封差异；绝不输出键值。
-		loginDebugf("ticket 拒绝 error=响应缺少 code 或 ticket keys=[%s] body_len=%d", debugJSONKeySummary(vr.body), len(vr.body))
+		return "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)
 	}
+	if ticket := strings.TrimSpace(out.Ticket); ticket != "" {
+		return ticket, nil
+	}
+	if ticket := strings.TrimSpace(wrapped.Data.Ticket); ticket != "" {
+		return ticket, nil
+	}
+	// 2xx 但任何位置都没有非空 ticket：键名（含一层子键）与体长写入诊断，
+	// 定位信封差异；绝不输出键值。
+	loginDebugf("ticket 拒绝 error=响应缺少 ticket keys=[%s] body_len=%d", debugJSONKeySummary(vr.body), len(vr.body))
 	// 双重 %w：errors.Is 对 ErrInvalidSession 与 ErrTicketRejected 均成立，
 	// 文本与历史链路完全一致。
 	return "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)

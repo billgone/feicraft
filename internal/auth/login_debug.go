@@ -87,7 +87,7 @@ func debugMsg(msg string) string {
 }
 
 // debugJSONKeySummary 列出 JSON 对象的顶层键；对象值再列一层子键。只含键名，
-// 绝不含任何值，供"响应缺少 code 或 ticket"类形状诊断定位信封差异。
+// 绝不含任何值，供"响应缺少 ticket"类形状诊断定位信封差异。
 // 非对象 JSON 返回空串。
 func debugJSONKeySummary(raw []byte) string {
 	var top map[string]json.RawMessage
@@ -106,6 +106,35 @@ func debugJSONKeySummary(raw []byte) string {
 			keys = append(keys, debugSafe(k)+":"+strings.Join(subKeys, ","))
 			continue
 		}
+		keys = append(keys, debugSafe(k))
+	}
+	sort.Strings(keys)
+	return strings.Join(keys, ",")
+}
+
+// debugJSONKeysAt 列出 JSON 中指定路径对象的键名（按名称排序，不含任何值）；
+// 路径缺失或中途不是对象时返回空串。供成功轮询 data/step_info 的键名形状
+// 诊断，用于判定进应用参数是否嵌套在解析未覆盖的位置。
+func debugJSONKeysAt(raw []byte, path ...string) string {
+	var cur map[string]json.RawMessage
+	if json.Unmarshal(raw, &cur) != nil {
+		return ""
+	}
+	for _, p := range path {
+		v, ok := cur[p]
+		if !ok {
+			return ""
+		}
+		// 注意：Unmarshal 到非 nil map 会合并键而不是替换，必须每次用全新
+		// map 承接下一层对象，否则键名清单会混入上一层的键。
+		var next map[string]json.RawMessage
+		if json.Unmarshal(v, &next) != nil {
+			return ""
+		}
+		cur = next
+	}
+	keys := make([]string, 0, len(cur))
+	for k := range cur {
 		keys = append(keys, debugSafe(k))
 	}
 	sort.Strings(keys)

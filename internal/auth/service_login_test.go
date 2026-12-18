@@ -108,13 +108,16 @@ type qrFlowHTTP struct {
 	// dual_domain_sync 与 local_login_uri；start_sync 302 到登录页并在跳转
 	// 响应中把会话升级为域级 session 与 swp_csrf_token。
 	finalize bool
+	// appRequests 记录 /accounts/app 的全部请求次数（不依赖 finalize 开关），
+	// 供"缺少进应用参数时不得发送进应用请求"的断言使用。
+	appRequests int
 	// enterAppRejects 为 true 时 POST /accounts/app 返回 code=4401（真机
-	// 0a695e8 诊断形状"进应用跳过 error=code 4401"）；登录流程必须在进应用
-	// 失败后仍按官方 dual_domain_sync 行为兜底 GET start_sync 升级会话。
+	// 0a695e8 诊断形状）；产品路径不设任何 start_sync 兜底：进应用失败仅
+	// 脱敏诊断后跳过，会话升级交由 csrf 补取与 ticket 校验链路裁决。
 	enterAppRejects bool
 	// ticketNeedsFinalSession 为 true 时 frontier_ticket 只接受携带域级最终
-	// 会话 cookie（sess-final，仅由最终化/start_sync 下发）的请求；携带部分
-	// 会话（sess-partial）时按真机形状拒绝，验证兜底确已升级会话。
+	// 会话 cookie（sess-final，由最终化跳转下发）的请求；携带部分会话
+	// （sess-partial）时按真机形状拒绝。
 	ticketNeedsFinalSession bool
 	// 最终化链路观察：各请求携带的 Cookie 头（非秘密断言用）。
 	appBodies        []string
@@ -129,11 +132,11 @@ type qrFlowHTTP struct {
 	ticketAppID      string
 	ticketCookieHead string
 	// ticketWrapped 为 true 时 frontier_ticket 返回 {"data":{"ticket":...}}
-	// 包装形状（响应缺少顶层 code/ticket 的另一候选解释），验证形状容忍。
+	// 包装形状（信封契约的防御分支）。
 	ticketWrapped bool
-	// ticketNoFields 为 true 时 frontier_ticket 返回缺少 code/ticket 的 JSON
-	//（真机 0a695e8 诊断"响应缺少 code 或 ticket"的复现体），验证严格失败
-	// 与脱敏键诊断。
+	// ticketNoFields 为 true 时 frontier_ticket 返回缺少 ticket 的 JSON
+	//（真机 0a695e8 诊断"响应缺少 ticket"的复现体），验证严格失败与
+	// 脱敏键诊断。
 	ticketNoFields bool
 	// ticketRawBody 非空时 frontier_ticket 返回该原始体（HTML 等非 JSON），
 	// 验证非 JSON 响应的严格失败与形状诊断（含秘密值脱敏）。
@@ -260,14 +263,20 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 			return response(401, `{"code":1}`), nil
 		}
 		return response(200, `{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`), nil
-	case f.finalize && strings.HasSuffix(r.URL.Path, "/accounts/app"):
+	case strings.HasSuffix(r.URL.Path, "/accounts/app"):
+		// 计数不依赖 finalize 开关：缺少进应用参数时流程根本不应到达这里，
+		// appRequests 用来断言"未发送空参数进应用请求"。
 		f.mu.Lock()
+		f.appRequests++
 		f.appBodies = append(f.appBodies, readAllString(r))
 		f.appCookieHeader = r.Header.Get("Cookie")
 		f.mu.Unlock()
 		if f.enterAppRejects {
 			// 真机形状：进应用被服务端以 code=4401 拒绝。
 			return response(200, `{"code":4401,"message":"login flow rejected"}`), nil
+		}
+		if !f.finalize {
+			return response(200, `{}`), nil
 		}
 		appResp := response(200, `{"code":0,"data":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}`)
 		return appResp, nil
@@ -619,74 +628,97 @@ func TestRegionDrivesValidationEndpoints(t *testing.T) {
 	}
 }
 
-// 真机 0a695e8 回归：轮询成功后进应用被服务端拒绝（code=4401）时，登录流程
-// 此前直接跳过最终化，拿着部分会话请求 ticket 即被拒。修复要求：进应用失败
-// 后仍按官方 dual_domain_sync 行为兜底 GET start_sync（携带 redirect_uri），
-// 逐跳收集 Set-Cookie 把部分会话升级为域级全量 cookie，随后 ticket 以最终
-// 会话成功。假链路：轮询 → enterApp(4401) → start_sync(302 下发域级会话)
-// → 最终跳；ticket 只接受 sess-final，任何未升级会话一律拒绝。
-func TestLoginStartSyncFallbackAfterEnterAppRejection(t *testing.T) {
-	fake := &qrFlowHTTP{finalize: true, enterAppRejects: true, ticketNeedsFinalSession: true}
+// 真机 0a695e8 回归（产品路径收紧）：轮询成功后进应用被服务端拒绝
+// （code=4401）时，产品路径不存在任何 start_sync 兜底——官方登录页在进应用
+// 失败时只报错结束，绝不改走 dual_domain_sync。流程必须恰好发送一次进应用
+// 请求（携带成功步骤参数），被拒后跳过最终化、继续 csrf 补取与 ticket 校验
+// （校验链路是最终裁决者）；本测试的假 ticket 接受部分会话，证明链路未被
+// 兜底污染，也不得出现任何 start_sync 请求。
+func TestLoginProceedsWithoutFallbackAfterEnterAppRejection(t *testing.T) {
+	fake := &qrFlowHTTP{finalize: true, enterAppRejects: true}
 	service := newQrService(t, fake, nil)
 	data, err := service.Login(context.Background())
 	if err != nil {
-		t.Fatalf("进应用被拒后 start_sync 兜底必须完成登录: %v", err)
+		t.Fatalf("进应用被拒后登录流程必须继续校验链路: %v", err)
 	}
 	// enterApp 恰好请求一次并被 4401 拒绝。
-	if len(fake.appBodies) != 1 {
-		t.Fatalf("进应用应恰好请求一次，实际 %d 次: %v", len(fake.appBodies), fake.appBodies)
+	if len(fake.appBodies) != 1 || fake.appRequests != 1 {
+		t.Fatalf("进应用应恰好请求一次，实际 %d 次: %v", fake.appRequests, fake.appBodies)
 	}
 	if !strings.Contains(fake.appBodies[0], `"user_id":"ou_final"`) {
 		t.Fatalf("进应用请求体必须携带成功步骤的 user_id: %q", fake.appBodies[0])
 	}
-	// start_sync 兜底必须携带 redirect_uri（官方 Wt 补参行为）。
-	if !strings.Contains(fake.syncQuery, "redirect_uri=https%3A%2F%2Fopen-dev.feishu.cn%2Fnext%2Fmessenger") {
-		t.Fatalf("start_sync 兜底必须补齐 redirect_uri，实际 %q", fake.syncQuery)
+	// 产品路径不得出现任何 start_sync 兜底请求。
+	if fake.syncQuery != "" {
+		t.Fatalf("进应用被拒后不得发送 start_sync 兜底请求，实际 %q", fake.syncQuery)
 	}
-	// 兜底收集的域级最终会话与 csrf 进入采纳会话并持久化。
-	if data.CSRFToken != "csrf-sync" {
-		t.Fatalf("兜底必须补齐 swp_csrf_token，实际 %q", data.CSRFToken)
-	}
-	foundFinal := false
-	for _, c := range data.Cookies {
-		if c.Name == "session" && c.Domain == "feishu.cn" && c.Value == "sess-final" {
-			foundFinal = true
-		}
-	}
-	if !foundFinal {
-		t.Fatalf("兜底收集的域级 session 必须记入采纳会话: %v", data.Cookies)
-	}
-	// ticket 必须以域级最终会话成功（假服务器只接受 sess-final）。
-	if len(fake.ticketSession) == 0 || fake.ticketSession[len(fake.ticketSession)-1] != "sess-final" {
-		t.Fatalf("ticket 必须携带兜底升级的最终会话: %v", fake.ticketSession)
+	// 采纳会话不含任何最终化/兜底升级 cookie；ticket 以轮询部分会话完成。
+	if len(fake.ticketSession) == 0 || fake.ticketSession[len(fake.ticketSession)-1] != "sess-partial" {
+		t.Fatalf("ticket 必须携带轮询部分会话继续校验: %v", fake.ticketSession)
 	}
 	if data.User.ID != "ou_qr" {
-		t.Fatalf("兜底登录身份错误: %+v", data.User)
+		t.Fatalf("登录身份错误: %+v", data.User)
 	}
 }
 
-// ticket 响应形状容忍：官方网页客户端按顶层 {ticket, device_id} 解包，但服务端
-// 可能返回 {"data":{"ticket":...}} 包装形状（真机 0a695e8 诊断"响应缺少 code
-// 或 ticket"的候选解释）。包装形状必须被接受；顶层缺少 code 的扁平形状保持
-// 严格拒绝（既有契约不变）。
-func TestTicketAcceptsDataWrappedShape(t *testing.T) {
-	fake := &qrFlowHTTP{ticketWrapped: true}
+// 缺少进应用参数的轮询（真机 0a695e8 形状）绝不得发送空参数进应用请求：
+// 该请求曾被服务端以 4401 无效参数拒绝（无意义请求）。流程必须跳过进应用、
+// 完成 csrf 补取与 ticket 校验。
+func TestLoginSkipsEnterAppForParamLessPolling(t *testing.T) {
+	fake := &qrFlowHTTP{qrOnlyCookies: true, csrfToken: "tok-csrf-99"}
 	service := newQrService(t, fake, nil)
 	data, err := service.Login(context.Background())
+	if err != nil {
+		t.Fatalf("无进应用参数的真机形状登录必须成功: %v", err)
+	}
+	if fake.appRequests != 0 {
+		t.Fatalf("缺少 user_id/flow_type 时不得发送进应用请求，实际 %d 次", fake.appRequests)
+	}
+	if data.CSRFToken != "tok-csrf-99" {
+		t.Fatalf("csrf 补取必须照常执行: %q", data.CSRFToken)
+	}
+	if data.User.ID != "ou_qr" {
+		t.Fatalf("登录身份错误: %+v", data.User)
+	}
+}
+
+// ticket 信封契约（extracted JS 539ba521c1.js 的 E 函数）：官方客户端按顶层
+// `{ticket, device_id}` 解包，不做 code 检查；`{"data":{"ticket":...}}` 包装
+// 形状同样接受；LarkAgentX 风格 {code, ticket} 保留为兼容形状。顶层缺少
+// code 的扁平形状（真机 0a695e8 实测响应）必须成功，不得再被拒绝。
+func TestTicketAcceptsOfficialAndLegacyEnvelopeShapes(t *testing.T) {
+	// 真机 0a695e8 实测形状：顶层 {device_id, ticket}，无 code。
+	fake := &qrFlowHTTP{}
+	service := newQrService(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "frontier_ticket") {
+			return response(200, `{"device_id":"qr-device","ticket":"top-ticket"}`), nil
+		}
+		return fake.Do(r)
+	}), nil)
+	ticket, err := service.Ticket(context.Background(), validSessionData())
+	if err != nil || ticket != "top-ticket" {
+		t.Fatalf("顶层 {ticket,device_id}（官方形状）必须成功: %v", err)
+	}
+
+	// data 包装形状保持接受。
+	fakeWrapped := &qrFlowHTTP{ticketWrapped: true}
+	serviceWrapped := newQrService(t, fakeWrapped, nil)
+	data, err := serviceWrapped.Login(context.Background())
 	if err != nil {
 		t.Fatalf("data 包装形状的 ticket 响应必须被接受: %v", err)
 	}
 	if data.User.ID != "ou_qr" {
 		t.Fatalf("包装形状登录身份错误: %+v", data.User)
 	}
-	// 扁平形状缺少顶层 code 时仍严格拒绝（不得因容忍放宽契约）。
-	service2 := newQrService(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+
+	// 顶层 code 明确拒绝（非 0/200）仍按拒绝处理。
+	serviceReject := newQrService(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.Contains(r.URL.Path, "frontier_ticket") {
-			return response(200, `{"ticket":"flat-ticket-without-code"}`), nil
+			return response(200, `{"code":9,"message":"session expired"}`), nil
 		}
 		return fake.Do(r)
 	}), nil)
-	if _, err := service2.Ticket(context.Background(), validSessionData()); !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("顶层缺少 code 的扁平 ticket 响应必须严格拒绝: %v", err)
+	if _, err := serviceReject.Ticket(context.Background(), validSessionData()); !errors.Is(err, ErrInvalidSession) {
+		t.Fatalf("顶层明确拒绝码必须拒绝: %v", err)
 	}
 }

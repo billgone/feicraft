@@ -3,9 +3,9 @@ package auth
 // 登录链路脱敏诊断回归（真机 0a695e8 输出驱动）。
 //
 // 真机诊断显示：轮询成功（5 cookie）→ 进应用被拒（code=4401）→ 会话采纳
-// csrf=false → csrf 补取成功 → ticket 响应可解析为 JSON 但缺少顶层 code 与
-// ticket（"响应缺少 code 或 ticket"）。诊断此前缺失三类事实，无法进一步定位：
-//  1. 成功轮询 data 是否携带进应用参数（user_id/flow_type/local_login_uri）；
+// csrf=false → csrf 补取成功 → ticket 响应实为顶层 {device_id,ticket}
+// （官方形状，信封修复后成功）。诊断需要覆盖的非秘密事实：
+//  1. 成功轮询 data/step_info 的键名（判定 user_id/flow_type 是否嵌套存在）；
 //  2. 进应用请求体字段有无与响应 HTTP 状态/code/message；
 //  3. ticket 响应的 HTTP 状态、Content-Type、顶层 JSON 键（或非 JSON 形状）。
 //
@@ -19,8 +19,8 @@ import (
 	"testing"
 )
 
-// 真机形状端到端：进应用 4401 被拒后走 start_sync 兜底，ticket 返回缺少
-// code/ticket 的 JSON。登录按真实结果失败，但诊断必须覆盖每一步的非秘密
+// 真机形状端到端：进应用被 4401 拒绝（无兜底，产品路径跳过），ticket 返回
+// 缺少 ticket 的 JSON。登录按真实结果失败，但诊断必须覆盖每一步的非秘密
 // 形状事实，且不泄露任何凭据值。
 func TestLoginDiagnosticsReproduceRealDeviceShape(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
@@ -39,12 +39,9 @@ func TestLoginDiagnosticsReproduceRealDeviceShape(t *testing.T) {
 		// 进应用响应 HTTP 状态 + 服务端 code/message（非秘密值）。
 		"进应用响应 status=200 code=4401 msg=login flow rejected",
 		"进应用跳过 error=code 4401",
-		// 进应用失败后的 start_sync 兜底与 cookie 收集。
-		"进应用失败改用 start_sync 兜底",
-		"start_sync 兜底收集 cookies=",
-		// ticket 响应形状：状态、Content-Type、体长与顶层键（不含值）。
+		// 产品路径：进应用失败后不存在任何 start_sync 兜底请求。
 		"ticket 响应 status=200 content_type=application/json body_len=",
-		"ticket 拒绝 error=响应缺少 code 或 ticket keys=[",
+		"ticket 拒绝 error=响应缺少 ticket keys=[",
 		"message",
 		"data:reason",
 	} {
@@ -52,16 +49,17 @@ func TestLoginDiagnosticsReproduceRealDeviceShape(t *testing.T) {
 			t.Fatalf("诊断输出缺少标记 %q:\n%s", marker, out)
 		}
 	}
-	// 绝不出现 cookie 值或设备标识值。
-	for _, secret := range []string{"sess-partial", "sess-final", "sess-qr-50chars", "qr-device-did-19char"} {
-		if strings.Contains(out, secret) {
-			t.Fatalf("诊断输出泄露秘密值片段 %q:\n%s", secret, out)
+	// 绝不出现兜底请求、cookie 值或设备标识值。
+	for _, forbidden := range []string{"start_sync", "兜底", "sess-partial", "sess-final", "sess-qr-50chars", "qr-device-did-19char"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("诊断输出出现禁止内容 %q（兜底已删除或泄露秘密）:\n%s", forbidden, out)
 		}
 	}
 }
 
-// 成功轮询 data 的进应用参数有无必须进入诊断（布尔）：真机 4401 的候选根因
-// 是成功轮询未携带 user_id/flow_type，导致进应用请求体为空值。
+// 成功轮询 data 的进应用参数有无必须进入诊断（布尔），并附带 data/step_info
+// 的键名清单：真机 4401 的根因是成功轮询未携带 user_id/flow_type，键名清单
+// 用于判定这些字段是否嵌套在解析未覆盖的位置。
 func TestLoginDebugLogsPollingEnterAppFieldPresence(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
 	buf := captureLoginDebug(t)
@@ -72,8 +70,13 @@ func TestLoginDebugLogsPollingEnterAppFieldPresence(t *testing.T) {
 	if _, err := service.Login(context.Background()); err != nil {
 		t.Fatalf("登录失败: %v", err)
 	}
-	if out := buf.String(); !strings.Contains(out, "轮询数据 user_id=true flow_type=true local_login_uri=false") {
+	out := buf.String()
+	if !strings.Contains(out, "轮询数据 user_id=true flow_type=true local_login_uri=false") {
 		t.Fatalf("诊断应记录成功轮询的进应用参数有无:\n%s", out)
+	}
+	// 键名清单：data 含 user_id/flow_type（键名不含值），step_info 含 status。
+	if !strings.Contains(out, "轮询形状 data=[flow_type,next_step,step_info,user_id] step_info=[status]") {
+		t.Fatalf("诊断应记录成功轮询 data/step_info 的键名清单:\n%s", out)
 	}
 
 	// 真机 5aa183e 形状：成功轮询 data 无 user_id/flow_type（仅 cookie）。
@@ -83,8 +86,12 @@ func TestLoginDebugLogsPollingEnterAppFieldPresence(t *testing.T) {
 	if _, err := service2.Login(context.Background()); err != nil {
 		t.Fatalf("登录失败: %v", err)
 	}
-	if out := buf2.String(); !strings.Contains(out, "轮询数据 user_id=false flow_type=false local_login_uri=false") {
-		t.Fatalf("诊断应记录无进应用参数的轮询形状:\n%s", out)
+	out2 := buf2.String()
+	if !strings.Contains(out2, "轮询数据 user_id=false flow_type=false local_login_uri=false") {
+		t.Fatalf("诊断应记录无进应用参数的轮询形状:\n%s", out2)
+	}
+	if !strings.Contains(out2, "轮询形状 data=[next_step,step_info] step_info=[status]") {
+		t.Fatalf("诊断应记录无进应用参数轮询的键名清单:\n%s", out2)
 	}
 }
 

@@ -125,17 +125,27 @@ func TestValidateRejectsSessionWithoutUsableCookieBeforeHTTP(t *testing.T) {
 	}
 }
 
-func TestTicketRequiresExplicitSuccessAndNonBlankTicket(t *testing.T) {
+// ticket 信封契约以官方网页客户端为主（extracted JS 539ba521c1.js：
+// `{device_id,ticket}=await response.json()`，无 code 检查、无 data 包装）：
+// 2xx + JSON 中存在非空 ticket（顶层优先，data 包装同样接受）即成功；
+// 顶层 code 缺失或为 null 不再拒绝；LarkAgentX 风格 {code,ticket} 保留为
+// 兼容形状。仅当 2xx 但任何位置都没有非空 ticket、顶层 code 明确拒绝
+// （非 0/200）或响应非 JSON 时失败。
+func TestTicketParsesOfficialEnvelopeContract(t *testing.T) {
 	tests := []struct {
 		name    string
 		body    string
 		wantErr bool
 	}{
-		{"code zero", `{"code":0,"ticket":"synthetic-ticket"}`, false},
-		{"code 200", `{"code":200,"ticket":"synthetic-ticket"}`, false},
-		{"missing code", `{"ticket":"synthetic-ticket"}`, true},
-		{"null code", `{"code":null,"ticket":"synthetic-ticket"}`, true},
+		{"official top level", `{"device_id":"synthetic-device","ticket":"synthetic-ticket"}`, false},
+		{"top level without code", `{"ticket":"synthetic-ticket"}`, false},
+		{"null code", `{"code":null,"ticket":"synthetic-ticket"}`, false},
+		{"data wrapped", `{"data":{"device_id":"synthetic-device","ticket":"synthetic-ticket"}}`, false},
+		{"legacy code zero", `{"code":0,"ticket":"synthetic-ticket"}`, false},
+		{"legacy code 200", `{"code":200,"ticket":"synthetic-ticket"}`, false},
 		{"blank ticket", `{"code":0,"ticket":"   "}`, true},
+		{"explicit rejection", `{"code":9,"message":"session expired"}`, true},
+		{"no ticket anywhere", `{"message":"denied","data":{"reason":"expired"}}`, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
