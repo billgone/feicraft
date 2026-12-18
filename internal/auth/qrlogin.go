@@ -100,8 +100,8 @@ type qrEnterApp struct {
 	localURIKind    string
 }
 
-// UnmarshalJSON 同时接受官方 singular 与真机复数字段；只接受字符串或字符串数组，
-// 对象、数字、null 与混合数组均为固定脱敏错误。
+// UnmarshalJSON 同时接受官方 singular 与真机复数字段。null 表示缺失，由 mode
+// 分支决定该字段是否必需；非 null 错误类型与混合数组均为固定脱敏错误。
 func (s *qrEnterApp) UnmarshalJSON(raw []byte) error {
 	var wire struct {
 		Mode      string          `json:"mode"`
@@ -117,29 +117,41 @@ func (s *qrEnterApp) UnmarshalJSON(raw []byte) error {
 	s.crossCandidates, s.crossURIKind, s.crossURIsKind, s.crossURIsCount = nil, "missing", "missing", 0
 	s.localURIKind = "missing"
 	if len(wire.LocalURI) != 0 {
-		value, err := uriStringField(wire.LocalURI, "local_login_uri")
-		if err != nil {
-			return err
+		if string(wire.LocalURI) == "null" {
+			s.localURIKind = "null"
+		} else {
+			value, err := uriStringField(wire.LocalURI, "local_login_uri")
+			if err != nil {
+				return err
+			}
+			s.LocalURI, s.localURIKind = value, "string"
 		}
-		s.LocalURI, s.localURIKind = value, "string"
 	}
 	if len(wire.CrossURI) != 0 {
-		value, err := crossURIString(wire.CrossURI)
-		if err != nil {
-			return err
-		}
-		s.CrossURI, s.crossURIKind = value, "string"
-		if value != "" {
-			s.crossCandidates = append(s.crossCandidates, value)
+		if string(wire.CrossURI) == "null" {
+			s.crossURIKind = "null"
+		} else {
+			value, err := crossURIString(wire.CrossURI)
+			if err != nil {
+				return err
+			}
+			s.CrossURI, s.crossURIKind = value, "string"
+			if value != "" {
+				s.crossCandidates = append(s.crossCandidates, value)
+			}
 		}
 	}
 	if len(wire.CrossURIs) != 0 {
-		values, kind, err := crossURIList(wire.CrossURIs)
-		if err != nil {
-			return err
+		if string(wire.CrossURIs) == "null" {
+			s.crossURIsKind = "null"
+		} else {
+			values, kind, err := crossURIList(wire.CrossURIs)
+			if err != nil {
+				return err
+			}
+			s.crossCandidates = append(s.crossCandidates, values...)
+			s.crossURIsKind, s.crossURIsCount = kind, len(values)
 		}
-		s.crossCandidates = append(s.crossCandidates, values...)
-		s.crossURIsKind, s.crossURIsCount = kind, len(values)
 	}
 	return nil
 }

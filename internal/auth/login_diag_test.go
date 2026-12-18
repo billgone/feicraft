@@ -53,6 +53,15 @@ func TestCrossLoginURIShapeDiagnosticsNeverLeakValues(t *testing.T) {
 			t.Fatalf("地址形状诊断泄露秘密 %q: %s", forbidden, out)
 		}
 	}
+	nullBuf := captureLoginDebug(t)
+	nullStep := &qrEnterApp{Mode: "redirect", crossURIKind: "string", crossURIsKind: "null", localURIKind: "null"}
+	q.logCrossURIShape(nullStep)
+	nullOut := nullBuf.String()
+	for _, marker := range []string{"cross_login_uris=null", "local_login_uri=null"} {
+		if !strings.Contains(nullOut, marker) {
+			t.Fatalf("null 类型必须记录为 null: %s", nullOut)
+		}
+	}
 }
 
 // 登录诊断开关只关闭 login-debug 组件，不关闭应用其他日志。

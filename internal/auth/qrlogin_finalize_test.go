@@ -162,6 +162,47 @@ func TestQrRedirectAcceptsCrossLoginURIsVariantDeterministically(t *testing.T) {
 	}
 }
 
+func TestQrFinalizationTreatsNullUnusedFieldsAsMissing(t *testing.T) {
+	tests := []struct {
+		name, mode, fields string
+		wantErr            bool
+		wantPath           string
+	}{
+		{"redirect 忽略 local null 且使用 singular", "redirect", `"local_login_uri":null,"cross_login_uri":"` + crossURI + `"`, false, "/accounts/web/dual_domain/finish"},
+		{"redirect 忽略 local null 且使用 plural", "redirect", `"local_login_uri":null,"cross_login_uris":["` + crossURI + `"]`, false, "/accounts/web/dual_domain/finish"},
+		{"dual 忽略 cross null", "dual_domain_sync", `"local_login_uri":"` + localURI + `","cross_login_uri":null`, false, "/accounts/web/dual_domain/start_sync"},
+		{"dual 忽略 plural null", "dual_domain_sync", `"local_login_uri":"` + localURI + `","cross_login_uris":null`, false, "/accounts/web/dual_domain/start_sync"},
+		{"proxy local null 失败", "proxy", `"local_login_uri":null,"cross_login_uri":"` + crossURI + `"`, true, ""},
+		{"redirect cross null 失败", "redirect", `"cross_login_uri":null`, true, ""},
+		{"redirect plural null 失败", "redirect", `"cross_login_uris":null`, true, ""},
+		{"redirect local 非 null 错误类型仍失败", "redirect", `"local_login_uri":123,"cross_login_uri":"` + crossURI + `"`, true, ""},
+		{"dual cross 非 null 错误类型仍失败", "dual_domain_sync", `"local_login_uri":"` + localURI + `","cross_login_uri":123`, true, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0,"mode":"` + tt.mode + `",` + tt.fields + `}}}`
+			d := newScriptDoer(initResponse(), pollingResponse(body, "session=sess-partial; Path=/; Secure"))
+			if !tt.wantErr {
+				d.responses = append(d.responses, jsonResponse(200, `{}`, nil))
+			}
+			data, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{})
+			if tt.wantErr {
+				if err == nil || !errors.Is(err, auth.ErrQrFlowAborted) || len(data.Cookies) != 0 {
+					t.Fatalf("模式必需地址缺失或类型非法必须失败: data=%+v err=%v", data, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, _ := d.requestAt(2)
+			if req.URL.Path != tt.wantPath {
+				t.Fatalf("最终化路径=%s，期望 %s", req.URL.Path, tt.wantPath)
+			}
+		})
+	}
+}
+
 func TestQrDualDomainSyncPreservesExistingRedirectURI(t *testing.T) {
 	uri := localURI + "&redirect_uri=https%3A%2F%2Fopen-dev.feishu.cn%2Fexisting"
 	d := newScriptDoer(initResponse(), enterAppPoll("dual_domain_sync", uri, crossURI), jsonResponse(200, `{}`, nil))
