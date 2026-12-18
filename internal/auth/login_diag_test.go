@@ -103,6 +103,22 @@ func TestCrossURISelectionDiagnosticsOnlyIncludeHostsAndCategories(t *testing.T)
 	}
 }
 
+func TestFinalizeTargetDiagnosticsDoNotLeakURI(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
+	buf := captureLoginDebug(t)
+	q := &QrLogin{region: DefaultRegion()}
+	q.logFinalizeTarget("local", "/accounts/web/dual_domain/start_sync?token=hidden")
+	out := buf.String()
+	if !strings.Contains(out, "target=local host=accounts.feishu.cn") {
+		t.Fatalf("缺少正式目标诊断: %s", out)
+	}
+	for _, forbidden := range []string{"https://", "/accounts/", "token=", "hidden"} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("目标诊断泄露 URI: %s", out)
+		}
+	}
+}
+
 // 登录诊断开关只关闭 login-debug 组件，不关闭应用其他日志。
 func TestLoginDebugSwitchDoesNotDisableApplicationLogging(t *testing.T) {
 	t.Setenv("FEICRAFT_LOGIN_DEBUG", "0")

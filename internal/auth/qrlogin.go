@@ -438,7 +438,7 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 		step.Mode = strings.TrimSpace(step.Mode)
 		step.LocalURI = strings.TrimSpace(step.LocalURI)
 		q.logCrossURIShape(&step)
-		if step.Mode == "redirect" || step.Mode == "proxy" {
+		if (step.Mode == "redirect" || step.Mode == "proxy") && (step.CrossURI != "" || len(step.crossCandidates) > 0) {
 			if err := q.resolveCrossURI(&step); err != nil {
 				return 0, err
 			}
@@ -594,23 +594,27 @@ func (q *QrLogin) finalize(ctx context.Context) error {
 			return err
 		}
 	}
-	var uris []string
+	var uris, targets []string
 	switch step.Mode {
 	case "redirect":
-		if step.CrossURI == "" {
-			return finalizeError("redirect 缺少 cross_login_uri")
+		// 官方 redirect else 把 localLoginUri 交给宿主；原生宿主消费该地址。
+		if step.CrossURI != "" {
+			uris, targets = []string{step.CrossURI}, []string{"cross"}
+		} else if step.LocalURI != "" {
+			uris, targets = []string{step.LocalURI}, []string{"local"}
+		} else {
+			return finalizeError("redirect 缺少 cross_login_uri 与 local_login_uri")
 		}
-		uris = []string{step.CrossURI}
 	case "proxy":
 		if step.LocalURI == "" || step.CrossURI == "" {
 			return finalizeError("proxy 缺少 local_login_uri 或 cross_login_uri")
 		}
-		uris = []string{step.LocalURI, step.CrossURI}
+		uris, targets = []string{step.LocalURI, step.CrossURI}, []string{"local", "cross"}
 	case "dual_domain_sync":
 		if step.LocalURI == "" {
 			return finalizeError("dual_domain_sync 缺少 local_login_uri")
 		}
-		uris = []string{step.LocalURI}
+		uris, targets = []string{step.LocalURI}, []string{"local"}
 	default:
 		return finalizeError("未知最终化 mode")
 	}
@@ -622,12 +626,28 @@ func (q *QrLogin) finalize(ctx context.Context) error {
 				return err
 			}
 		}
+		q.logFinalizeTarget(targets[i], uri)
 		if err := q.followFinalizeHops(ctx, uri); err != nil {
 			return err
 		}
-		loginDebugf("最终化跳转链完成 mode=%s chain=%d", step.Mode, i+1)
+		loginDebugf("最终化跳转链完成 mode=%s target=%s chain=%d", step.Mode, targets[i], i+1)
 	}
 	return nil
+}
+
+// logFinalizeTarget 只记录正式路由目标与解析后的主机，不记录 URI、路径或 query。
+func (q *QrLogin) logFinalizeTarget(target, raw string) {
+	host := "unparsed"
+	base, err := url.Parse(q.region.AccountsOrigin())
+	if err == nil {
+		if u, parseErr := url.Parse(raw); parseErr == nil {
+			u = base.ResolveReference(u)
+			if u.Hostname() != "" {
+				host = strings.ToLower(u.Hostname())
+			}
+		}
+	}
+	loginDebugf("最终化目标 target=%s host=%s", target, host)
 }
 
 func safeFinalizeMode(mode string) string {
@@ -705,7 +725,7 @@ func (q *QrLogin) requestEnterApp(ctx context.Context, step *qrEnterApp) error {
 	step.crossURIKind, step.crossURIsKind, step.crossURIsCount = selected.crossURIKind, selected.crossURIsKind, selected.crossURIsCount
 	step.localURIKind = selected.localURIKind
 	q.logCrossURIShape(&selected)
-	if step.Mode == "redirect" || step.Mode == "proxy" {
+	if (step.Mode == "redirect" || step.Mode == "proxy") && (step.CrossURI != "" || len(step.crossCandidates) > 0) {
 		if err := q.resolveCrossURI(step); err != nil {
 			return err
 		}
