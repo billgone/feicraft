@@ -309,9 +309,12 @@ func TestInstallHydratesDatabaseWindowAndLoadsOnlyNetworkGaps(t *testing.T) {
 	if !reflect.DeepEqual(historyCall.positions, []int32{11}) {
 		t.Fatalf("网络历史应只请求数据库缺口: %v", historyCall.positions)
 	}
+	// 加载更早必须有可见效果：窗口向上增长到 251（200 + 数据库页 50 条，
+	// om_11 缺口使页面跨到 position 10），首条从 position 61 前移到 10，
+	// 而不是把更早消息裁掉保持原窗口。
 	log = controller.ChatMessages("oc_group")
-	if len(log) != 200 || log[0].Position != 61 || !controller.State().CanLoadEarlier {
-		t.Fatalf("数据库分页合并不正确: len=%d first=%d canLoad=%v", len(log), log[0].Position, controller.State().CanLoadEarlier)
+	if len(log) != 251 || log[0].Position != 10 || !controller.State().CanLoadEarlier {
+		t.Fatalf("更早加载必须可见: len=%d first=%d canLoad=%v", len(log), log[0].Position, controller.State().CanLoadEarlier)
 	}
 	if _, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_hist_11"); err != nil || !ok {
 		t.Fatalf("网络缺口未持久化: ok=%v err=%v", ok, err)
@@ -334,6 +337,12 @@ func TestInstallHydratesDatabaseWindowAndLoadsOnlyNetworkGaps(t *testing.T) {
 	case call := <-chat.history:
 		t.Fatalf("无缺口时再次请求网络历史: %+v", call)
 	default:
+	}
+	// 第二次加载到会话起点：窗口 260（om_010 已在首次页面内，去重后 +9），
+	// 首条 position 1，无更早消息。
+	log = controller.ChatMessages("oc_group")
+	if len(log) != 260 || log[0].Position != 1 || controller.State().CanLoadEarlier {
+		t.Fatalf("第二次更早加载错误: len=%d first=%d canLoad=%v", len(log), log[0].Position, controller.State().CanLoadEarlier)
 	}
 	all, err := messageStore.Messages(ctx, "ou_self", "oc_group", 0, total+1)
 	if err != nil || len(all) != total {

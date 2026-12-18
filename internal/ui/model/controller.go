@@ -117,8 +117,19 @@ type chatRecord struct {
 	hasEarlier bool
 	// historyBefore 是独立于展示窗口的数据库分页游标，避免满 200 条时重复取同一页。
 	historyBefore int64
+	// windowLimit 是本会话的显示窗口上限。默认 200；用户加载更早消息后
+	// 向上增长（锚点在最新一端），实时消息按该上限滑动裁剪。
+	windowLimit int
 	// sentIDs 在无存储兼容模式下抑制发送回显。
 	sentIDs map[string]struct{}
+}
+
+// limit 返回本会话当前生效的显示窗口上限；零值回退默认 200。
+func (r *chatRecord) limit() int {
+	if r.windowLimit <= 0 {
+		return maxChatLogLines
+	}
+	return r.windowLimit
 }
 
 // Controller serializes session and presentation transitions. Network work runs
@@ -311,11 +322,11 @@ func (c *Controller) touchChatLocked(id string) {
 	c.chatOrder = append([]string{id}, c.chatOrder...)
 }
 
-// appendBounded 追加一行并裁剪到 maxChatLogLines。
-func appendBounded(lines []string, line string) []string {
+// appendBounded 追加一行并裁剪到 limit。
+func appendBounded(lines []string, line string, limit int) []string {
 	lines = append(lines, line)
-	if len(lines) > maxChatLogLines {
-		lines = lines[len(lines)-maxChatLogLines:]
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
 	}
 	return lines
 }
@@ -352,7 +363,9 @@ func earliestPosition(messages []coremodel.Message) int32 {
 	return earliest
 }
 
-func mergeMessages(batches ...[]coremodel.Message) []coremodel.Message {
+// mergeMessages 合并去重并按 (position, message_id) 稳定排序；limit>0 时
+// 只保留最新 limit 条，limit<=0 表示不裁剪（用于加载更早的窗口增长）。
+func mergeMessages(limit int, batches ...[]coremodel.Message) []coremodel.Message {
 	merged := make([]coremodel.Message, 0)
 	seen := make(map[string]struct{})
 	for _, batch := range batches {
@@ -374,8 +387,8 @@ func mergeMessages(batches ...[]coremodel.Message) []coremodel.Message {
 		}
 		return merged[i].Position < merged[j].Position
 	})
-	if len(merged) > maxChatLogLines {
-		merged = merged[len(merged)-maxChatLogLines:]
+	if limit > 0 && len(merged) > limit {
+		merged = merged[len(merged)-limit:]
 	}
 	return merged
 }
@@ -814,7 +827,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	}
 	for _, message := range inserted {
 		rec := c.chatLocked(message.ChatID)
-		rec.log = mergeMessages(rec.log, []coremodel.Message{message})
+		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
 		rebuildChatLines(rec, accountID)
 		rec.lastMessage = message.Text
 		rec.atMe = message.AtMe
@@ -923,10 +936,10 @@ func (c *Controller) consume(client Client) {
 					rec.chatType = stored.ChatType
 				}
 				rec.log = append(rec.log, stored)
-				if len(rec.log) > maxChatLogLines {
-					rec.log = rec.log[len(rec.log)-maxChatLogLines:]
+				if len(rec.log) > rec.limit() {
+					rec.log = rec.log[len(rec.log)-rec.limit():]
 				}
-				rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, false))
+				rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, false), rec.limit())
 				rec.lastMessage = stored.Text
 				rec.atMe = stored.AtMe
 				c.touchChatLocked(stored.ChatID)
@@ -1150,8 +1163,11 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 		c.mu.Unlock()
 		return context.Canceled
 	}
-	merged := mergeMessages(dbMessages, networkMessages, rec.log)
+	merged := mergeMessages(0, dbMessages, networkMessages, rec.log)
 	rec.log = merged
+	// 锚点增长窗口：加载更早必须可见，窗口上限随合并结果向上扩大；
+	// 实时消息此后按新上限滑动裁剪，内存仍受本地库内容约束。
+	rec.windowLimit = len(merged)
 	rebuildChatLines(rec, accountID)
 	if c.store != nil {
 		rec.hasEarlier = hasMore
@@ -1437,10 +1453,10 @@ func (c *Controller) Send(ctx context.Context) error {
 	}
 	if !found {
 		rec.log = append(rec.log, stored)
-		if len(rec.log) > maxChatLogLines {
-			rec.log = rec.log[len(rec.log)-maxChatLogLines:]
+		if len(rec.log) > rec.limit() {
+			rec.log = rec.log[len(rec.log)-rec.limit():]
 		}
-		rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, true))
+		rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, true), rec.limit())
 	}
 	rec.lastMessage = stored.Text
 	rec.atMe = false
