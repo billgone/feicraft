@@ -90,8 +90,8 @@ func TestValidateFiltersCookiesBeforeRequests(t *testing.T) {
 		if strings.Contains(req.URL.Path, "frontier_ticket") {
 			return response(200, `{"code":0,"ticket":"synthetic-ticket"}`), nil
 		}
-		if strings.HasSuffix(req.URL.Path, "/messenger/") {
-			return response(200, `<script>appKey: "synthetic-app"; teaAppId: "161471"</script>`), nil
+		if strings.HasSuffix(req.URL.Path, "/settings/v3/") {
+			return response(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"synthetic-app"}}}`), nil
 		}
 		return response(200, `{"code":0,"data":{"user":{"id":"ou_synthetic"}}}`), nil
 	}), Now: func() time.Time { return time.Unix(1000, 0) }})
@@ -332,10 +332,10 @@ func TestLocalHTTPServerEndToEndQrLoginRestoreAndSignOut(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"code":0,"data":{"user":{"id":"ou_synthetic","name":"Synthetic User"}}}`)
-		case strings.HasSuffix(r.URL.Path, "/messenger/"):
+		case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
 			gatewayCalls.Add(1)
-			w.Header().Set("Content-Type", "text/html")
-			fmt.Fprint(w, `<script>appKey: "synthetic-app"; teaAppId: "161471"</script>`)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"synthetic-app"}}}`)
 		default:
 			http.NotFound(w, r)
 		}

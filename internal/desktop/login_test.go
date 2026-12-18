@@ -127,6 +127,9 @@ type scriptQrHTTP struct {
 	emptyRedirect      bool
 	navigationRequests int
 	gatewayHTML        string
+	settingsBody       string
+	settingsStatus     int
+	messengerCalls     int
 	finalizeGate       chan struct{}
 	finalizeStarted    chan struct{}
 }
@@ -204,13 +207,24 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"ticket":"t"}`))
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`))
-	case strings.HasSuffix(r.URL.Path, "/messenger/"):
-		resp.Header.Set("Content-Type", "text/html")
-		body := f.gatewayHTML
-		if body == "" {
-			body = `<script>appKey: "qr-app"; teaAppId: "161471"</script>`
+	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
+		status := f.settingsStatus
+		if status == 0 {
+			status = 200
 		}
+		body := f.settingsBody
+		if body == "" {
+			body = `{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`
+		}
+		resp.StatusCode = status
+		resp.Header.Set("Content-Type", "application/json")
 		resp.Body = io.NopCloser(strings.NewReader(body))
+	case strings.HasSuffix(r.URL.Path, "/messenger/"):
+		f.mu.Lock()
+		f.messengerCalls++
+		f.mu.Unlock()
+		resp.StatusCode = 500
+		resp.Body = io.NopCloser(strings.NewReader(`messenger must not be called`))
 	default:
 		f.mu.Lock()
 		f.navigationRequests++
@@ -434,8 +448,8 @@ func TestDesktopQrLoginDoesNotShowSuccessBeforeFinalizationCompletes(t *testing.
 }
 
 // 网关身份缺失必须终止登录，不能显示成功、关窗或保存半登录凭据。
-func TestDesktopQrLoginGatewayIdentityFailureKeepsWindowFailed(t *testing.T) {
-	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, gatewayHTML: "<html>login required</html>", finalizeGate: make(chan struct{}), finalizeStarted: make(chan struct{})}
+func TestDesktopQrLoginSettingsFailureKeepsWindowFailed(t *testing.T) {
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, settingsBody: `{"data":{}}`, finalizeGate: make(chan struct{}), finalizeStarted: make(chan struct{})}
 	factory, capture := captureFactory()
 	vault := &memoryVault{}
 	a, err := New(Options{Vault: vault, HTTP: script, LoginManualPacing: true, NewLoginWindow: factory})
@@ -458,11 +472,17 @@ func TestDesktopQrLoginGatewayIdentityFailureKeepsWindowFailed(t *testing.T) {
 	}
 	close(script.finalizeGate)
 	if err := waitLoginDone(t, errCh); err == nil {
-		t.Fatal("网关身份缺失必须失败")
+		t.Fatal("settings 身份缺失必须失败")
 	}
 	waitLoginPhase(t, tester, session, app.LoginFailed, nil)
 	if tester.HasText("登录成功") || capture.wasClosed() || vault.value != nil {
-		t.Fatal("网关身份缺失时不得显示成功、关窗或保存凭据")
+		t.Fatal("settings 身份缺失时不得显示成功、关窗或保存凭据")
+	}
+	script.mu.Lock()
+	messengerCalls := script.messengerCalls
+	script.mu.Unlock()
+	if messengerCalls != 0 {
+		t.Fatalf("settings 失败不得访问 messenger，实际 %d 次", messengerCalls)
 	}
 }
 

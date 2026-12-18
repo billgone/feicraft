@@ -21,7 +21,7 @@ func DefaultRegion() Region { return Regions["feishu"] }
 // Regions 列出全部受支持的区域。
 var Regions = map[string]Region{
 	"feishu": {Name: "feishu", Label: "飞书", Domain: "feishu.cn", WebAppID: "161471"},
-	"lark":   {Name: "lark", Label: "Lark", Domain: "larksuite.com", WebAppID: "161471"},
+	"lark":   {Name: "lark", Label: "Lark", Domain: "larksuite.com", WebAppID: "166462"},
 }
 
 // RegionByName 按名称解析区域；未知名称返回简体中文错误并列出可选项。
@@ -41,6 +41,9 @@ func (r Region) QrRedirectURI() string { return "https://open-dev." + r.Domain +
 
 // WebOrigin 返回网页端信使的来源地址。
 func (r Region) WebOrigin() string { return "https://open-dev." + r.Domain }
+
+// APIOrigin 返回网页 API 主机，用于官方 settings/v3 等配置请求。
+func (r Region) APIOrigin() string { return "https://internal-api-lark-api." + r.Domain }
 
 // TicketURL 返回网关票据接口地址。
 func (r Region) TicketURL() string {

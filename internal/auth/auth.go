@@ -34,6 +34,10 @@ const (
 
 	// qrPollInterval 是生产环境的轮询间隔；测试通过注入 Pacer 消除真实等待。
 	qrPollInterval = 2 * time.Second
+	// gatewaySettingsVersion 取自所检查官方资产 getLarkVersion()=7.65.2。
+	gatewaySettingsVersion = "7.65.2"
+	// gatewaySettingsTag 取自同资产 SettingsService 默认 tag/fgTag。
+	gatewaySettingsTag = "passportWeb"
 	// loginTimeout 是无 session 时的轮询截止时间。
 	loginTimeout = 180 * time.Second
 )
@@ -478,48 +482,55 @@ func (s *Service) UserInfo(ctx context.Context, data model.SessionData) (model.U
 	return out.Data.User, nil
 }
 
-// gatewayIdentity 从信使 HTML 读取完整网关身份；页面形状、状态或区域不匹配
-// 均返回固定脱敏错误，绝不使用默认 appKey 或默认 WebAppID 掩盖缺失。
+// gatewayIdentity 从官方 settings/v3 读取公共客户端 appKey；appId 由品牌配置。
+// 不访问 messenger、不发送 cookie/ticket/用户标识、不使用默认 appKey。
 func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (string, string, error) {
+	appKeyRE := regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	if strings.TrimSpace(data.AppKey) != "" && strings.TrimSpace(data.WebAppID) != "" {
-		if strings.TrimSpace(data.WebAppID) != s.region.WebAppID {
-			loginDebugf("网关身份校验失败 app_key=%t tea_app_id_match=%t", true, false)
+		appKey, webAppID := strings.TrimSpace(data.AppKey), strings.TrimSpace(data.WebAppID)
+		if webAppID != s.region.WebAppID || !appKeyRE.MatchString(appKey) {
+			loginDebugf("网关身份校验失败 app_key=%t app_key_len=%d web_app_id_match=%t", appKey != "", len(appKey), webAppID == s.region.WebAppID)
 			return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 		}
-		return strings.TrimSpace(data.AppKey), strings.TrimSpace(data.WebAppID), nil
+		return appKey, webAppID, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.region.MessengerPageURL(), nil)
+	query := url.Values{
+		"platform": {"web"}, "app_id": {s.region.WebAppID}, "version": {gatewaySettingsVersion},
+		"tags": {gatewaySettingsTag}, "fg_tags": {gatewaySettingsTag},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.region.APIOrigin()+"/settings/v3/?"+query.Encode(), nil)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
-	s.applyWebHeaders(req, data, s.region.MessengerPageURL())
 	resp, err := s.http.Do(req)
 	if err != nil {
-		loginDebugf("网关页面 status=0 content_type=missing body_len=0 app_key=false tea_app_id=false")
+		loginDebugf("网关配置 status=0 content_type=missing body_len=0 app_key=false app_key_len=0")
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
 	defer resp.Body.Close()
 	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJSONBytes))
-	loginDebugf("网关页面 status=%d content_type=%s body_len=%d app_key=false tea_app_id=false", resp.StatusCode, debugSafe(contentType), len(body))
-	if readErr != nil || resp.StatusCode != http.StatusOK || contentType != "text/html" {
+	loginDebugf("网关配置 status=%d content_type=%s body_len=%d app_key=false app_key_len=0", resp.StatusCode, debugSafe(contentType), len(body))
+	if readErr != nil || resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
-	appKeyRE := regexp.MustCompile(`appKey\s*:\s*["']([A-Za-z0-9_-]+)["']`)
-	webAppRE := regexp.MustCompile(`teaAppId["']?\s*:\s*["']?([0-9]+)`)
-	var appKey, webAppID string
-	if m := appKeyRE.FindSubmatch(body); len(m) == 2 {
-		appKey = string(m[1])
+	var out struct {
+		Data struct {
+			ClientFrontierConfig struct {
+				LarkFrontierAppKey string `json:"lark_frontier_app_key"`
+			} `json:"client_frontier_config"`
+		} `json:"data"`
 	}
-	if m := webAppRE.FindSubmatch(body); len(m) == 2 {
-		webAppID = string(m[1])
-	}
-	matched := appKey != "" && webAppID != "" && webAppID == s.region.WebAppID
-	loginDebugf("网关身份形状 app_key=%t app_key_len=%d tea_app_id=%t tea_app_id_match=%t", appKey != "", len(appKey), webAppID != "", webAppID != "" && webAppID == s.region.WebAppID)
-	if !matched {
+	if err := json.Unmarshal(body, &out); err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
-	return appKey, webAppID, nil
+	appKey := strings.TrimSpace(out.Data.ClientFrontierConfig.LarkFrontierAppKey)
+	valid := appKey != "" && appKeyRE.MatchString(appKey)
+	loginDebugf("网关配置形状 app_key=%t app_key_len=%d web_app_id=%t", valid, len(appKey), s.region.WebAppID != "")
+	if !valid {
+		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
+	}
+	return appKey, s.region.WebAppID, nil
 }
 
 func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, referer string) {

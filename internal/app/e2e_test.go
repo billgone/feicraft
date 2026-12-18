@@ -178,8 +178,7 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		}})
 	})
 	mux.HandleFunc("/next/messenger", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<script>appKey: "fake-app"; teaAppId: "161471"</script>`)
+		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("/suite/passport/frontier_ticket/", func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("local_device_id"); got != "fake-device" {
@@ -190,9 +189,8 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 	mux.HandleFunc("/accounts/web/user", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user": map[string]string{"id": "ou_self", "name": "Test User"}}})
 	})
-	mux.HandleFunc("/messenger/", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, `<script>var config = {appKey:"fake-app", teaAppId:"161471"};</script>`)
+	mux.HandleFunc("/settings/v3/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"data": map[string]any{"client_frontier_config": map[string]any{"lark_frontier_app_key": "fake-app"}}})
 	})
 	mux.HandleFunc("/im/gateway/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {

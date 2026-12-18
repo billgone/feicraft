@@ -1,78 +1,168 @@
 package auth
 
-// 网关身份缺失必须使校验与登录失败，不能保存半登录凭据。
+// 网关身份必须来自官方 settings/v3；不得访问 messenger 或使用默认 appKey。
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
 
-type gatewayOverrideHTTP struct {
+type settingsOverrideHTTP struct {
 	HTTPDoer
-	status      int
-	contentType string
-	body        string
+	status         int
+	contentType    string
+	body           string
+	settingsCalls  int
+	messengerCalls int
+	lastSettings   *http.Request
 }
 
-func (f gatewayOverrideHTTP) Do(req *http.Request) (*http.Response, error) {
-	if strings.HasSuffix(req.URL.Path, "/messenger/") {
+func (f *settingsOverrideHTTP) Do(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/settings/v3/") {
+		f.settingsCalls++
+		f.lastSettings = req
 		resp := response(f.status, f.body)
 		resp.Header.Set("Content-Type", f.contentType)
 		return resp, nil
+	}
+	if strings.HasSuffix(req.URL.Path, "/messenger/") {
+		f.messengerCalls++
+		return response(500, `messenger must not be called`), nil
 	}
 	return f.HTTPDoer.Do(req)
 }
 
 func gatewaySessionData() model.SessionData {
+	return gatewaySessionDataForRegion(DefaultRegion())
+}
+
+func gatewaySessionDataForRegion(region Region) model.SessionData {
+	domain := "." + region.Domain
 	return model.SessionData{
 		DeviceID: "synthetic-device",
 		Cookies: []model.StoredCookie{
-			{Name: "session", Value: "synthetic-session", Domain: ".feishu.cn", Path: "/", Secure: true},
-			{Name: "passport_web_did", Value: "synthetic-device", Domain: ".feishu.cn", Path: "/"},
+			{Name: "session", Value: "synthetic-session", Domain: domain, Path: "/", Secure: true},
+			{Name: "passport_web_did", Value: "synthetic-device", Domain: domain, Path: "/"},
 		},
 	}
 }
 
-func TestValidateRequiresCompleteMatchingGatewayIdentity(t *testing.T) {
+func TestGatewayIdentityUsesOfficialSettingsRequestShape(t *testing.T) {
 	tests := []struct {
-		name, contentType, body string
-		status                  int
+		region Region
+		appID  string
+		host   string
 	}{
-		{"缺 appKey", "text/html", `<script>teaAppId: "161471"</script>`, 200},
-		{"缺 teaAppId", "text/html", `<script>appKey: "qr-app"</script>`, 200},
-		{"teaAppId 不匹配", "text/html", `<script>appKey: "qr-app"; teaAppId: "999"</script>`, 200},
-		{"非 HTML", "application/json", `{"appKey":"qr-app","teaAppId":"161471"}`, 200},
-		{"HTTP 错误", "text/html", `<script>appKey: "qr-app"; teaAppId: "161471"</script>`, 500},
+		{DefaultRegion(), "161471", "internal-api-lark-api.feishu.cn"},
+		{Regions["lark"], "166462", "internal-api-lark-api.larksuite.com"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fake := gatewayOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: tt.status, contentType: tt.contentType, body: tt.body}
-			service := newQrService(t, fake, nil)
-			data, err := service.Validate(context.Background(), gatewaySessionData())
-			if err == nil || !errors.Is(err, ErrInvalidSession) {
-				t.Fatalf("网关身份不完整必须失败: data=%+v err=%v", data, err)
+		t.Run(tt.region.Name, func(t *testing.T) {
+			fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`}
+			service := newQrService(t, fake, func(o *Options) { o.Region = tt.region })
+			data, err := service.Validate(context.Background(), gatewaySessionDataForRegion(tt.region))
+			if err != nil {
+				t.Fatal(err)
 			}
-			if data.AppKey != "" || data.WebAppID != "" {
-				t.Fatalf("失败结果不得携带部分网关身份: %+v", data)
+			if data.AppKey != "cli_test_123" || data.WebAppID != tt.appID {
+				t.Fatalf("网关身份错误: app_key=%q web_app_id=%q", data.AppKey, data.WebAppID)
+			}
+			if fake.settingsCalls != 1 || fake.messengerCalls != 0 || fake.lastSettings == nil {
+				t.Fatalf("必须只调用 settings/v3: settings=%d messenger=%d", fake.settingsCalls, fake.messengerCalls)
+			}
+			req := fake.lastSettings
+			if req.Method != http.MethodGet || req.URL.Host != tt.host || req.URL.Path != "/settings/v3/" {
+				t.Fatalf("settings 请求形状错误: %s %s", req.Method, req.URL)
+			}
+			wantQuery := url.Values{
+				"platform": {"web"}, "app_id": {tt.appID}, "version": {"7.65.2"},
+				"tags": {"passportWeb"}, "fg_tags": {"passportWeb"},
+			}
+			if req.URL.Query().Encode() != wantQuery.Encode() {
+				t.Fatalf("settings query=%q，期望 %q", req.URL.Query().Encode(), wantQuery.Encode())
+			}
+			for _, key := range []string{"user_brand", "user_unit", "device_id", "app", "action", "locale", "app_channel"} {
+				if req.URL.Query().Has(key) {
+					t.Fatalf("settings 不得发送未证实参数 %s", key)
+				}
+			}
+			for _, header := range []string{"Cookie", "X-Csrf-Token", "X-App-Id", "X-Appid", "Origin", "Referer"} {
+				if req.Header.Get(header) != "" {
+					t.Fatalf("settings 不得发送凭据或额外网页头 %s", header)
+				}
 			}
 		})
 	}
 }
 
-func TestLoginAndRestoreFailClosedWhenGatewayIdentityMissing(t *testing.T) {
-	fake := gatewayOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "text/html", body: `<html>login required</html>`}
+func TestGatewayIdentityRejectsInvalidSettingsResponses(t *testing.T) {
+	tests := []struct {
+		name, contentType, body string
+		status                  int
+	}{
+		{"缺 data", "application/json", `{}`, 200},
+		{"缺 client_frontier_config", "application/json", `{"data":{}}`, 200},
+		{"缺 appKey", "application/json", `{"data":{"client_frontier_config":{}}}`, 200},
+		{"空 appKey", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":""}}}`, 200},
+		{"非法 appKey 字符", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":"bad key"}}}`, 200},
+		{"appKey 数字", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":123}}}`, 200},
+		{"appKey null", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":null}}}`, 200},
+		{"非 JSON", "text/html", `<html>login required</html>`, 200},
+		{"HTTP 错误", "application/json", `{"data":{"client_frontier_config":{"lark_frontier_app_key":"cli_test_123"}}}`, 500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: tt.status, contentType: tt.contentType, body: tt.body}
+			service := newQrService(t, fake, nil)
+			data, err := service.Validate(context.Background(), gatewaySessionData())
+			if err == nil || !errors.Is(err, ErrInvalidSession) || !errors.Is(err, ErrGatewayIdentity) {
+				t.Fatalf("非法 settings 响应必须类型化失败: data=%+v err=%v", data, err)
+			}
+			if data.AppKey != "" || data.WebAppID != "" {
+				t.Fatalf("失败结果不得携带部分网关身份: %+v", data)
+			}
+			if fake.messengerCalls != 0 {
+				t.Fatal("settings 失败不得回退 messenger")
+			}
+		})
+	}
+}
+
+func TestGatewayIdentityDiagnosticsDoNotLeakAppKey(t *testing.T) {
+	t.Setenv("FEICRAFT_LOGIN_DEBUG", "1")
+	buf := captureLoginDebug(t)
+	secret := "cli_super_secret_value"
+	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"data":{"client_frontier_config":{"lark_frontier_app_key":"` + secret + `"}}}`}
+	service := newQrService(t, fake, nil)
+	if _, err := service.Validate(context.Background(), gatewaySessionData()); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, marker := range []string{"status=200", "content_type=application/json", "body_len=", "app_key=true", "app_key_len="} {
+		if !strings.Contains(out, marker) {
+			t.Fatalf("缺少 settings 安全诊断 %q: %s", marker, out)
+		}
+	}
+	if strings.Contains(out, secret) {
+		t.Fatalf("settings 诊断泄露 appKey: %s", out)
+	}
+}
+
+func TestLoginAndRestoreFailClosedWhenSettingsIdentityMissing(t *testing.T) {
+	fake := &settingsOverrideHTTP{HTTPDoer: &qrFlowHTTP{}, status: 200, contentType: "application/json", body: `{"data":{}}`}
 	vault := &memoryVault{}
 	service := newQrService(t, fake, func(o *Options) { o.Vault = vault })
 	if _, err := service.Login(context.Background()); err == nil || !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("网关身份缺失时登录必须失败: %v", err)
+		t.Fatalf("settings 身份缺失时登录必须失败: %v", err)
 	}
 	if vault.value != nil {
-		t.Fatal("网关身份缺失时不得保存半登录凭据")
+		t.Fatal("settings 身份缺失时不得保存半登录凭据")
 	}
 
 	raw, err := EncodeCredentials(gatewaySessionData())
@@ -81,6 +171,6 @@ func TestLoginAndRestoreFailClosedWhenGatewayIdentityMissing(t *testing.T) {
 	}
 	vault.value = raw
 	if _, err := service.Restore(context.Background()); err == nil || !errors.Is(err, ErrInvalidSession) {
-		t.Fatalf("恢复时网关身份缺失必须失败: %v", err)
+		t.Fatalf("恢复时 settings 身份缺失必须失败: %v", err)
 	}
 }

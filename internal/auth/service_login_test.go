@@ -70,13 +70,17 @@ func (f *scriptedQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		return response(200, `{"code":0,"ticket":"qr-ticket"}`), nil
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
 		return response(200, `{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`), nil
+	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
+		return response(200, `{}`), nil
+	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
+		return response(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`), nil
 	default:
-		return response(200, `<script>appKey: "qr-app"; teaAppId: "161471"</script>`), nil
+		return response(500, `unexpected request`), nil
 	}
 }
 
 // qrFlowHTTP 模拟完整的二维码登录与校验链路：init → polling（下发 session cookie）→
-// ticket → user-info → messenger 页面。记录关键请求供断言使用。
+// ticket → user-info → settings/v3。记录关键请求供断言使用。
 type qrFlowHTTP struct {
 	mu              sync.Mutex
 	ticketDeviceIDs []string
@@ -318,8 +322,12 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		csrfResp := response(200, `{}`)
 		csrfResp.Header.Add("Set-Cookie", "swp_csrf_token="+f.csrfToken+"; Domain=feishu.cn; Path=/; Secure")
 		return csrfResp, nil
+	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
+		return response(200, `{}`), nil
+	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
+		return response(200, `{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`), nil
 	default:
-		return response(200, `<script>appKey: "qr-app"; teaAppId: "161471"</script>`), nil
+		return response(500, `unexpected request`), nil
 	}
 }
 

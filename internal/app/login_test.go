@@ -222,8 +222,12 @@ func (f *sessionQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		resp.Body = stringBody(`{"code":0,"ticket":"t"}`)
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
 		resp.Body = stringBody(`{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`)
+	case strings.HasSuffix(r.URL.Path, "/next/messenger"):
+		resp.Body = stringBody(`{}`)
+	case strings.HasSuffix(r.URL.Path, "/settings/v3/"):
+		resp.Body = stringBody(`{"data":{"client_frontier_config":{"lark_frontier_app_key":"qr-app"}}}`)
 	default:
-		resp.Body = stringBody(`<script>appKey: "qr-app"; teaAppId: "161471"</script>`)
+		resp.Body = stringBody(`unexpected request`)
 	}
 	return resp, nil
 }

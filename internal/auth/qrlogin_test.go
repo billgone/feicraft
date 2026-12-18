@@ -110,7 +110,7 @@ func TestRegionByNameCoversFeishuAndLark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lark 区域解析失败: %v", err)
 	}
-	if lark.Domain != "larksuite.com" || lark.WebAppID != "161471" {
+	if lark.Domain != "larksuite.com" || lark.WebAppID != "166462" {
 		t.Fatalf("lark 区域字段错误: %+v", lark)
 	}
 	if lark.AccountsOrigin() != "https://accounts.larksuite.com" ||
