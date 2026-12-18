@@ -118,6 +118,9 @@ type scriptQrHTTP struct {
 	inits    int
 	polls    int
 	initGate chan struct{}
+	// hostOnlySuccess 模拟真机确认成功那次轮询：Set-Cookie 不带 Domain 属性，
+	// 且 next_step 跳出 qr_login_polling（服务端结束流程信号）。
+	hostOnlySuccess bool
 }
 
 func pickScript[T any](seq []T, i int) T {
@@ -162,12 +165,18 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		f.polls++
 		f.mu.Unlock()
 		st := pickScript(f.statuses, i)
-		if st == 0 {
+		nextStep := "qr_login_polling"
+		if st == 0 && f.hostOnlySuccess {
+			nextStep = "qr_login_success"
+			resp.Header.Add("Set-Cookie", "session=s; Path=/; Secure; HttpOnly")
+			resp.Header.Add("Set-Cookie", "passport_web_did=d; Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "swp_csrf_token=c; Path=/; Secure")
+		} else if st == 0 {
 			resp.Header.Add("Set-Cookie", "session=s; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
 			resp.Header.Add("Set-Cookie", "passport_web_did=d; Domain=.feishu.cn; Path=/; Secure")
 			resp.Header.Add("Set-Cookie", "swp_csrf_token=c; Domain=.feishu.cn; Path=/; Secure")
 		}
-		resp.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":%d}}}`, st)))
+		resp.Body = io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":{"status":%d}}}`, nextStep, st)))
 	case strings.Contains(r.URL.Path, "frontier_ticket"):
 		resp.Body = io.NopCloser(strings.NewReader(`{"code":0,"ticket":"t"}`))
 	case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):
@@ -259,6 +268,51 @@ func TestDesktopQrLoginWindowShowsScanRefreshAndSignsIn(t *testing.T) {
 	}
 	if got := script.initCount(); got != 2 {
 		t.Fatalf("init 次数 = %d，期望 2（含一次过期刷新）", got)
+	}
+}
+
+// 真机时序回归（用户反馈：手机确认成功后桌面停留在扫码窗口）：
+// 确认成功那次轮询携带 host-only session cookie 且 next_step 跳出轮询步骤时，
+// 登录窗口必须自动关闭，控制器进入已登录状态并持久化凭据。
+func TestDesktopQrLoginRealDeviceResponseShapeSignsIn(t *testing.T) {
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 2, 0}, hostOnlySuccess: true}
+	factory, capture := captureFactory()
+	vault := &memoryVault{}
+	a, err := New(Options{
+		Vault:             vault,
+		HTTP:              script,
+		LoginManualPacing: true,
+		NewLoginWindow:    factory,
+	})
+	if err != nil {
+		t.Fatalf("桌面装配失败: %v", err)
+	}
+	defer a.Controller().Close()
+
+	errCh := startLogin(a)
+	session := waitCapturedSession(t, capture)
+	tester := ui.NewTesterWith(app.LoginView(session), 380, 560, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	waitLoginPhase(t, tester, session, app.LoginWaitingScan, nil)
+	session.Poll() // 已扫码待确认
+	waitLoginPhase(t, tester, session, app.LoginScanned, nil)
+	session.Poll() // 手机确认成功：host-only session + next_step 跳出
+
+	if err := waitLoginDone(t, errCh); err != nil {
+		t.Fatalf("真机形状的确认成功必须完成登录: %v", err)
+	}
+	waitLoginPhase(t, tester, session, app.LoginSuccess, nil)
+	state := a.Controller().State()
+	if !state.SignedIn || state.Identity != "QR User" {
+		t.Fatalf("登录后控制器状态错误: %+v", state)
+	}
+	if vault.setKey != auth.CredentialKey || vault.value == nil {
+		t.Fatal("登录凭据未写入注入的凭据库")
+	}
+	if !capture.wasClosed() {
+		t.Fatal("登录成功后登录窗口未自动关闭")
 	}
 }
 

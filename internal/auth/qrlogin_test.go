@@ -263,6 +263,77 @@ func TestQrPollSucceedsWhenSessionCookieArrives(t *testing.T) {
 	}
 }
 
+// 真机时序回归：用户在手机上确认后，成功那一次轮询响应同时携带
+// host-only（无 Domain 属性）的 session cookie 与跳出轮询步骤的 next_step。
+// 网页端行为参考（refer/LarkAgentX/larkx/auth.py:213）在 next_step 变化时结束
+// 等待循环；会话 cookie 由同一响应的 Set-Cookie 下发。两层信号必须同时被识别，
+// 否则桌面登录窗口停留在“已扫码待确认/登录失败”，不会自动进入已登录状态。
+func TestQrPollSucceedsWithHostOnlySessionCookieAndFlowEnd(t *testing.T) {
+	d := newScriptDoer(
+		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`, http.Header{"X-Flow-Key": {"k"}}),
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_success","step_info":{"status":0}}}`,
+			"session=sess-real; Path=/; Secure; HttpOnly",
+			"passport_web_did=did-real; Path=/; Secure",
+			"swp_csrf_token=csrf-real; Path=/; Secure"),
+	)
+	flow := startFlow(t, d)
+	ctx := context.Background()
+	if _, err := flow.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := flow.Poll(ctx); err != nil || got != auth.QrStatusSuccess {
+		t.Fatalf("确认成功轮询（host-only session + next_step 跳出）应判成功，实际 %v, %v", got, err)
+	}
+	data, err := flow.Session()
+	if err != nil {
+		t.Fatalf("成功后应能收集会话: %v", err)
+	}
+	var session, did, csrf *model.StoredCookie
+	for i := range data.Cookies {
+		switch data.Cookies[i].Name {
+		case "session":
+			session = &data.Cookies[i]
+		case "passport_web_did":
+			did = &data.Cookies[i]
+		case "swp_csrf_token":
+			csrf = &data.Cookies[i]
+		}
+	}
+	if session == nil || session.Value != "sess-real" {
+		t.Fatalf("session cookie 未收集: %+v", data.Cookies)
+	}
+	// RFC 6265：无 Domain 属性的 cookie 是请求主机（accounts.feishu.cn）的
+	// host-only cookie；收集层必须记录主机归属，否则无法通过凭据形状校验。
+	if session.Domain != "accounts.feishu.cn" {
+		t.Fatalf("host-only cookie 应归一化到请求主机，实际 %q", session.Domain)
+	}
+	if did == nil || did.Domain != "accounts.feishu.cn" || data.DeviceID != "did-real" {
+		t.Fatalf("设备 cookie 应可按 accounts 主机读出: %+v, %q", did, data.DeviceID)
+	}
+	if csrf == nil || data.CSRFToken != "csrf-real" {
+		t.Fatalf("CSRF cookie 应按 accounts 主机读出: %+v, %q", csrf, data.CSRFToken)
+	}
+}
+
+// 保护用例：流程跳出轮询步骤但始终没有 session cookie 属于协议异常，
+// 不得误判为成功。
+func TestQrPollFlowEndWithoutSessionCookieIsError(t *testing.T) {
+	d := newScriptDoer(
+		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`, http.Header{"X-Flow-Key": {"k"}}),
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_success","step_info":{"status":0}}}`),
+	)
+	flow := startFlow(t, d)
+	ctx := context.Background()
+	if _, err := flow.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := flow.Poll(ctx); err != nil || got != auth.QrStatusError {
+		t.Fatalf("无 session 的流程结束应判协议错误，实际 %v, %v", got, err)
+	}
+}
+
 func TestQrPollMapsCanceledErrorAndExpired(t *testing.T) {
 	for i, want := range []auth.QrPollStatus{auth.QrStatusCanceled, auth.QrStatusError, auth.QrStatusExpired} {
 		d := newScriptDoer(

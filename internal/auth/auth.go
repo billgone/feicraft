@@ -345,7 +345,7 @@ func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, ref
 		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Value) == "" || (!c.Expires.IsZero() && !c.Expires.After(now)) {
 			continue
 		}
-		if !CookieAppliesToHost(c.Domain, u.Hostname()) || !cookiePathMatches(c.Path, u.Path) {
+		if !CookieAppliesToWebHost(c.Domain, u.Hostname()) || !cookiePathMatches(c.Path, u.Path) {
 			continue
 		}
 		if c.Secure && u.Scheme != "https" {
@@ -497,7 +497,7 @@ func sanitizeSession(data model.SessionData, now time.Time) (model.SessionData, 
 
 func cookieValueForPath(cookies []model.StoredCookie, name, host, requestPath string) string {
 	for _, c := range cookies {
-		if c.Name == name && c.Value != "" && CookieAppliesToHost(c.Domain, host) && cookiePathMatches(c.Path, requestPath) {
+		if c.Name == name && c.Value != "" && CookieAppliesToWebHost(c.Domain, host) && cookiePathMatches(c.Path, requestPath) {
 			return c.Value
 		}
 	}

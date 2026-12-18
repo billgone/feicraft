@@ -73,11 +73,20 @@ func (f *scriptedQrHTTP) Do(r *http.Request) (*http.Response, error) {
 // qrFlowHTTP 模拟完整的二维码登录与校验链路：init → polling（下发 session cookie）→
 // ticket → user-info → messenger 页面。记录关键请求供断言使用。
 type qrFlowHTTP struct {
+	mu              sync.Mutex
 	ticketDeviceIDs []string
 	pollFlowKeys    []string
 	initBodies      []string
 	cookieDomain    string // 会话 cookie 域名；默认 .feishu.cn，lark 场景用 .larksuite.com
 	omitDevice      bool   // 省略设备/CSRF cookie，验证随机本地设备标识回退
+	// hostOnly 为 true 时 Set-Cookie 不带 Domain 属性（RFC 6265 host-only），
+	// 模拟真机轮询成功响应的 cookie 形状。
+	hostOnly bool
+	// flowEnd 为 true 时成功轮询响应把 next_step 跳出 qr_login_polling，
+	// 且前置有 pollsBeforeEnd 次“已扫码待确认”，模拟真机确认成功时序。
+	flowEnd        bool
+	pollsBeforeEnd int
+	ticketSession  []string // ticket 请求携带的 session cookie 值（空串表示未携带）
 }
 
 func (f *qrFlowHTTP) domain() string {
@@ -87,25 +96,51 @@ func (f *qrFlowHTTP) domain() string {
 	return ".feishu.cn"
 }
 
+func (f *qrFlowHTTP) cookieAttribute() string {
+	if f.hostOnly {
+		return ""
+	}
+	return " Domain=" + f.domain() + ";"
+}
+
 func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/init"):
 		body := readAllString(r)
+		f.mu.Lock()
 		f.initBodies = append(f.initBodies, body)
+		f.mu.Unlock()
 		resp := response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"qr-token"}}}`)
 		resp.Header.Set("X-Flow-Key", "qr-flow-key")
 		return resp, nil
 	case strings.HasSuffix(r.URL.Path, "/accounts/qrlogin/polling"):
+		f.mu.Lock()
 		f.pollFlowKeys = append(f.pollFlowKeys, r.Header.Get("X-Flow-Key"))
-		resp := response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`)
-		resp.Header.Add("Set-Cookie", "session=qr-session; Domain="+f.domain()+"; Path=/; Secure; HttpOnly")
+		polls := len(f.pollFlowKeys)
+		f.mu.Unlock()
+		if f.flowEnd && polls <= f.pollsBeforeEnd {
+			return response(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`), nil
+		}
+		nextStep := "qr_login_polling"
+		if f.flowEnd {
+			nextStep = "qr_login_success"
+		}
+		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":{"status":0}}}`, nextStep))
+		resp.Header.Add("Set-Cookie", "session=qr-session;"+f.cookieAttribute()+" Path=/; Secure; HttpOnly")
 		if !f.omitDevice {
-			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device; Domain="+f.domain()+"; Path=/; Secure")
-			resp.Header.Add("Set-Cookie", "swp_csrf_token=qr-csrf; Domain="+f.domain()+"; Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device;"+f.cookieAttribute()+" Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "swp_csrf_token=qr-csrf;"+f.cookieAttribute()+" Path=/; Secure")
 		}
 		return resp, nil
 	case strings.Contains(r.URL.Path, "frontier_ticket"):
+		f.mu.Lock()
 		f.ticketDeviceIDs = append(f.ticketDeviceIDs, r.URL.Query().Get("local_device_id"))
+		if cookie, err := r.Cookie("session"); err == nil {
+			f.ticketSession = append(f.ticketSession, cookie.Value)
+		} else {
+			f.ticketSession = append(f.ticketSession, "")
+		}
+		f.mu.Unlock()
 		if r.URL.Query().Get("local_device_id") == "" {
 			return response(401, `{"code":1}`), nil
 		}
@@ -180,6 +215,32 @@ func TestLoginRunsQrFlowValidatesAndStores(t *testing.T) {
 	}
 	if len(fake.initBodies) != 1 || !strings.Contains(fake.initBodies[0], "open-dev.feishu.cn/next/messenger") {
 		t.Fatalf("init 请求体错误: %q", fake.initBodies)
+	}
+	if vault.value == nil || vault.setKey != CredentialKey {
+		t.Fatal("登录成功后凭据未写入凭据库")
+	}
+}
+
+// 真机时序回归（用户反馈：手机确认成功后桌面停留在扫码窗口）：
+// 成功轮询响应携带 host-only session cookie 且 next_step 跳出轮询步骤时，
+// 完整链路（轮询判成功 → ticket/user-info 携带会话 cookie → 凭据入库）必须打通。
+func TestLoginSucceedsWithRealDevicePollingShape(t *testing.T) {
+	fake := &qrFlowHTTP{hostOnly: true, flowEnd: true, pollsBeforeEnd: 2}
+	vault := &memoryVault{}
+	service, err := New(Options{Vault: vault, HTTP: fake})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 注入空等待，消除真实轮询间隔（测试确定性规范）。
+	data, err := service.LoginWithHooks(context.Background(), LoginRunOptions{Pace: func(context.Context) {}})
+	if err != nil {
+		t.Fatalf("真机形状的轮询成功响应必须完成登录: %v", err)
+	}
+	if data.User.ID != "ou_qr" || data.DeviceID != "qr-device" {
+		t.Fatalf("登录身份派生错误: %+v", data.User)
+	}
+	if len(fake.ticketSession) == 0 || fake.ticketSession[0] != "qr-session" {
+		t.Fatalf("ticket 校验必须携带 session cookie，实际 %v", fake.ticketSession)
 	}
 	if vault.value == nil || vault.setKey != CredentialKey {
 		t.Fatal("登录成功后凭据未写入凭据库")
