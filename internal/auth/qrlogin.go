@@ -603,7 +603,10 @@ func (q *QrLogin) finalize(ctx context.Context) error {
 		} else if step.LocalURI != "" {
 			uris, targets = []string{step.LocalURI}, []string{"local"}
 		} else {
-			return finalizeError("redirect 缺少 cross_login_uri 与 local_login_uri")
+			// 官方 redirect else 仍调用 onLoginSuccess，并将空 URI 交给宿主。
+			// 原生宿主不做导航，后续由 Session 与完整校验决定成败。
+			q.logFinalizeTarget("none", "")
+			return nil
 		}
 	case "proxy":
 		if step.LocalURI == "" || step.CrossURI == "" {
@@ -638,12 +641,16 @@ func (q *QrLogin) finalize(ctx context.Context) error {
 // logFinalizeTarget 只记录正式路由目标与解析后的主机，不记录 URI、路径或 query。
 func (q *QrLogin) logFinalizeTarget(target, raw string) {
 	host := "unparsed"
-	base, err := url.Parse(q.region.AccountsOrigin())
-	if err == nil {
-		if u, parseErr := url.Parse(raw); parseErr == nil {
-			u = base.ResolveReference(u)
-			if u.Hostname() != "" {
-				host = strings.ToLower(u.Hostname())
+	if target == "none" {
+		host = "none"
+	} else {
+		base, err := url.Parse(q.region.AccountsOrigin())
+		if err == nil {
+			if u, parseErr := url.Parse(raw); parseErr == nil {
+				u = base.ResolveReference(u)
+				if u.Hostname() != "" {
+					host = strings.ToLower(u.Hostname())
+				}
 			}
 		}
 	}

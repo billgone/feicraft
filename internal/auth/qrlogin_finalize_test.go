@@ -136,7 +136,6 @@ func TestQrCrossURISelectionUsesPolicyThenWebOriginTieBreak(t *testing.T) {
 		{"plural 多个但 WebOrigin 唯一", `"cross_login_uris":["` + accountsCross + `","` + crossURI + `","` + openCross + `"]`, crossURI, false},
 		{"plural 多个无 WebOrigin 歧义", `"cross_login_uris":["` + accountsCross + `","` + openCross + `"]`, "", true},
 		{"非法主机", `"cross_login_uri":"https://evil.test/secret"`, "", true},
-		{"空 singular", `"cross_login_uri":""`, "", true},
 		{"相对 cross", `"cross_login_uri":"/accounts/web/cross?token=hidden"`, "https://accounts.feishu.cn/accounts/web/cross?token=hidden", false},
 		{"越界协议相对", `"cross_login_uri":"//evil.test/secret"`, "", true},
 		{"非法 scheme", `"cross_login_uri":"javascript:alert(1)"`, "", true},
@@ -166,6 +165,41 @@ func TestQrCrossURISelectionUsesPolicyThenWebOriginTieBreak(t *testing.T) {
 	}
 }
 
+func TestQrRedirectEmptyURIsSkipNavigationButRequireSession(t *testing.T) {
+	fields := []string{
+		`"cross_login_uri":"","local_login_uri":""`,
+		`"cross_login_uri":null,"local_login_uri":null`,
+		``,
+	}
+	for _, field := range fields {
+		stepInfo := `{"status":0,"mode":"redirect"`
+		if field != "" {
+			stepInfo += "," + field
+		}
+		stepInfo += "}"
+		body := `{"code":0,"data":{"next_step":"enter_app","step_info":` + stepInfo + `}}`
+		d := newScriptDoer(initResponse(), pollingResponse(body, "session=sess-partial; Path=/; Secure; HttpOnly"))
+		data, err := startFlow(t, d).Run(context.Background(), auth.QrRunOptions{})
+		if err != nil {
+			t.Fatalf("空 redirect 应继续会话校验: %v", err)
+		}
+		if d.requestCount() != 2 {
+			t.Fatalf("空 redirect 不得发送最终化 GET，请求数=%d", d.requestCount())
+		}
+		if len(data.Cookies) == 0 || data.Cookies[0].Value != "sess-partial" {
+			t.Fatalf("空 redirect 应返回轮询会话: %+v", data.Cookies)
+		}
+
+		noSession := newScriptDoer(initResponse(), pollingResponse(body))
+		if _, err := startFlow(t, noSession).Run(context.Background(), auth.QrRunOptions{}); err == nil {
+			t.Fatal("空 redirect 无 session 仍必须失败")
+		}
+		if noSession.requestCount() != 2 {
+			t.Fatalf("无 session 时也不得发送最终化 GET，请求数=%d", noSession.requestCount())
+		}
+	}
+}
+
 func TestQrRedirectWithoutCrossConsumesLocalAsOfficialHostBranch(t *testing.T) {
 	tests := []struct {
 		name, fields string
@@ -180,9 +214,6 @@ func TestQrRedirectWithoutCrossConsumesLocalAsOfficialHostBranch(t *testing.T) {
 		{"local 越界主机", `"cross_login_uri":"","local_login_uri":"https://evil.test/secret"`, true, "", ""},
 		{"local 非 HTTPS", `"cross_login_uri":"","local_login_uri":"http://accounts.feishu.cn/secret"`, true, "", ""},
 		{"local 越界协议相对", `"cross_login_uri":"","local_login_uri":"//evil.test/secret"`, true, "", ""},
-		{"cross 与 local 均空", `"cross_login_uri":"","local_login_uri":""`, true, "", ""},
-		{"cross null 且 local null", `"cross_login_uri":null,"local_login_uri":null`, true, "", ""},
-		{"cross 缺失且 local 缺失", ``, true, "", ""},
 		{"plural 歧义不得回退 local", `"cross_login_uris":["` + crossURI + `","https://open-dev.feishu.cn/other"],"local_login_uri":"` + localURI + `"`, true, "", ""},
 	}
 	for _, tt := range tests {
@@ -231,10 +262,8 @@ func TestQrRedirectAcceptsCrossLoginURIsVariantDeterministically(t *testing.T) {
 		{"复数数组唯一可用", `"cross_login_uris":["https://evil.test/secret","` + crossURI + `"]`, false},
 		{"同区域多个歧义", `"cross_login_uris":["` + crossURI + `","https://open-dev.feishu.cn/other"]`, true},
 		{"复数对象非法", `"cross_login_uris":{"uri":"` + crossURI + `"}`, true},
-		{"复数 null 非法", `"cross_login_uris":null`, true},
 		{"复数数字非法", `"cross_login_uris":123`, true},
 		{"复数数组混合非法", `"cross_login_uris":["` + crossURI + `",123]`, true},
-		{"singular null 非法", `"cross_login_uri":null`, true},
 		{"singular 类型非法", `"cross_login_uri":123`, true},
 		{"local 类型非法", `"local_login_uri":123`, true},
 	}
@@ -277,8 +306,6 @@ func TestQrFinalizationTreatsNullUnusedFieldsAsMissing(t *testing.T) {
 		{"dual 忽略 cross null", "dual_domain_sync", `"local_login_uri":"` + localURI + `","cross_login_uri":null`, false, "/accounts/web/dual_domain/start_sync"},
 		{"dual 忽略 plural null", "dual_domain_sync", `"local_login_uri":"` + localURI + `","cross_login_uris":null`, false, "/accounts/web/dual_domain/start_sync"},
 		{"proxy local null 失败", "proxy", `"local_login_uri":null,"cross_login_uri":"` + crossURI + `"`, true, ""},
-		{"redirect cross null 失败", "redirect", `"cross_login_uri":null`, true, ""},
-		{"redirect plural null 失败", "redirect", `"cross_login_uris":null`, true, ""},
 		{"redirect local 非 null 错误类型仍失败", "redirect", `"local_login_uri":123,"cross_login_uri":"` + crossURI + `"`, true, ""},
 		{"dual cross 非 null 错误类型仍失败", "dual_domain_sync", `"local_login_uri":"` + localURI + `","cross_login_uri":123`, true, ""},
 	}
@@ -396,7 +423,6 @@ func TestQrFinalizationRejectsProtocolViolationsWithoutPartialSuccess(t *testing
 		{"未知步骤", "future_step", "redirect", localURI, crossURI},
 		{"用户列表", "user_list", "redirect", localURI, crossURI},
 		{"未知模式", "enter_app", "future_mode", localURI, crossURI},
-		{"redirect 缺 cross 与 local", "enter_app", "redirect", "", ""},
 		{"proxy 缺 local", "enter_app", "proxy", "", crossURI},
 		{"proxy 缺 cross", "enter_app", "proxy", localURI, ""},
 		{"sync 缺 local", "enter_app", "dual_domain_sync", "", crossURI},

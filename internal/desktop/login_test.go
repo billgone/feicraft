@@ -122,11 +122,13 @@ type scriptQrHTTP struct {
 	initGate chan struct{}
 	// hostOnlySuccess 模拟真机确认成功那次轮询：Set-Cookie 不带 Domain 属性，
 	// 且 next_step 跳出 qr_login_polling（服务端结束流程信号）。
-	hostOnlySuccess bool
-	omitCrossURI    bool
-	gatewayHTML     string
-	finalizeGate    chan struct{}
-	finalizeStarted chan struct{}
+	hostOnlySuccess    bool
+	omitCrossURI       bool
+	emptyRedirect      bool
+	navigationRequests int
+	gatewayHTML        string
+	finalizeGate       chan struct{}
+	finalizeStarted    chan struct{}
 }
 
 func pickScript[T any](seq []T, i int) T {
@@ -177,7 +179,10 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 			nextStep = "enter_app"
 			stepInfo = `{"status":0,"mode":"redirect","cross_login_uri":"https://open-dev.feishu.cn/next/messenger"}`
 			if f.omitCrossURI {
-				stepInfo = `{"status":0,"mode":"redirect"}`
+				stepInfo = `{"status":0,"mode":"redirect","local_login_uri":"https://evil.test/secret"}`
+			}
+			if f.emptyRedirect {
+				stepInfo = `{"status":0,"mode":"redirect","cross_login_uri":"","local_login_uri":""}`
 			}
 		}
 		if st == 0 && f.hostOnlySuccess {
@@ -207,6 +212,9 @@ func (f *scriptQrHTTP) Do(r *http.Request) (*http.Response, error) {
 		}
 		resp.Body = io.NopCloser(strings.NewReader(body))
 	default:
+		f.mu.Lock()
+		f.navigationRequests++
+		f.mu.Unlock()
 		if f.finalizeStarted != nil {
 			close(f.finalizeStarted)
 			f.finalizeStarted = nil
@@ -357,6 +365,38 @@ func TestDesktopQrEnterAppFinalizesWithoutAppPostAndSignsIn(t *testing.T) {
 	}
 }
 
+// 官方 redirect else 在 cross/local 均为空时直接 onLoginSuccess；原生宿主不导航，
+// 但必须继续 ticket/user-info/gatewayIdentity 完整校验并保存凭据。
+func TestDesktopQrLoginEmptyRedirectValidatesWithoutNavigation(t *testing.T) {
+	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, emptyRedirect: true}
+	factory, capture := captureFactory()
+	vault := &memoryVault{}
+	a, err := New(Options{Vault: vault, HTTP: script, LoginManualPacing: true, NewLoginWindow: factory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	errCh := startLogin(a)
+	session := waitCapturedSession(t, capture)
+	tester := ui.NewTesterWith(app.LoginView(session), 380, 560, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	waitLoginPhase(t, tester, session, app.LoginWaitingScan, nil)
+	session.Poll()
+	if err := waitLoginDone(t, errCh); err != nil {
+		t.Fatalf("空 redirect 完整校验后必须登录成功: %v", err)
+	}
+	waitLoginPhase(t, tester, session, app.LoginSuccess, nil)
+	if !a.Controller().State().SignedIn || vault.value == nil || !capture.wasClosed() {
+		t.Fatal("空 redirect 成功后必须进入已登录态、保存凭据并关闭窗口")
+	}
+	script.mu.Lock()
+	navigation := script.navigationRequests
+	appPosts := script.appPosts
+	script.mu.Unlock()
+	if navigation != 0 || appPosts != 0 {
+		t.Fatalf("空 redirect 不得导航或 POST /accounts/app: navigation=%d app=%d", navigation, appPosts)
+	}
+}
+
 // 最终化尚未完成时不得展示成功；最终化失败后窗口保留错误状态且凭据不落库。
 func TestDesktopQrLoginDoesNotShowSuccessBeforeFinalizationCompletes(t *testing.T) {
 	script := &scriptQrHTTP{tokens: []string{"tok-1"}, statuses: []int{1, 0}, omitCrossURI: true}
@@ -376,7 +416,7 @@ func TestDesktopQrLoginDoesNotShowSuccessBeforeFinalizationCompletes(t *testing.
 	capture.mu.Unlock()
 	session.Poll()
 	if err := waitLoginDone(t, errCh); err == nil {
-		t.Fatal("缺少 cross_login_uri 必须失败")
+		t.Fatal("非法 local_login_uri 必须失败")
 	}
 	capture.mu.Lock()
 	after := capture.invalidated

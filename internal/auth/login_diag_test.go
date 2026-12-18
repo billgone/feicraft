@@ -108,6 +108,12 @@ func TestFinalizeTargetDiagnosticsDoNotLeakURI(t *testing.T) {
 	buf := captureLoginDebug(t)
 	q := &QrLogin{region: DefaultRegion()}
 	q.logFinalizeTarget("local", "/accounts/web/dual_domain/start_sync?token=hidden")
+	noneBuf := captureLoginDebug(t)
+	q.logFinalizeTarget("none", "")
+	noneOut := noneBuf.String()
+	if !strings.Contains(noneOut, "target=none host=none") {
+		t.Fatalf("空 redirect 必须记录 target=none: %s", noneOut)
+	}
 	out := buf.String()
 	if !strings.Contains(out, "target=local host=accounts.feishu.cn") {
 		t.Fatalf("缺少正式目标诊断: %s", out)
