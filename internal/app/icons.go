@@ -1,0 +1,107 @@
+package app
+
+import (
+	"github.com/egoist/mygo/ui"
+)
+
+// 本文件是 iter-006 的自绘 SVG 图标集。全部图标按 24px 网格、描边 ≈1.8、
+// 圆头圆角自绘，几何近似即可，禁止从官方安装包提取任何素材（spec §5）。
+// 图标颜色由 ui.Icon(...).TextColor(...) 注入 currentColor。
+
+// iconSVG 用统一规格包裹图标路径：24px 视口、1.8 描边、圆头圆角。
+func iconSVG(body string) *ui.SVG {
+	const head = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">`
+	return ui.MustParseSVG([]byte(head + body + `</svg>`))
+}
+
+var (
+	// 导航列图标（spec §5 清单：消息/知识问答/视频会议/日历/云文档/多维表格/
+	// 工作台/通讯录/飞行社/更多/审批/新建+/搜索）。
+	IconNavMessage = iconSVG(`<path d="M4 7 a3 3 0 0 1 3 -3 h10 a3 3 0 0 1 3 3 v7 a3 3 0 0 1 -3 3 h-6.5 l-4 3.2 v-3.2 a3 3 0 0 1 -2.5 -3 z"/>`)
+	IconNavQA      = iconSVG(`<path d="M4 8 a3 3 0 0 1 3 -3 h10 a3 3 0 0 1 3 3 v6 a3 3 0 0 1 -3 3 h-5 l-3.5 3 v-3 a3 3 0 0 1 -2.5 -3 z"/><path d="M10.3 9 a1.9 1.9 0 1 1 2.6 1.8 c-0.6 0.25 -0.9 0.7 -0.9 1.4 v0.3"/><path d="M12 14.6 v0.1"/>`)
+	IconNavMeeting = iconSVG(`<path d="M3.5 8 a2 2 0 0 1 2 -2 h8 a2 2 0 0 1 2 2 v8 a2 2 0 0 1 -2 2 h-8 a2 2 0 0 1 -2 -2 z"/><path d="M15.5 10.5 l4 -2.5 a0.6 0.6 0 0 1 0.9 0.5 v7 a0.6 0.6 0 0 1 -0.9 0.5 l-4 -2.5"/>`)
+	IconNavCal     = iconSVG(`<path d="M4 7 a2 2 0 0 1 2 -2 h12 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-12 a2 2 0 0 1 -2 -2 z"/><path d="M8 3.5 v3"/><path d="M16 3.5 v3"/><path d="M4 10.5 h16"/><path d="M9 14.5 v0.1"/><path d="M12 14.5 v0.1"/><path d="M15 14.5 v0.1"/>`)
+	IconNavDocs    = iconSVG(`<path d="M6.5 3.5 h7 L18 8 v11 a1.5 1.5 0 0 1 -1.5 1.5 h-10 A1.5 1.5 0 0 1 5 19 V5 a1.5 1.5 0 0 1 1.5 -1.5 z"/><path d="M13.5 3.5 V8 H18"/><path d="M8.5 12.5 h7"/><path d="M8.5 16 h4.5"/>`)
+	IconNavSheets  = iconSVG(`<path d="M4.5 5.5 h15 v13 h-15 z"/><path d="M4.5 10.5 h15"/><path d="M4.5 15.2 h15"/><path d="M12 5.5 v13"/>`)
+	IconNavBench   = iconSVG(`<rect x="4.5" y="4.5" width="6" height="6" rx="1.5"/><rect x="13.5" y="4.5" width="6" height="6" rx="1.5"/><rect x="4.5" y="13.5" width="6" height="6" rx="1.5"/><rect x="13.5" y="13.5" width="6" height="6" rx="1.5"/>`)
+	IconNavPeople  = iconSVG(`<circle cx="12" cy="8.5" r="3.2"/><path d="M5.5 19.5 a6.5 6.5 0 0 1 13 0"/>`)
+	IconNavPlane   = iconSVG(`<path d="M20 4 L4 10.7 l6.2 2.6 L12.8 20 z"/><path d="M20 4 l-9.8 9.3"/>`)
+	IconNavMore    = iconSVG(`<circle cx="5.5" cy="5.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="5.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="5.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="5.5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="5.5" cy="18.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.5" fill="currentColor" stroke="none"/><circle cx="18.5" cy="18.5" r="1.5" fill="currentColor" stroke="none"/>`)
+	IconNavApprove = iconSVG(`<path d="M8 5.5 H6.5 A1.5 1.5 0 0 0 5 7 v12 a1.5 1.5 0 0 0 1.5 1.5 h11 A1.5 1.5 0 0 0 19 19 V7 a1.5 1.5 0 0 0 -1.5 -1.5 H16"/><path d="M8 3.5 h8 v4 H8 z"/><path d="M9 14 l2.2 2.2 L15.5 12"/>`)
+	IconPlus       = iconSVG(`<path d="M12 5 v14"/><path d="M5 12 h14"/>`)
+	IconSearch     = iconSVG(`<circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 L20 20"/>`)
+
+	// 图标栏图标（spec §5：待办/消息/发现/旗标/@/视频号/联系人/群组/文档/
+	// 同步/勾选）。
+	IconRailTodo     = iconSVG(`<path d="M5 6 a2 2 0 0 1 2 -2 h10 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 H7 a2 2 0 0 1 -2 -2 z"/><path d="M8.5 12 l2.5 2.5 L15.5 9.5"/>`)
+	IconRailChat     = IconNavMessage
+	IconRailDiscover = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M14.8 9.2 l-1.8 4.2 -4.2 1.8 1.8 -4.2 z"/>`)
+	IconRailFlag     = iconSVG(`<path d="M6 4 v17"/><path d="M6 5 h11 l-2.5 3.5 L17 12 H6"/>`)
+	IconRailAt       = iconSVG(`<circle cx="12" cy="12" r="2.6"/><path d="M14.6 9.4 v4.4 a2.2 2.2 0 0 0 4.4 0 V12 a7 7 0 1 0 -2.8 5.6"/>`)
+	IconRailVideo    = iconSVG(`<path d="M3.5 7 a2 2 0 0 1 2 -2 h13 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-13 a2 2 0 0 1 -2 -2 z"/><path d="M10.5 9.2 L15 12 l-4.5 2.8 z"/>`)
+	IconRailPeople   = IconNavPeople
+	IconRailGroup    = iconSVG(`<circle cx="9" cy="8.5" r="3"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M4 19.5 a5 5 0 0 1 10 0"/><path d="M16 15.5 a4.2 4.2 0 0 1 4.5 4"/>`)
+	IconRailDoc      = IconNavDocs
+	IconRailSync     = iconSVG(`<path d="M6 8.5 a6.5 6.5 0 0 1 11.5 -1.5"/><path d="M17.5 3.5 V7 H14"/><path d="M18 15.5 a6.5 6.5 0 0 1 -11.5 1.5"/><path d="M6.5 20.5 V17 H10"/>`)
+	IconRailCheck    = iconSVG(`<path d="M5 12.5 l4.5 4.5 L19 7.5"/>`)
+
+	// 详情头部工具图标（spec §5：搜索/视频/加人/日历/…）。
+	IconToolAdd  = iconSVG(`<circle cx="10" cy="8.5" r="3"/><path d="M4.5 19 a5.5 5.5 0 0 1 11 0"/><path d="M17.5 8 v6"/><path d="M14.5 11 h6"/>`)
+	IconToolMore = iconSVG(`<circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/>`)
+
+	// Composer 图标（spec §5：Aa/表情/@/截图/⊕/展开/发送/下拉箭头）。
+	IconComposeFont   = iconSVG(`<path d="M6.5 17 L10 7.5 L13.5 17"/><path d="M7.8 13.8 h4.4"/><path d="M17 17 c-1.3 0 -2.3 -0.9 -2.3 -2.2 s1 -2.2 2.3 -2.2 s2.3 0.9 2.3 2.2 V17"/>`)
+	IconComposeEmoji  = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M9 9.8 v0.2"/><path d="M15 9.8 v0.2"/><path d="M8.5 14 a4.5 4.5 0 0 0 7 0"/>`)
+	IconComposeAt     = IconRailAt
+	IconComposeShot   = iconSVG(`<path d="M4 8 V6 a2 2 0 0 1 2 -2 h2"/><path d="M16 4 h2 a2 2 0 0 1 2 2 v2"/><path d="M20 16 v2 a2 2 0 0 1 -2 2 h-2"/><path d="M8 20 H6 a2 2 0 0 1 -2 -2 v-2"/><circle cx="12" cy="12" r="2.5"/>`)
+	IconComposePlus   = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 8 v8"/><path d="M8 12 h8"/>`)
+	IconComposeExpand = iconSVG(`<path d="M14 4 h6 v6"/><path d="M20 4 l-6.5 6.5"/><path d="M10 20 H4 v-6"/><path d="M4 20 l6.5 -6.5"/>`)
+	IconSend          = iconSVG(`<path d="M20 4 L3.5 11 l6.7 2.3 L12.5 20 z"/><path d="M20 4 l-9.8 9.3"/>`)
+	IconChevronDown   = iconSVG(`<path d="M6.5 9.5 L12 15 l5.5 -5.5"/>`)
+
+	// 状态图标（spec §5：双勾/静音铃）。
+	IconReadCheck = iconSVG(`<path d="M2.5 12.5 l4.2 4.2 L15 8.2"/><path d="M9.5 12.5 l4.2 4.2 L22 8.2"/>`)
+	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
+)
+
+// allIcons 汇集全部自绘图标，供锚定测试与渲染冒烟遍历。
+func allIcons() map[string]*ui.SVG {
+	return map[string]*ui.SVG{
+		"nav.message":      IconNavMessage,
+		"nav.qa":           IconNavQA,
+		"nav.meeting":      IconNavMeeting,
+		"nav.calendar":     IconNavCal,
+		"nav.docs":         IconNavDocs,
+		"nav.sheets":       IconNavSheets,
+		"nav.workbench":    IconNavBench,
+		"nav.people":       IconNavPeople,
+		"nav.plane":        IconNavPlane,
+		"nav.more":         IconNavMore,
+		"nav.approve":      IconNavApprove,
+		"nav.plus":         IconPlus,
+		"nav.search":       IconSearch,
+		"rail.todo":        IconRailTodo,
+		"rail.chat":        IconRailChat,
+		"rail.discover":    IconRailDiscover,
+		"rail.flag":        IconRailFlag,
+		"rail.at":          IconRailAt,
+		"rail.video":       IconRailVideo,
+		"rail.people":      IconRailPeople,
+		"rail.group":       IconRailGroup,
+		"rail.doc":         IconRailDoc,
+		"rail.sync":        IconRailSync,
+		"rail.check":       IconRailCheck,
+		"tool.add":         IconToolAdd,
+		"tool.more":        IconToolMore,
+		"compose.font":     IconComposeFont,
+		"compose.emoji":    IconComposeEmoji,
+		"compose.at":       IconComposeAt,
+		"compose.shot":     IconComposeShot,
+		"compose.plus":     IconComposePlus,
+		"compose.expand":   IconComposeExpand,
+		"compose.send":     IconSend,
+		"compose.chevron":  IconChevronDown,
+		"status.readcheck": IconReadCheck,
+		"status.belloff":   IconBellOff,
+	}
+}
