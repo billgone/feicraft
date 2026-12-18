@@ -40,8 +40,12 @@ func jsonResponse(status int, body string, header http.Header) *http.Response {
 func (d *scriptDoer) Do(req *http.Request) (*http.Response, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	body, _ := io.ReadAll(req.Body)
-	req.Body = io.NopCloser(strings.NewReader(string(body)))
+	// GET 等无体请求的 Body 为 nil，直接读取会 panic。
+	var body []byte
+	if req.Body != nil {
+		body, _ = io.ReadAll(req.Body)
+		req.Body = io.NopCloser(strings.NewReader(string(body)))
+	}
 	d.requests = append(d.requests, req)
 	d.bodies = append(d.bodies, string(body))
 	if len(d.responses) == 0 {

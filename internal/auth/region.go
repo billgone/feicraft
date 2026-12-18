@@ -52,6 +52,13 @@ func (r Region) UserInfoURL() string {
 	return "https://internal-api-lark-api." + r.Domain + "/accounts/web/user"
 }
 
+// CSRFURL 返回网页端 CSRF token 签发接口地址。网页端浏览器登录完成后会先
+// 请求该端点补取 swp_csrf_token 再发起网关调用；二维码轮询本身不下发该 cookie
+// （真机 5aa183e 诊断 csrf=false），登录流程据此补齐。
+func (r Region) CSRFURL() string {
+	return "https://internal-api-lark-api." + r.Domain + "/accounts/csrf"
+}
+
 // MessengerPageURL 返回信使页面地址，用于读取网关身份。
 func (r Region) MessengerPageURL() string { return r.WebOrigin() + "/messenger/" }
 

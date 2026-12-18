@@ -94,6 +94,32 @@ type qrFlowHTTP struct {
 	// ticketRejects 为 true 时 frontier_ticket 返回 code=9 拒绝，复现真机
 	// "ticket 校验失败 error=Feishu session is invalid or expired: ticket rejected"。
 	ticketRejects bool
+	// qrOnlyCookies 为 true 时成功轮询仅下发真机 5aa183e 诊断的 5 个 cookie
+	// （passport_trace_id/session/session_list/login_recently/passport_web_did，
+	// 不含 swp_csrf_token）；csrfToken 非空时 /accounts/csrf 端点补发该 token。
+	qrOnlyCookies bool
+	csrfToken     string
+	// csrf 端点观察：请求数、浏览器 UA、携带的 Cookie 头（非秘密断言用）。
+	csrfRequests     int
+	csrfUA           string
+	csrfCookieHeader string
+	// finalize 为 true 时模拟官方登录页的"进应用"最终化链：轮询成功下发
+	// host-only 部分会话 + user_id/flow_type；POST /accounts/app 返回
+	// dual_domain_sync 与 local_login_uri；start_sync 302 到登录页并在跳转
+	// 响应中把会话升级为域级 session 与 swp_csrf_token。
+	finalize bool
+	// 最终化链路观察：各请求携带的 Cookie 头（非秘密断言用）。
+	appBodies        []string
+	appCookieHeader  string
+	syncQuery        string
+	syncCookieHeader string
+	hopCookieHeader  string
+	// ticket 请求形状观察：UA、网页头与 Cookie 头（验证减负与最终化 cookie）。
+	ticketUA         string
+	ticketOrigin     string
+	ticketReferer    string
+	ticketAppID      string
+	ticketCookieHead string
 }
 
 func (f *qrFlowHTTP) domain() string {
@@ -133,6 +159,27 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 			nextStep = "qr_login_success"
 		}
 		resp := response(200, fmt.Sprintf(`{"code":0,"data":{"next_step":%q,"step_info":{"status":0}}}`, nextStep))
+		if f.finalize {
+			// 真机形状：host-only 部分会话（无 Domain 属性）+ 成功步骤携带
+			// user_id/flow_type（官方登录页 enterApp 请求体来源）。
+			finalizeResp := response(200, `{"code":0,"data":{"next_step":"enter_app","step_info":{"status":0},"user_id":"ou_final","flow_type":"qr"}}`)
+			finalizeResp.Header.Add("Set-Cookie", "passport_trace_id=trace-19char-000000; Domain=feishu.cn; Path=/; Secure")
+			finalizeResp.Header.Add("Set-Cookie", "session=sess-partial; Path=/; Secure; HttpOnly")
+			finalizeResp.Header.Add("Set-Cookie", "session_list=sesslist-50chars-00000000000000000000; Domain=feishu.cn; Path=/; Secure")
+			finalizeResp.Header.Add("Set-Cookie", "login_recently=1; Domain=feishu.cn; Path=/; Secure")
+			finalizeResp.Header.Add("Set-Cookie", "passport_web_did=qr-device-did-19char; Domain=feishu.cn; Path=/; Secure")
+			return finalizeResp, nil
+		}
+		if f.qrOnlyCookies {
+			// 真机 5aa183e 诊断形状：5 个 cookie、无 swp_csrf_token、
+			// session 为 50 字符形态。
+			resp.Header.Add("Set-Cookie", "passport_trace_id=trace-19char-000000; Domain=feishu.cn; Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "session=sess-qr-50chars-000000000000000000000; Domain=feishu.cn; Path=/; Secure; HttpOnly")
+			resp.Header.Add("Set-Cookie", "session_list=sesslist-50chars-00000000000000000000; Domain=feishu.cn; Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "login_recently=1; Domain=feishu.cn; Path=/; Secure")
+			resp.Header.Add("Set-Cookie", "passport_web_did=qr-device-did-19char; Domain=feishu.cn; Path=/; Secure")
+			return resp, nil
+		}
 		if f.manyCookies {
 			for _, line := range realisticSetCookieLines() {
 				resp.Header.Add("Set-Cookie", line)
@@ -153,6 +200,11 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 		} else {
 			f.ticketSession = append(f.ticketSession, "")
 		}
+		f.ticketUA = r.Header.Get("User-Agent")
+		f.ticketOrigin = r.Header.Get("Origin")
+		f.ticketReferer = r.Header.Get("Referer")
+		f.ticketAppID = r.Header.Get("X-App-Id")
+		f.ticketCookieHead = r.Header.Get("Cookie")
 		f.mu.Unlock()
 		if r.URL.Query().Get("local_device_id") == "" {
 			return response(401, `{"code":1}`), nil
@@ -166,6 +218,41 @@ func (f *qrFlowHTTP) Do(r *http.Request) (*http.Response, error) {
 			return response(401, `{"code":1}`), nil
 		}
 		return response(200, `{"code":0,"data":{"user":{"id":"ou_qr","name":"QR User"}}}`), nil
+	case f.finalize && strings.HasSuffix(r.URL.Path, "/accounts/app"):
+		f.mu.Lock()
+		f.appBodies = append(f.appBodies, readAllString(r))
+		f.appCookieHeader = r.Header.Get("Cookie")
+		f.mu.Unlock()
+		appResp := response(200, `{"code":0,"data":{"mode":"dual_domain_sync","local_login_uri":"https://accounts.feishu.cn/accounts/web/dual_domain/start_sync?bind=1"}}`)
+		return appResp, nil
+	case f.finalize && strings.Contains(r.URL.Path, "/accounts/web/dual_domain/start_sync"):
+		f.mu.Lock()
+		f.syncQuery = r.URL.RawQuery
+		f.syncCookieHeader = r.Header.Get("Cookie")
+		f.mu.Unlock()
+		// 302 到登录页，跳转响应下发域级最终会话与 CSRF token。
+		syncResp := response(302, `{}`)
+		syncResp.Header.Set("Location", "/accounts/page/login?finish=1")
+		syncResp.Header.Add("Set-Cookie", "session=sess-final; Domain=feishu.cn; Path=/; Secure; HttpOnly")
+		syncResp.Header.Add("Set-Cookie", "swp_csrf_token=csrf-sync; Domain=feishu.cn; Path=/; Secure")
+		return syncResp, nil
+	case f.finalize && strings.HasSuffix(r.URL.Path, "/accounts/page/login"):
+		f.mu.Lock()
+		f.hopCookieHeader = r.Header.Get("Cookie")
+		f.mu.Unlock()
+		return response(200, `{"code":0}`), nil
+	case strings.HasSuffix(r.URL.Path, "/accounts/csrf"):
+		f.mu.Lock()
+		f.csrfRequests++
+		f.csrfUA = r.Header.Get("User-Agent")
+		f.csrfCookieHeader = r.Header.Get("Cookie")
+		f.mu.Unlock()
+		if f.csrfToken == "" {
+			return response(200, `{}`), nil
+		}
+		csrfResp := response(200, `{}`)
+		csrfResp.Header.Add("Set-Cookie", "swp_csrf_token="+f.csrfToken+"; Domain=feishu.cn; Path=/; Secure")
+		return csrfResp, nil
 	default:
 		return response(200, `<script>appKey: "qr-app"; teaAppId: "161471"</script>`), nil
 	}

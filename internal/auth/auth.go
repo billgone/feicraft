@@ -111,7 +111,13 @@ func New(opts Options) (*Service, error) {
 		return nil, errors.New("auth: vault is required")
 	}
 	if opts.HTTP == nil {
-		opts.HTTP = &http.Client{Timeout: 15 * time.Second}
+		// 不自动跟随重定向：登录最终化跳转链必须手动逐跳收集 Set-Cookie。
+		opts.HTTP = &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	if opts.Region.Name == "" {
 		opts.Region = DefaultRegion()
@@ -182,6 +188,9 @@ func (s *Service) LoginWithHooks(ctx context.Context, opts LoginRunOptions) (mod
 		}
 		data.DeviceID = deviceID
 	}
+	// 二维码轮询不下发 swp_csrf_token（真机诊断 csrf=false）；网页端登录后
+	// 会先经 /accounts/csrf 补取。缺失时尽力补取，失败不阻塞登录。
+	s.refreshCSRF(ctx, &data)
 	data, err = s.Validate(ctx, data)
 	if err != nil {
 		return model.SessionData{}, WrapLoginFailure(err)
@@ -198,6 +207,60 @@ func randomDeviceID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf), nil
+}
+
+// refreshCSRF 在会话缺少 swp_csrf_token 时调用区域 csrf 端点补取（POST，
+// 携带已采纳 cookie 与浏览器样 web 头）。token 与对应 cookie 记入会话，
+// 使后续校验请求与保存后的凭据都具备网页端形状；端点失败、非 2xx 或响应
+// 未下发 token 时静默跳过——参考实现的 ticket 请求不携带 X-Csrf-Token，
+// csrf 对登录链路是非硬依赖，绝不能因补取失败而阻塞登录。
+// 诊断只输出非秘密事实（token 长度），绝不输出 token 本身。
+func (s *Service) refreshCSRF(ctx context.Context, data *model.SessionData) {
+	if strings.TrimSpace(data.CSRFToken) != "" {
+		return
+	}
+	u := s.region.CSRFURL() + "?" + url.Values{"_t": {fmt.Sprint(s.now().UnixMilli())}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	if err != nil {
+		return
+	}
+	s.applyWebHeaders(req, *data, s.region.WebOrigin()+"/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		loginDebugf("csrf 补取跳过 error=请求失败")
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		loginDebugf("csrf 补取跳过 error=HTTP %d", resp.StatusCode)
+		return
+	}
+	now := s.now()
+	for _, c := range resp.Cookies() {
+		if c.Name != "swp_csrf_token" || strings.TrimSpace(c.Value) == "" {
+			continue
+		}
+		domain := cookieHost(c.Domain)
+		if domain == "" {
+			domain = cookieHost(req.URL.Hostname())
+		}
+		if !CookieBelongsToFeishu(domain) {
+			continue
+		}
+		token := strings.TrimSpace(c.Value)
+		expires := time.Time{}
+		if c.Expires.After(now) {
+			expires = c.Expires
+		}
+		data.CSRFToken = token
+		data.Cookies = append(data.Cookies, model.StoredCookie{
+			Name: c.Name, Value: token, Domain: domain, Path: c.Path,
+			Expires: expires, Secure: c.Secure, HTTPOnly: c.HttpOnly, SameSite: sameSiteText(c.SameSite),
+		})
+		loginDebugf("csrf 补取成功 len=%d", len(token))
+		return
+	}
+	loginDebugf("csrf 补取跳过 error=响应未下发 swp_csrf_token")
 }
 
 // Restore loads and revalidates saved credentials. Missing credentials are a
@@ -269,8 +332,7 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Accept", "application/json")
-	s.applyWebHeaders(req, data, s.region.WebOrigin()+"/")
+	s.applyTicketHeaders(req, data)
 	var out struct {
 		Code    *int   `json:"code"`
 		Ticket  string `json:"ticket"`
@@ -280,11 +342,49 @@ func (s *Service) Ticket(ctx context.Context, data model.SessionData) (string, e
 		return "", err
 	}
 	if out.Code == nil || (*out.Code != 0 && *out.Code != 200) || strings.TrimSpace(out.Ticket) == "" {
+		// 服务端拒绝原因写入脱敏诊断（官方协议返回字段，不含凭据；
+		// 控制字符剔除并截断，防止伪造日志行），供真机排障定位。
+		if out.Code != nil {
+			loginDebugf("ticket 拒绝 code=%d message=%s", *out.Code, truncateDebugText(out.Message))
+		} else {
+			loginDebugf("ticket 拒绝 error=响应缺少 code 或 ticket")
+		}
 		// 双重 %w：errors.Is 对 ErrInvalidSession 与 ErrTicketRejected 均成立，
 		// 文本与历史链路完全一致。
 		return "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)
 	}
 	return strings.TrimSpace(out.Ticket), nil
+}
+
+// applyTicketHeaders 是 frontier_ticket 的请求头：官方客户端仅
+// x-request-id + 会话 cookie（参考实现零自定义头也成功），保留浏览器样 UA；
+// 网页 API 头（Origin/Referer/X-App-Id/X-Api-Version/X-Lgw-*/X-Csrf-Token）
+// 一律省略，cookie 走与网页端一致的同名去重规则（只发域级一份）。
+func (s *Service) applyTicketHeaders(req *http.Request, data model.SessionData) {
+	req.Header.Set("User-Agent", browserUserAgent)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Request-Id", randomRequestID())
+	s.appendSessionCookies(req, data)
+}
+
+// randomRequestID 生成 32 位十六进制请求标识（x-request-id）。
+func randomRequestID() string {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(buf)
+}
+
+// truncateDebugText 截断并剔除控制字符，用于把服务端声明的 code/message
+// 写入脱敏诊断；只用于协议返回文本，绝不用于任何凭据。
+func truncateDebugText(s string) string {
+	s = debugSafe(s)
+	runes := []rune(s)
+	if len(runes) > 200 {
+		return string(runes[:200])
+	}
+	return s
 }
 
 func (s *Service) UserInfo(ctx context.Context, data model.SessionData) (model.User, error) {
@@ -348,7 +448,7 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 }
 
 func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, referer string) {
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", browserUserAgent)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Origin", s.region.WebOrigin())
 	req.Header.Set("Referer", referer)
@@ -360,11 +460,19 @@ func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, ref
 	if data.CSRFToken != "" {
 		req.Header.Set("X-Csrf-Token", data.CSRFToken)
 	}
+	s.appendSessionCookies(req, data)
+}
+
+// appendSessionCookies 按网页端 cookie 规则把会话 cookie 附加到请求：
+// RFC 域匹配或同根域共享 + 路径匹配 + Secure/过期过滤；同名 cookie
+// （host-only 部分会话与域级最终会话并存）只发更通用域（域级）的一份。
+func (s *Service) appendSessionCookies(req *http.Request, data model.SessionData) {
 	u, err := url.Parse(req.URL.String())
 	if err != nil {
 		return
 	}
 	now := s.now()
+	matched := make([]model.StoredCookie, 0, len(data.Cookies))
 	for _, c := range data.Cookies {
 		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Value) == "" || (!c.Expires.IsZero() && !c.Expires.After(now)) {
 			continue
@@ -375,6 +483,9 @@ func (s *Service) applyWebHeaders(req *http.Request, data model.SessionData, ref
 		if c.Secure && u.Scheme != "https" {
 			continue
 		}
+		matched = append(matched, c)
+	}
+	for _, c := range dedupeCookiesByName(matched) {
 		req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
 	}
 }

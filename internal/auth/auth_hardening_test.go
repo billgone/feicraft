@@ -305,10 +305,8 @@ func TestLocalHTTPServerEndToEndQrLoginRestoreAndSignOut(t *testing.T) {
 				http.Error(w, `{"code":1}`, http.StatusUnauthorized)
 				return
 			}
-			if r.Header.Get("X-Csrf-Token") != "synthetic-csrf" {
-				http.Error(w, `{"code":1}`, http.StatusForbidden)
-				return
-			}
+			// 官方客户端的 frontier_ticket 请求仅携带浏览器 UA 与会话 cookie
+			// （无 X-Csrf-Token/网页端头，见 extracted JS 与参考实现）。
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"code":0,"ticket":"synthetic-ticket"}`)
 		case strings.HasSuffix(r.URL.Path, "/accounts/web/user"):

@@ -348,7 +348,8 @@ func TestDesktopQrLoginCancelClosesWindowAndKeepsSignedOut(t *testing.T) {
 		t.Fatalf("取消后的错误 = %v，期望 context.Canceled", err)
 	}
 	state := a.Controller().State()
-	if state.SignedIn || state.Busy || state.Status != "Sign-in did not complete. Please try again." {
+	// 登录失败改为类型化脱敏透出后，取消显示脱敏原因而非泛化英文提示。
+	if state.SignedIn || state.Busy || state.Status != "登录失败：登录已取消" {
 		t.Fatalf("取消后控制器状态错误: %+v", state)
 	}
 	if !capture.wasClosed() {
@@ -396,7 +397,8 @@ func TestDesktopQrLoginFailureKeepsWindowForRetry(t *testing.T) {
 		t.Fatal("失败后登录窗口应保留供用户确认")
 	}
 	state := a.Controller().State()
-	if state.SignedIn || state.Busy || state.Status != "Sign-in did not complete. Please try again." {
+	// 轮询错误（status=4）在主窗口显示脱敏原因（含可重试提示）。
+	if state.SignedIn || state.Busy || state.Status != "登录失败：登录流程异常终止，请重试" {
 		t.Fatalf("失败后控制器状态错误: %+v", state)
 	}
 	// 用户确认失败后关闭窗口。

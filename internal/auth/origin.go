@@ -1,6 +1,32 @@
 package auth
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/qiangyt/FeiCraft/internal/model"
+)
+
+// dedupeCookiesByName 对同名 cookie 去重：更通用域（域名更短）优先——
+// 最终化后 host-only 部分会话与域级最终会话并存时，Cookie 头只发域级一份，
+// 避免把部分会话与最终会话一起上送。平局依次取更晚过期、先出现者；
+// 输出保持首次出现顺序。
+func dedupeCookiesByName(cookies []model.StoredCookie) []model.StoredCookie {
+	kept := make([]model.StoredCookie, 0, len(cookies))
+	index := make(map[string]int, len(cookies))
+	for _, c := range cookies {
+		if i, ok := index[c.Name]; ok {
+			cur := kept[i]
+			dLen, curLen := len(cookieHost(c.Domain)), len(cookieHost(cur.Domain))
+			if dLen < curLen || (dLen == curLen && c.Expires.After(cur.Expires)) {
+				kept[i] = c
+			}
+			continue
+		}
+		index[c.Name] = len(kept)
+		kept = append(kept, c)
+	}
+	return kept
+}
 
 // cookieHost 归一化 cookie 域名：去前导点、转小写。
 func cookieHost(domain string) string {
