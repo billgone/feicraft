@@ -92,7 +92,7 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 		s.list.Label = func(i int) string { return labels[i] }
 		ui.List(c, &s.list, len(messages), func(i int) {
 			if s.Media != nil {
-				s.Media.messageRow(c, messages[i], i)
+				s.Media.messageRow(c, messages[i])
 				return
 			}
 			message := messages[i]
@@ -109,7 +109,7 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	}
 }
 
-func (m *MediaUI) messageRow(c *ui.Context, message coremodel.Message, index int) {
+func (m *MediaUI) messageRow(c *ui.Context, message coremodel.Message) {
 	ui.Column(c).FillWidth().Padding(10, 12).Gap(4).Children(func() {
 		if sender := messageListSender(message); sender != "" {
 			ui.Text(c, sender).FontSize(11).FontWeight(600).TextColor(c.Theme().TextMuted)
@@ -118,12 +118,12 @@ func (m *MediaUI) messageRow(c *ui.Context, message coremodel.Message, index int
 		if message.ImageKey == "" {
 			return
 		}
-		row := m.row(message, index)
+		row := m.row(message)
 		switch message.Kind {
 		case coremodel.MessageKindImage:
-			m.imageRow(c, message, index, row)
+			m.imageRow(c, message, row)
 		case coremodel.MessageKindFile:
-			m.fileRow(c, message, index, row)
+			m.fileRow(c, message, row)
 		}
 	})
 }

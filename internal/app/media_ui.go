@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -59,6 +60,9 @@ type MediaUI struct {
 
 	mu           sync.Mutex
 	rows         map[string]*mediaRowState
+	decoded      map[string]ui.ImageSource
+	decodeOrder  []string
+	decodeCount  int
 	previewOpen  bool
 	previewEntry media.Entry
 	previewErr   string
@@ -67,19 +71,71 @@ type MediaUI struct {
 	cancel       context.CancelFunc
 }
 
+// maxDecodedImages 限制驻留内存的解码位图数量；超出按先进先出淘汰。
+const maxDecodedImages = 32
+
 // NewMediaUI 创建富媒体 UI；nil 保存器采用安全的错误回退。
 func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, chooser SaveChooser) *MediaUI {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &MediaUI{store: store, preview: preview, saver: saver, chooser: chooser, rows: map[string]*mediaRowState{}, ctx: ctx, cancel: cancel}
+	return &MediaUI{
+		store: store, preview: preview, saver: saver, chooser: chooser,
+		rows: map[string]*mediaRowState{}, decoded: map[string]ui.ImageSource{},
+		ctx: ctx, cancel: cancel,
+	}
 }
 
-// Close 取消尚未完成的下载与保存，并释放原生预览资源。
+// Close 取消尚未完成的下载与保存，释放解码位图缓存与原生预览资源。
 func (m *MediaUI) Close() error {
 	m.cancel()
+	m.mu.Lock()
+	m.decoded = map[string]ui.ImageSource{}
+	m.decodeOrder = nil
+	m.mu.Unlock()
 	if m.preview != nil {
 		return m.preview.Close()
 	}
 	return nil
+}
+
+// decodedImage 按内容稳定的缓存键复用解码位图，避免逐帧重复读盘与解码。
+// 缓存键为对象路径加大小：缓存对象以内容哈希命名且完整性受校验，路径
+// 不变即内容不变。
+func (m *MediaUI) decodedImage(entry media.Entry) (ui.ImageSource, error) {
+	key := entry.Path + "\x00" + strconv.FormatInt(entry.Size, 10)
+	m.mu.Lock()
+	if source, ok := m.decoded[key]; ok {
+		m.mu.Unlock()
+		return source, nil
+	}
+	m.mu.Unlock()
+	data, err := os.ReadFile(entry.Path)
+	if err != nil {
+		return nil, err
+	}
+	source, err := ui.DecodeImage(data)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if _, ok := m.decoded[key]; !ok {
+		m.decoded[key] = source
+		m.decodeOrder = append(m.decodeOrder, key)
+		m.decodeCount++
+		for len(m.decodeOrder) > maxDecodedImages {
+			oldest := m.decodeOrder[0]
+			m.decodeOrder = m.decodeOrder[1:]
+			delete(m.decoded, oldest)
+		}
+	}
+	m.mu.Unlock()
+	return source, nil
+}
+
+// decodes 返回累计解码次数，供确定性测试观察复用行为。
+func (m *MediaUI) decodes() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.decodeCount
 }
 
 func (m *MediaUI) refresh() {
@@ -91,14 +147,16 @@ func (m *MediaUI) refresh() {
 	}
 }
 
-func (m *MediaUI) rowKey(message coremodel.Message, index int) string {
-	return fmt.Sprintf("%s:%s:%d:%s", message.ChatID, message.ID, index, message.ImageKey)
+// rowKey 以会话、消息与媒体键构成稳定行键：消息在列表中的位置变化不重建
+// 行状态，避免重复下载与状态抖动。
+func (m *MediaUI) rowKey(message coremodel.Message) string {
+	return fmt.Sprintf("%s:%s:%s", message.ChatID, message.ID, message.ImageKey)
 }
 
-func (m *MediaUI) row(message coremodel.Message, index int) *mediaRowState {
+func (m *MediaUI) row(message coremodel.Message) *mediaRowState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key := m.rowKey(message, index)
+	key := m.rowKey(message)
 	row := m.rows[key]
 	if row == nil {
 		row = &mediaRowState{}
@@ -115,7 +173,7 @@ func mediaMetadataFor(message coremodel.Message) (*feishu.MediaMetadata, error) 
 	return media.Metadata(message.ID, message.ChatID, kind, message.ImageKey, message.FileName, message.FileMIME, message.FileSize)
 }
 
-func (m *MediaUI) load(c *ui.Context, message coremodel.Message, index int, row *mediaRowState) {
+func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowState) {
 	metadata, err := mediaMetadataFor(message)
 	if err != nil || m.store == nil {
 		row.mu.Lock()
@@ -139,22 +197,18 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, index int, row 
 	}()
 }
 
-func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, index int, row *mediaRowState) {
-	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message, index)).Label("预览图片").Height(160).FillWidth().Background(c.Theme().SurfaceHover).Radius(6)
+func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaRowState) {
+	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Height(160).FillWidth().Background(c.Theme().SurfaceHover).Radius(6)
 	if element.InViewMargin(240) {
-		m.load(c, message, index, row)
+		m.load(c, message, row)
 	}
 	row.mu.Lock()
 	loading, loaded, entry, loadErr := row.loading, row.loaded, row.entry, row.err
 	row.mu.Unlock()
 	if loaded {
-		data, err := os.ReadFile(entry.Path)
+		source, err := m.decodedImage(entry)
 		if err == nil {
-			var source ui.ImageSource
-			source, err = ui.DecodeImage(data)
-			if err == nil {
-				ui.Image(c, source).Size(300, 160)
-			}
+			ui.Image(c, source).Size(300, 160)
 		}
 		if err != nil {
 			row.mu.Lock()
@@ -165,7 +219,7 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, index int, 
 	}
 	if element.Clicked() {
 		if !loaded && loadErr != nil {
-			m.load(c, message, index, row)
+			m.load(c, message, row)
 		} else if loaded {
 			m.openPreview(c, entry)
 		}
@@ -192,10 +246,10 @@ func (m *MediaUI) openPreview(c *ui.Context, entry media.Entry) {
 	}
 }
 
-func (m *MediaUI) fileRow(c *ui.Context, message coremodel.Message, index int, row *mediaRowState) {
-	button := ui.Button(c, "下载"+message.FileName).Key("save-" + m.rowKey(message, index))
+func (m *MediaUI) fileRow(c *ui.Context, message coremodel.Message, row *mediaRowState) {
+	button := ui.Button(c, "下载"+message.FileName).Key("save-" + m.rowKey(message))
 	if button.Clicked() {
-		m.save(c, message, index, row)
+		m.save(c, message, row)
 	}
 	row.mu.Lock()
 	loading, loadErr, saveMessage := row.loading, row.err, row.message
@@ -209,7 +263,7 @@ func (m *MediaUI) fileRow(c *ui.Context, message coremodel.Message, index int, r
 	}
 }
 
-func (m *MediaUI) save(c *ui.Context, message coremodel.Message, index int, row *mediaRowState) {
+func (m *MediaUI) save(c *ui.Context, message coremodel.Message, row *mediaRowState) {
 	if m.saver == nil {
 		row.mu.Lock()
 		row.err, row.message = errors.New("保存不可用"), "保存失败"
@@ -260,10 +314,8 @@ func (m *MediaUI) previewDialog(c *ui.Context) {
 		panel.Width(560).Padding(16).Gap(12).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(8).Children(func() {
 			ui.Text(c, "图片预览").FontSize(16).FontWeight(600)
 			if m.preview == nil {
-				if data, err := os.ReadFile(m.previewEntry.Path); err == nil {
-					if source, err := ui.DecodeImage(data); err == nil {
-						ui.Image(c, source).Size(520, 360)
-					}
+				if source, err := m.decodedImage(m.previewEntry); err == nil {
+					ui.Image(c, source).Size(520, 360)
 				}
 			}
 			if m.previewErr != "" {

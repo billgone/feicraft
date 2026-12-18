@@ -192,7 +192,7 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 		t.Fatal("图片未触发生产下载")
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for !waveRowLoaded(a.messageList.Media.row(mediaRows[0], 0)) && time.Now().Before(deadline) {
+	for !waveRowLoaded(a.messageList.Media.row(mediaRows[0])) && time.Now().Before(deadline) {
 		mediaTester.Frame()
 		runtime.Gosched()
 	}
@@ -219,7 +219,7 @@ func TestWave3ProductionMediaSearchModulesAndLifecycleE2E(t *testing.T) {
 	fileTester.ClickAt((rect.X + rect.W/2), (rect.Y + rect.H/2))
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		row := a.messageList.Media.row(mediaRows[1], 0)
+		row := a.messageList.Media.row(mediaRows[1])
 		row.mu.Lock()
 		done := row.message == "已保存"
 		row.mu.Unlock()

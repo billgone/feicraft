@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -295,5 +296,74 @@ func TestCachePersistsCleanupAndAccessTimes(t *testing.T) {
 	}
 	if _, err := os.Stat(first.Path); err != nil {
 		t.Fatalf("最近使用项被误淘汰: %v", err)
+	}
+}
+
+// TestDownloadReleasesLockDuringNetworkIO 验证网络下载在互斥锁外进行：慢速
+// 下载在途时，其他键的缓存命中必须立即完成，不被网络 IO 阻塞。
+func TestDownloadReleasesLockDuringNetworkIO(t *testing.T) {
+	dir := t.TempDir()
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	downloader := downloaderFunc(func(ctx context.Context, metadata *feishu.MediaMetadata, limit int64) (*feishu.MediaDownload, error) {
+		if metadata.Key == "key_slow" {
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return &feishu.MediaDownload{Data: []byte("data-" + metadata.Key), FileName: metadata.Key + ".bin"}, nil
+	})
+	service, err := New(Config{Dir: dir, AccountID: "acct", MaxBytes: 1 << 20, MaxFileBytes: 1 << 20}, downloader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow := &feishu.MediaMetadata{MessageID: "om_slow", ChatID: "oc_1", Kind: "file", Key: "key_slow", FileName: "慢.bin", Size: int64(len("data-key_slow"))}
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := service.Download(context.Background(), slow)
+		slowDone <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("慢速下载未进入网络阶段")
+	}
+	// 预置另一文件的缓存，保证该路径走缓存命中。
+	cached := &feishu.MediaMetadata{MessageID: "om_1", ChatID: "oc_1", Kind: "file", Key: "key_1", FileName: "快.pdf", MIME: "application/pdf", Size: 5}
+	service.mu.Lock()
+	path := service.cachePath(cached)
+	service.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("quick"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(cacheRecord{FileName: "快.pdf", Size: 5, SHA256: hashBytes([]byte("quick")), Accessed: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".json", record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	entryDone := make(chan error, 1)
+	go func() {
+		_, err := service.Download(context.Background(), cached)
+		entryDone <- err
+	}()
+	select {
+	case err := <-entryDone:
+		if err != nil {
+			t.Fatalf("缓存命中不应被慢速下载阻塞: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("缓存命中被在途网络下载阻塞：下载仍持有互斥锁")
+	}
+	close(release)
+	if err := <-slowDone; err != nil {
+		t.Fatalf("慢速下载失败: %v", err)
 	}
 }

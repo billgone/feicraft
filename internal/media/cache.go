@@ -240,6 +240,8 @@ func (s *Service) cached(metadata *feishu.MediaMetadata) (string, cacheRecord, b
 }
 
 // Download 返回校验完成的缓存；下载、校验和 rename 全部成功才发布缓存键。
+// 网络下载在互斥锁外进行：锁只覆盖缓存查询、逐出与原子落盘，慢速下载
+// 不阻塞其他媒体条目的读取。同键并发下载各自原子写盘，内容一致无竞争。
 func (s *Service) Download(ctx context.Context, metadata *feishu.MediaMetadata) (Entry, error) {
 	if err := validateMetadata(metadata); err != nil {
 		return Entry{}, err
@@ -251,12 +253,13 @@ func (s *Service) Download(ctx context.Context, metadata *feishu.MediaMetadata) 
 		return Entry{}, ErrTooLarge
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if path, record, ok := s.cached(metadata); ok {
 		record.Accessed = s.now()
 		_ = writeRecord(path+".json", record)
+		s.mu.Unlock()
 		return Entry{Path: path, FileName: record.FileName, Size: record.Size}, nil
 	}
+	s.mu.Unlock()
 	download, err := s.download.DownloadMedia(ctx, metadata, s.maxFile)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -274,6 +277,14 @@ func (s *Service) Download(ctx context.Context, metadata *feishu.MediaMetadata) 
 		return Entry{}, ErrTooLarge
 	}
 	name := SafeFileName(download.FileName, metadata.Kind, metadata.Key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// 二次缓存检查：并发下载可能已发布同键内容。
+	if path, record, ok := s.cached(metadata); ok {
+		record.Accessed = s.now()
+		_ = writeRecord(path+".json", record)
+		return Entry{Path: path, FileName: record.FileName, Size: record.Size}, nil
+	}
 	path := s.cachePath(metadata)
 	record := cacheRecord{FileName: name, Size: int64(len(download.Data)), SHA256: hashBytes(download.Data), Accessed: s.now()}
 	if err := s.evictLocked(int64(len(download.Data))); err != nil {
@@ -290,6 +301,7 @@ func (s *Service) Download(ctx context.Context, metadata *feishu.MediaMetadata) 
 }
 
 // Save 将缓存内容原子保存到用户选择的目录，不直接采用服务端文件名作为路径。
+// 读盘在互斥锁外进行，不阻塞其他媒体条目。
 func (s *Service) Save(ctx context.Context, metadata *feishu.MediaMetadata, destination string) (Entry, error) {
 	if destination == "" {
 		return Entry{}, errors.New("保存路径不能为空")
@@ -298,8 +310,6 @@ func (s *Service) Save(ctx context.Context, metadata *feishu.MediaMetadata, dest
 	if err != nil {
 		return Entry{}, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	data, err := os.ReadFile(entry.Path)
 	if err != nil {
 		return Entry{}, err

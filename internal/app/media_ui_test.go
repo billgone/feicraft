@@ -300,3 +300,41 @@ func TestMediaFileSaveFailureFallback(t *testing.T) {
 		t.Fatalf("保存失败回退缺失: %v", tester.Texts())
 	}
 }
+
+// TestMediaImageDecodedOnceAcrossFrames 验证位图缓存：同一已加载图片在多帧
+// 渲染之间复用解码结果，不逐帧重复读盘与解码。
+func TestMediaImageDecodedOnceAcrossFrames(t *testing.T) {
+	store := newFakeMediaStore(t)
+	tester, _, mediaUI := mediaTester(store, mediaMessages(1), nil, nil, nil)
+	tester.Frame()
+	waitMedia(t, tester, func() bool { return store.callCount("img_000") == 1 })
+	tester.Frame()
+	tester.Frame()
+	tester.Frame()
+	if got := mediaUI.decodes(); got != 1 {
+		t.Fatalf("多帧渲染应复用解码位图，实际解码 %d 次", got)
+	}
+}
+
+// TestMediaRowStateSurvivesListIndexShift 验证稳定行键：消息在列表中的位置
+// 变化不重建行状态，不触发重复下载。
+func TestMediaRowStateSurvivesListIndexShift(t *testing.T) {
+	store := newFakeMediaStore(t)
+	messages := mediaMessages(4)
+	current := messages
+	state := messageListState{chatID: "oc_1", Media: NewMediaUI(store, nil, nil, nil)}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, current, "暂无消息") }, 640, 480, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.Frame()
+	waitMedia(t, tester, func() bool { return store.callCount("img_000") == 1 })
+	// 前插一条文本消息，图片行索引整体后移。
+	shifted := append([]coremodel.Message{{ID: "om_text", ChatID: "oc_1", Kind: coremodel.MessageKindText, Text: "文本"}}, messages...)
+	current = shifted
+	tester.Frame()
+	tester.Frame()
+	if got := store.callCount("img_000"); got != 1 {
+		t.Fatalf("行键稳定时索引位移不应重新下载: %d", got)
+	}
+}
