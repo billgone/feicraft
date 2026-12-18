@@ -17,7 +17,7 @@ import (
 
 const (
 	busyTimeoutMS = 5000
-	schemaVersion = 2
+	schemaVersion = 3
 	maxTextBytes  = 1 << 20
 )
 
@@ -68,6 +68,10 @@ CREATE TABLE cursors (
  CHECK (kind IN ('read', 'catchup', 'active')),
  CHECK (position >= 0)
 );`},
+	// 存储规范 3.3：position 不得用唯一约束替代 message_id 去重。v2 的唯一
+	// 索引会把与发送合成位置碰撞的对端消息静默判成重复丢弃，必须解除。
+	{3, "解除 position 唯一约束", `
+DROP INDEX IF EXISTS messages_position_unique;`},
 }
 
 // SQLiteStore 将写入串行化，并限制为单个连接，避免同进程连接间锁竞争。
@@ -314,18 +318,12 @@ func isUnique(err error) bool {
 	return errors.As(err, &sqliteErr) && (sqliteErr.Code() == 2067 || sqliteErr.Code() == 1555)
 }
 
+// duplicateIdentity 只按 message_id 归因重复：position 允许并列，
+// 同 position 的不同消息各自入库，互不为重复。
 func duplicateIdentity(ctx context.Context, tx *sql.Tx, input Message) (string, error) {
 	var id string
-	var query string
-	var args []any
-	if input.Position > 0 {
-		query = `SELECT message_id FROM messages WHERE account_id=? AND chat_id=? AND position=?`
-		args = []any{input.AccountID, input.ChatID, input.Position}
-	} else {
-		query = `SELECT message_id FROM messages WHERE account_id=? AND message_id=? AND (chat_id<>? OR position>0)`
-		args = []any{input.AccountID, input.MessageID, input.ChatID}
-	}
-	if err := tx.QueryRowContext(ctx, query, args...).Scan(&id); err == nil {
+	query := `SELECT message_id FROM messages WHERE account_id=? AND message_id=? AND chat_id<>?`
+	if err := tx.QueryRowContext(ctx, query, input.AccountID, input.MessageID, input.ChatID).Scan(&id); err == nil {
 		return id, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return "", err

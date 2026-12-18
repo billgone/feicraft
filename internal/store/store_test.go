@@ -191,23 +191,53 @@ func TestDedupAndAccountIsolation(t *testing.T) {
 	}
 }
 
-func TestPositionUniquenessAndZeroPositionFallback(t *testing.T) {
+// 位置冲突不得丢弃不同 message_id 的消息（存储规范 3.3：position 唯一约束
+// 不得替代 message_id 去重）。发送合成 position 与对端消息碰撞时两条都必须入库。
+func TestPositionCollisionKeepsDistinctMessagesAndZeroPositionFallback(t *testing.T) {
 	s, _ := openTestStore(t)
 	a := testMessage("a", "c", "a", 10)
 	b := testMessage("a", "c", "b", 10)
 	results := mustAppend(t, s, a, b)
-	if !results[0].Inserted || results[1].Inserted || results[1].Error != nil || results[1].DuplicateOf != "a" {
-		t.Fatalf("position 冲突结果 = %+v", results)
+	if !results[0].Inserted || !results[1].Inserted || results[1].Error != nil {
+		t.Fatalf("同 position 不同 message_id 必须都入库: %+v", results)
 	}
 	z1 := testMessage("a", "c", "z1", 0)
 	z2 := testMessage("a", "c", "z2", 0)
 	mustAppend(t, s, z1, z2)
 	rows, err := s.Messages(context.Background(), "a", "c", 0, 10)
-	if err != nil || len(rows) != 3 {
+	if err != nil || len(rows) != 4 {
 		t.Fatalf("position=0 回退行数 = %d, %v", len(rows), err)
 	}
-	if rows[0].MessageID != "z1" || rows[1].MessageID != "z2" || rows[2].MessageID != "a" {
+	if rows[0].MessageID != "z1" || rows[1].MessageID != "z2" || rows[2].MessageID != "a" || rows[3].MessageID != "b" {
 		t.Fatalf("稳定排序 = %+v", rows)
+	}
+}
+
+// 旧版本数据库（v2，带 position 唯一索引）升级后必须解除 position 唯一约束，
+// 使发送合成位置与对端消息碰撞时两条消息都能入库。
+func TestMigrationRemovesPositionUniqueIndex(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL);
+		INSERT INTO schema_migrations VALUES(1, 'baseline', '2026-01-01T00:00:00Z');` + migrations[0].sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s, err := OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := s.SchemaVersion(); got != schemaVersion {
+		t.Fatalf("升级后版本 = %d, 期望 %d", got, schemaVersion)
+	}
+	results := mustAppend(t, s, testMessage("a", "c", "a", 10), testMessage("a", "c", "b", 10))
+	if !results[0].Inserted || !results[1].Inserted {
+		t.Fatalf("升级后 position 冲突仍丢消息: %+v", results)
 	}
 }
 

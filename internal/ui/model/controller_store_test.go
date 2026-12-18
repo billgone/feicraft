@@ -437,6 +437,66 @@ func TestSendEchoBeforeConfirmationStillPersistsOriginSent(t *testing.T) {
 	}
 }
 
+// 端到端回归：发送合成 position 与对端消息声称的 position 碰撞时，
+// 两条消息都必须可见（转录 + 持久化 + 实时事件），不得按位置去重丢弃。
+func TestSendAndPeerCollidingPositionKeepsBothMessages(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	chat := newFakeChat()
+	events := make(chan coremodel.Message, 4)
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+		OnNewMessage:  func(message coremodel.Message) { events <- message },
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	chat.mu.Lock()
+	chat.state = coremodel.Connected
+	chat.mu.Unlock()
+	waitFor(t, controller, func(s State) bool { return s.Connection == coremodel.Connected && !s.Busy })
+
+	// 对端消息占据 position 1，聊天成为活动会话。
+	chat.messages <- coremodel.Message{ID: "om_p1", ChatID: "oc_a", SenderID: "ou_peer", Text: "你好", Position: 1}
+	waitFor(t, controller, func(s State) bool { return s.ActiveChatID == "oc_a" })
+	<-events
+
+	// 发送自己的消息，本地合成 position 2。
+	if err := controller.SetDraft("回复"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Send(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForStoreResults(t, messageStore, 2)
+
+	// 对端消息声称同一个 position 2、不同 message_id：不得被静默丢弃。
+	chat.messages <- coremodel.Message{ID: "om_p2", ChatID: "oc_a", SenderID: "ou_peer", Text: "并发消息", Position: 2}
+	waitForStore(t, messageStore, func(calls int) bool { return calls == 3 })
+
+	rows, err := messageStore.Messages(ctx, "ou_self", "oc_a", 0, 10)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("碰撞后库内应有 3 条消息: rows=%d err=%v", len(rows), err)
+	}
+	waitFor(t, controller, func(s State) bool {
+		return strings.Contains(s.Transcript, "并发消息") && strings.Contains(s.Transcript, "You: 回复")
+	})
+	select {
+	case event := <-events:
+		if event.ID != "om_p2" {
+			t.Fatalf("对端碰撞消息应发布实时事件: %+v", event)
+		}
+	default:
+		t.Fatal("对端碰撞消息未发布实时事件")
+	}
+}
+
 func TestStoreFailureHasNoSuccessSideEffectsAndCanRetry(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
