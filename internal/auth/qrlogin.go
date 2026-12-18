@@ -120,6 +120,7 @@ func (q *QrLogin) init(ctx context.Context) error {
 		return fmt.Errorf("build QR init request: %w", err)
 	}
 	q.applyQrHeaders(req, "")
+	q.sendJarCookies(req)
 	resp, err := q.http.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -180,6 +181,7 @@ func (q *QrLogin) Poll(ctx context.Context) (QrPollStatus, error) {
 		return 0, fmt.Errorf("build QR polling request: %w", err)
 	}
 	q.applyQrHeaders(req, q.flowKey)
+	q.sendJarCookies(req)
 	resp, err := q.http.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -325,6 +327,45 @@ func (q *QrLogin) applyQrHeaders(req *http.Request, flowKey string) {
 	req.Header.Set("Referer", q.region.AccountsOrigin()+"/accounts/page/login?app_id=1")
 	if flowKey != "" {
 		req.Header.Set("X-Flow-Key", flowKey)
+	}
+}
+
+// sendJarCookies 把 jar 中已收集的 cookie 回发到本轮请求（requests.Session
+// 语义）。参考实现的会话在 init 与每次轮询间自动累积并回发 cookie；真机上
+// 服务器下发 session 的成功轮询之前，客户端已经回送过 init/前几轮下发的
+// 设备绑定 cookie（passport_web_did 等），服务器据此把新会话与设备绑定。
+// 匹配规则与浏览器一致：RFC 6265 域匹配 + 路径匹配，Secure cookie 只随
+// https 发送，已过期条目不发；发送顺序按域名/路径/名称排序保证确定性。
+func (q *QrLogin) sendJarCookies(req *http.Request) {
+	if len(q.jar) == 0 {
+		return
+	}
+	host := req.URL.Hostname()
+	cookies := make([]model.StoredCookie, 0, len(q.jar))
+	for _, c := range q.jar {
+		if c.Value == "" || !CookieAppliesToHost(c.Domain, host) || !cookiePathMatches(c.Path, req.URL.Path) {
+			continue
+		}
+		if c.Secure && req.URL.Scheme != "https" {
+			continue
+		}
+		if !c.Expires.IsZero() && !c.Expires.After(q.now()) {
+			continue
+		}
+		cookies = append(cookies, c)
+	}
+	sort.Slice(cookies, func(i, j int) bool {
+		a, b := cookies[i], cookies[j]
+		if a.Domain != b.Domain {
+			return a.Domain < b.Domain
+		}
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return a.Name < b.Name
+	})
+	for _, c := range cookies {
+		req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
 	}
 }
 

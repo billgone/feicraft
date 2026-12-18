@@ -263,6 +263,80 @@ func TestQrPollSucceedsWhenSessionCookieArrives(t *testing.T) {
 	}
 }
 
+// 真机形状回归（用户 5aa183e 登录诊断）：cookie 分散在 init、第一次轮询与
+// 成功轮询三个响应中下发（passport_trace_id/passport_web_did → login_recently
+// → session/session_list）。参考实现使用 requests.Session，累积 cookie 会随
+// 每个后续请求自动回发；本流程必须等价——init 与每次轮询都携带此前收集到
+// 的全部适用 cookie，否则服务器在成功轮询时收不到设备绑定 cookie，可能下发
+// 未经设备绑定的会话，随后被 frontier_ticket 以 local_device_id 拒绝。
+func TestQrFlowSendsAccumulatedCookiesOnEveryRound(t *testing.T) {
+	d := newScriptDoer(
+		jsonResponse(200, `{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"token":"tok"}}}`,
+			http.Header{
+				"X-Flow-Key": {"k"},
+				// init 下发设备与追踪 cookie（真机 5 条 cookie 的前两条）。
+				"Set-Cookie": {
+					"passport_web_did=dev-123; Domain=feishu.cn; Path=/; Secure",
+					"passport_trace_id=trace-19char; Domain=feishu.cn; Path=/; Secure",
+				},
+			}),
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":1}}}`,
+			// 第一次轮询下发登录近况 cookie。
+			"login_recently=1; Domain=feishu.cn; Path=/; Secure"),
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":2}}}`),
+		// 成功轮询：服务器在此响应下发 session；请求必须已携带此前累积 cookie。
+		pollingResponse(`{"code":0,"data":{"next_step":"qr_login_polling","step_info":{"status":0}}}`,
+			"session=sess-abc; Domain=feishu.cn; Path=/; Secure; HttpOnly",
+			"session_list=sess-abc; Domain=feishu.cn; Path=/; Secure"),
+	)
+	flow := startFlow(t, d)
+	ctx := context.Background()
+	if _, err := flow.Poll(ctx); err != nil { // 等待扫码
+		t.Fatal(err)
+	}
+	if _, err := flow.Poll(ctx); err != nil { // 已扫码待确认
+		t.Fatal(err)
+	}
+	if _, err := flow.Poll(ctx); err != nil { // 成功
+		t.Fatal(err)
+	}
+	// 请求序列：init、轮询×3。第一次轮询必须回发 init 下发的设备 cookie。
+	poll1, _ := d.requestAt(1)
+	if c, err := poll1.Cookie("passport_web_did"); err != nil || c.Value != "dev-123" {
+		t.Fatalf("第一次轮询必须回发 init 下发的 passport_web_did: %v", err)
+	}
+	if _, err := poll1.Cookie("login_recently"); err == nil {
+		t.Fatal("第一次轮询不应携带其响应尚未下发的 login_recently")
+	}
+	// 成功轮询必须携带 init 与第一次轮询收集到的全部 cookie。
+	poll3, _ := d.requestAt(3)
+	for _, want := range []struct{ name, value string }{
+		{"passport_web_did", "dev-123"},
+		{"passport_trace_id", "trace-19char"},
+		{"login_recently", "1"},
+	} {
+		c, err := poll3.Cookie(want.name)
+		if err != nil || c.Value != want.value {
+			t.Fatalf("成功轮询必须回发此前收集的 %s=%s: %v", want.name, want.value, err)
+		}
+	}
+	// 成功轮询不得回发本响应才下发的 session（此刻 jar 尚无该 cookie）。
+	if _, err := poll3.Cookie("session"); err == nil {
+		t.Fatal("成功轮询请求不应携带尚未下发的 session cookie")
+	}
+	// 采纳的会话必须包含全部 5 个 cookie（累积而非仅末次响应）。
+	data, err := flow.Session()
+	if err != nil {
+		t.Fatalf("会话收集失败: %v", err)
+	}
+	if len(data.Cookies) != 5 {
+		t.Fatalf("应收集 5 个 cookie，实际 %d 个: %v", len(data.Cookies), data.Cookies)
+	}
+	if data.DeviceID != "dev-123" {
+		t.Fatalf("设备标识派生错误: %q", data.DeviceID)
+	}
+}
+
 // 真机时序回归：用户在手机上确认后，成功那一次轮询响应同时携带
 // host-only（无 Domain 属性）的 session cookie 与跳出轮询步骤的 next_step。
 // 网页端行为参考（refer/LarkAgentX/larkx/auth.py:213）在 next_step 变化时结束
