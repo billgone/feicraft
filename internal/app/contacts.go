@@ -22,17 +22,20 @@ type ContactsService interface {
 }
 
 // ContactsPane 是可独立挂载的 MyGo 原生联系人组件；主窗口由集成层决定挂载位置。
+// 账号切换或退出登录时集成层必须调用 Reset，避免旧账号联系人残留。
 type ContactsPane struct {
 	service ContactsService
 
-	mu     sync.RWMutex
-	query  string
-	rows   []contacts.Person
-	detail contacts.Person
-	status string
-	chatID string
-	busy   bool
-	loaded bool
+	mu         sync.RWMutex
+	generation int
+	query      string
+	rows       []contacts.Person
+	detail     contacts.Person
+	status     string
+	chatID     string
+	busy       bool
+	loaded     bool
+	staleLoads int
 
 	selected int
 	list     ui.ListState
@@ -44,6 +47,29 @@ func NewContactsPane(service ContactsService) (*ContactsPane, error) {
 		return nil, errors.New("联系人服务未配置")
 	}
 	return &ContactsPane{service: service, selected: -1}, nil
+}
+
+// Reset 清空查询、联系人列表、详情与选中态，并使在途的旧账号加载结果
+// 失效（完成后按代数丢弃，不写回）。账号切换与退出登录必须调用。
+func (p *ContactsPane) Reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.generation++
+	p.query = ""
+	p.rows = nil
+	p.detail = contacts.Person{}
+	p.status = ""
+	p.chatID = ""
+	p.busy = false
+	p.loaded = false
+	p.selected = -1
+}
+
+// discards 返回被代数防护丢弃的加载完成次数，供确定性测试观察。
+func (p *ContactsPane) discards() int {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.staleLoads
 }
 
 // View 返回可交给 MyGo 或 ui.Tester 的生产视图。
@@ -137,7 +163,8 @@ func (p *ContactsPane) View(c *ui.Context) {
 
 // Load 加载第一页联系人，可由主窗口导航或测试直接调用。
 func (p *ContactsPane) Load() {
-	if !p.beginWork("") {
+	generation, ok := p.beginWork("")
+	if !ok {
 		return
 	}
 	go func() {
@@ -145,6 +172,10 @@ func (p *ContactsPane) Load() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.busy = false
+		if p.generation != generation {
+			p.staleLoads++
+			return
+		}
 		if err != nil {
 			p.status = "联系人加载失败：" + err.Error()
 			return
@@ -168,7 +199,8 @@ func (p *ContactsPane) SearchContacts() {
 		p.mu.Unlock()
 		return
 	}
-	if !p.beginWork("") {
+	generation, ok := p.beginWork("")
+	if !ok {
 		return
 	}
 	go func() {
@@ -176,6 +208,10 @@ func (p *ContactsPane) SearchContacts() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.busy = false
+		if p.generation != generation {
+			p.staleLoads++
+			return
+		}
 		if err != nil {
 			p.status = "联系人搜索失败：" + err.Error()
 			return
@@ -201,7 +237,8 @@ func (p *ContactsPane) StartP2PChat() {
 	if person.ID == "" || person.Type == 3 {
 		return
 	}
-	if !p.beginWork("") {
+	generation, ok := p.beginWork("")
+	if !ok {
 		return
 	}
 	go func() {
@@ -209,6 +246,10 @@ func (p *ContactsPane) StartP2PChat() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.busy = false
+		if p.generation != generation {
+			p.staleLoads++
+			return
+		}
 		if err != nil {
 			p.status = "发起私聊失败：" + err.Error()
 			return
@@ -224,11 +265,14 @@ func (p *ContactsPane) selectPerson(person contacts.Person) {
 	p.chatID = ""
 	p.status = ""
 	p.mu.Unlock()
+	p.mu.Lock()
+	generation := p.generation
+	p.mu.Unlock()
 	go func() {
 		detail, err := p.service.Detail(context.Background(), person)
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if p.detail.ID != person.ID {
+		if p.generation != generation || p.detail.ID != person.ID {
 			return
 		}
 		if err != nil {
@@ -245,15 +289,17 @@ func (p *ContactsPane) setQuery(query string) {
 	p.mu.Unlock()
 }
 
-func (p *ContactsPane) beginWork(status string) bool {
+// beginWork 原子登记一次在途操作并返回当前代数；完成后代数不一致即视为
+// 跨账号残留结果并丢弃。
+func (p *ContactsPane) beginWork(status string) (int, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.busy {
-		return false
+		return 0, false
 	}
 	p.busy = true
 	p.status = status
-	return true
+	return p.generation, true
 }
 
 func contactsPersonLabel(person contacts.Person) string {

@@ -31,7 +31,6 @@ type MyGoNotifier struct {
 	onError   func(error)
 	mu        sync.Mutex
 	active    map[string]NativeNotification
-	closed    bool
 }
 
 // NewMyGo 创建适配器，不创建系统通知。
@@ -52,10 +51,7 @@ func (n *MyGoNotifier) Supported() bool {
 	if n == nil {
 		return false
 	}
-	n.mu.Lock()
-	closed := n.closed
-	n.mu.Unlock()
-	return !closed && n.supported != nil && n.supported()
+	return n.supported != nil && n.supported()
 }
 
 // Show 映射 MyGo 选项并注册稳定 ID 点击；投递失败不留下可点击会话。
@@ -74,11 +70,6 @@ func (n *MyGoNotifier) Show(ctx context.Context, p Plan) error {
 		return err
 	}
 	n.mu.Lock()
-	if n.closed {
-		n.mu.Unlock()
-		note.Close()
-		return errors.New("通知器已关闭")
-	}
 	if previous := n.active[p.ID]; previous != nil {
 		previous.Close()
 	}
@@ -87,7 +78,7 @@ func (n *MyGoNotifier) Show(ctx context.Context, p Plan) error {
 	note.OnClick(func() {
 		n.mu.Lock()
 		current := n.active[p.ID]
-		valid := !n.closed && current == note
+		valid := current == note
 		n.mu.Unlock()
 		if !valid {
 			return
@@ -124,13 +115,13 @@ func (n *MyGoNotifier) Close(id string) error {
 	return nil
 }
 
-// CloseAll 关闭当前账号的全部通知，不调用跨账号的全局清理。
+// CloseAll 关闭当前账号的全部活动通知，不清空通知器本身：重新登录或切换
+// 账号后同一通知器继续可用。跨账号的全局清理由上层在退出流程中显式完成。
 func (n *MyGoNotifier) CloseAll() error {
 	if n == nil {
 		return nil
 	}
 	n.mu.Lock()
-	n.closed = true
 	notes := n.active
 	n.active = map[string]NativeNotification{}
 	n.mu.Unlock()

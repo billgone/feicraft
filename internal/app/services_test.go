@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/qiangyt/FeiCraft/internal/contacts"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/notify"
 	"github.com/qiangyt/FeiCraft/internal/tray"
@@ -14,7 +16,8 @@ import (
 )
 
 type testNotificationSink struct {
-	plans []notify.Plan
+	plans         []notify.Plan
+	closeAllCalls int
 }
 
 func (s *testNotificationSink) Supported() bool { return true }
@@ -23,6 +26,7 @@ func (s *testNotificationSink) Show(_ context.Context, plan notify.Plan) error {
 	return nil
 }
 func (s *testNotificationSink) Close(string) error { return nil }
+func (s *testNotificationSink) CloseAll() error    { s.closeAllCalls++; return nil }
 
 type testNativeWindow struct {
 	shown, focused, hidden, closed int
@@ -136,3 +140,62 @@ func (t *testNativeTray) Destroy()                      { t.destroyed = true }
 type testNativeMenu struct{}
 
 func (*testNativeMenu) Invoke(int) error { return errors.New("未使用") }
+
+// TestSignOutResetsAccountScopedShellState 验证退出登录清理缝隙：通知点击
+// 映射、已投递通知与联系人窗格都随账号清理，旧账号状态不残留。
+func TestSignOutResetsAccountScopedShellState(t *testing.T) {
+	controller := uimodel.NewController(uimodel.ControllerConfig{Authenticator: serviceTestAuth{}, NewClient: func(model.SessionData) (uimodel.Client, error) { return serviceTestClient{}, nil }})
+	defer controller.Close()
+	if err := controller.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewWithController(Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.windowOps = &testNativeWindow{}
+	sink := &testNotificationSink{}
+	service := notify.NewService(notify.ServiceOptions{Sink: sink})
+	defer service.Shutdown()
+	a.ConfigureNotifications(service)
+	contactService := &contactsPaneService{page: contacts.ContactsPage{People: []contacts.Person{{ID: "ou_1", Name: "张三"}}}}
+	a.SetContactsService(contactService)
+	if a.contacts == nil {
+		t.Fatal("联系人窗格未挂载")
+	}
+	tester := ui.NewTesterWith(a.contacts.View, 900, 620, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.Frame()
+	a.contacts.Load()
+	waitContactsPane(t, tester, func() bool { return paneSnapshot(a.contacts).loaded })
+	if err := controller.OpenChat("oc_notify", "通知会话"); err != nil {
+		t.Fatal(err)
+	}
+	a.handleNewMessage(model.Message{ID: "om_1", ChatID: "oc_notify", SenderID: "ou_peer", Text: "正文", CreatedAt: time.Now().UTC()})
+	if err := service.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.plans) != 1 {
+		t.Fatalf("通知未投递: %+v", sink.plans)
+	}
+	if err := controller.SignOut(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.notificationChat) != 0 {
+		t.Fatalf("退出登录应清空通知点击映射: %v", a.notificationChat)
+	}
+	if sink.closeAllCalls != 1 {
+		t.Fatalf("退出登录应关闭全部系统通知: %d", sink.closeAllCalls)
+	}
+	if got := paneSnapshot(a.contacts); got.loaded || len(got.rows) != 0 || got.detail.ID != "" {
+		t.Fatalf("退出登录应清空联系人窗格: %+v", got)
+	}
+	a.notificationMu.Lock()
+	cleared := a.notifiedAccount == ""
+	a.notificationMu.Unlock()
+	if !cleared {
+		t.Fatal("退出登录应重置账号标记")
+	}
+}

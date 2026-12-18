@@ -245,3 +245,70 @@ func TestShutdownDropsQueuedEventsAndStopsDelivery(t *testing.T) {
 		t.Fatalf("关闭后不应继续投递: %d → %d", calls, s.calls())
 	}
 }
+
+// closeAllSink 记录 CloseAll 调用，验证账号重置缝隙。
+type closeAllSink struct {
+	mu            sync.Mutex
+	plans         []notify.Plan
+	closeAllCalls int
+}
+
+func (s *closeAllSink) Supported() bool { return true }
+func (s *closeAllSink) Show(_ context.Context, p notify.Plan) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.plans = append(s.plans, p)
+	return nil
+}
+func (s *closeAllSink) Close(string) error { return nil }
+func (s *closeAllSink) CloseAll() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeAllCalls++
+	return nil
+}
+func (s *closeAllSink) closeAllCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closeAllCalls
+}
+
+// TestResetAccountClearsDeliveredAndClosesAllNotifications 验证退出登录与
+// 账号切换缝隙：清空去重集合、丢弃旧账号排队事件并关闭全部系统通知，
+// 同一通知器随后可继续服务新账号。
+func TestResetAccountClearsDeliveredAndClosesAllNotifications(t *testing.T) {
+	s := &closeAllSink{}
+	v := notify.NewService(notify.ServiceOptions{Sink: s, Now: func() time.Time { return event().CreatedAt }})
+	defer v.Shutdown()
+	if err := v.Handle(context.Background(), event()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.plans) != 1 {
+		t.Fatalf("投递失败: %+v", s.plans)
+	}
+	if err := v.Handle(context.Background(), event()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.plans) != 1 {
+		t.Fatal("重复事件应被去重抑制")
+	}
+	v.ResetAccount()
+	if got := s.closeAllCount(); got != 1 {
+		t.Fatalf("ResetAccount 应关闭全部系统通知: %d", got)
+	}
+	if err := v.Handle(context.Background(), event()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.WaitIdle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.plans) != 2 {
+		t.Fatalf("重置后同 ID 应可再次投递: %d", len(s.plans))
+	}
+}

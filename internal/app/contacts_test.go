@@ -157,12 +157,18 @@ type contactsPaneService struct {
 	started       string
 	searchStarted chan struct{}
 	searchRelease chan struct{}
+	// contactRelease 非空时 Contacts 阻塞直到放行，供重置竞态测试使用。
+	contactRelease chan struct{}
 }
 
 func (s *contactsPaneService) Contacts(context.Context, contacts.ContactsPageRequest) (contacts.ContactsPage, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.contactN++
+	release := s.contactRelease
+	s.mu.Unlock()
+	if release != nil {
+		<-release
+	}
 	return s.page, s.err
 }
 func (s *contactsPaneService) Department(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
@@ -270,4 +276,48 @@ func TestNativeShellMountsContactsAndStartsP2PChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitContactsPane(t, tester, func() bool { return service.startedUser() == "ou_1" })
+}
+
+// TestContactsPaneResetClearsStateAndDiscardsInflightLoads 验证账号切换缝隙：
+// Reset 清空既有联系人与选中态，且 Reset 之后才完成的旧账号加载不得写回。
+func TestContactsPaneResetClearsStateAndDiscardsInflightLoads(t *testing.T) {
+	service := &contactsPaneService{page: contacts.ContactsPage{People: []contacts.Person{{ID: "ou_old", Name: "旧账号联系人"}}}}
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(pane.View, 900, 620, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.Frame()
+	service.mu.Lock()
+	release := make(chan struct{})
+	service.contactRelease = release
+	service.mu.Unlock()
+	if err := tester.Click("加载联系人"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool { return service.contactCalls() == 1 })
+	pane.Reset()
+	snapshot := paneSnapshot(pane)
+	if snapshot.loaded || len(snapshot.rows) != 0 || snapshot.detail.ID != "" || snapshot.chatID != "" || snapshot.query != "" {
+		t.Fatalf("Reset 应清空窗格状态: %+v", snapshot)
+	}
+	close(release)
+	waitContactsPane(t, tester, func() bool { return pane.discards() == 1 })
+	if got := paneSnapshot(pane); len(got.rows) != 0 || got.loaded {
+		t.Fatalf("被 Reset 打断的旧账号加载不得写回: %+v", got)
+	}
+	service.mu.Lock()
+	service.contactRelease = nil
+	service.page = contacts.ContactsPage{People: []contacts.Person{{ID: "ou_new", Name: "新账号联系人"}}}
+	service.mu.Unlock()
+	if err := tester.Click("加载联系人"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool {
+		got := paneSnapshot(pane)
+		return got.loaded && len(got.rows) == 1 && got.rows[0].ID == "ou_new"
+	})
 }

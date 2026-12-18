@@ -405,6 +405,35 @@ func (s *Service) Shutdown() {
 	<-s.workerOff
 }
 
+// ResetAccount 清理当前账号的通知状态：清空去重登记、丢弃排队中的旧账号
+// 事件并关闭全部已投递的系统通知。退出登录与账号切换必须调用，防止旧
+// 账号通知残留或跨账号去重驻留；同一通知器随后可继续服务新账号。
+func (s *Service) ResetAccount() {
+	s.mu.Lock()
+	s.delivered = map[string]struct{}{}
+	s.order = nil
+	s.mu.Unlock()
+	for {
+		select {
+		case event := <-s.queue:
+			event.cancel()
+			s.finishDelivery(event, nil, false)
+			if s.onDropped != nil {
+				s.onDropped(event.event)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if s.sink == nil {
+		return
+	}
+	if closer, ok := s.sink.(interface{ CloseAll() error }); ok {
+		_ = closer.CloseAll()
+	}
+}
+
 // Close 关闭指定通知并允许同 ID 再次投递。
 func (s *Service) Close(id string) error {
 	s.mu.Lock()

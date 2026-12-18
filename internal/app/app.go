@@ -172,6 +172,7 @@ type App struct {
 	notifications    NotificationService
 	notificationMu   sync.Mutex
 	notificationChat map[string]string
+	notifiedAccount  string
 	windowMu         sync.RWMutex
 	window           *mygo.Window
 	windowOps        nativeWindow
@@ -289,6 +290,41 @@ func (a *App) closeChatNotifications(chatID string) {
 	}
 }
 
+// ResetAccountState 清理随账号驻留的原生壳状态：通知点击映射、已投递的
+// 系统通知与联系人窗格缓存。账号切换与退出登录必须调用，防止旧账号通知
+// 点击恢复或旧账号联系人残留。
+func (a *App) ResetAccountState() {
+	a.notificationMu.Lock()
+	a.notificationChat = map[string]string{}
+	a.notificationMu.Unlock()
+	if service := a.notifications; service != nil {
+		if resetter, ok := service.(interface{ ResetAccount() }); ok {
+			resetter.ResetAccount()
+		} else if closer, ok := service.(interface{ CloseAll() error }); ok {
+			_ = closer.CloseAll()
+		}
+	}
+	if a.contacts != nil {
+		a.contacts.Reset()
+	}
+}
+
+// resetAccountScopedState 在账号身份变化时触发账号级清理；refresh 在每次
+// 控制器状态变化时调用，身份未变时不做任何事。
+func (a *App) resetAccountScopedState(signedIn bool) {
+	accountID := ""
+	if signedIn {
+		accountID = a.controller.AccountID()
+	}
+	a.notificationMu.Lock()
+	changed := a.notifiedAccount != accountID
+	a.notifiedAccount = accountID
+	a.notificationMu.Unlock()
+	if changed {
+		a.ResetAccountState()
+	}
+}
+
 // SetContactsService 挂载原生通讯录窗格；nil 时保留聊天主视图。
 func (a *App) SetContactsService(service ContactsService) {
 	pane, err := NewContactsPane(service)
@@ -331,6 +367,10 @@ func (a *App) hideWindow() {
 func (a *App) shutdown() {
 	a.closeOnce.Do(func() {
 		_ = a.shutdownWave3()
+		// 退出前取消在途通知投递并排空队列，不再等待系统调用返回。
+		if service, ok := a.notifications.(interface{ Shutdown() }); ok {
+			service.Shutdown()
+		}
 		if a.tray != nil {
 			_ = a.tray.Close(context.Background())
 		}
@@ -366,6 +406,7 @@ func (a *App) refresh(state uimodel.State) {
 	a.waveMu.Lock()
 	a.syncWaveAccountLocked(a.controller.AccountID(), state.SignedIn)
 	a.waveMu.Unlock()
+	a.resetAccountScopedState(state.SignedIn)
 	a.windowMu.RLock()
 	window := a.window
 	a.windowMu.RUnlock()

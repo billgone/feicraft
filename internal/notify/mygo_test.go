@@ -136,3 +136,31 @@ func TestCloseAllOnlyTracksSuccessfulDeliveries(t *testing.T) {
 		t.Fatal("仅成功的投递应被关闭")
 	}
 }
+
+// TestCloseAllKeepsNotifierReusableForNextAccount 验证账号切换语义：CloseAll
+// 只清理当前账号的活动通知，不永久禁用通知器，重新登录后继续可用。
+func TestCloseAllKeepsNotifierReusableForNextAccount(t *testing.T) {
+	f := &factory{}
+	n, err := notify.NewMyGo(notify.MyGoOptions{Supported: f.supported, New: f.new})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Show(context.Background(), notify.Plan{ID: "chat:a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.CloseAll(); err != nil {
+		t.Fatal(err)
+	}
+	if !f.notes[0].closed {
+		t.Fatal("CloseAll 应关闭当前账号通知")
+	}
+	if !n.Supported() {
+		t.Fatal("CloseAll 不应永久禁用通知器")
+	}
+	if err := n.Show(context.Background(), notify.Plan{ID: "chat:重新登录"}); err != nil {
+		t.Fatalf("重新登录后通知器应继续可用: %v", err)
+	}
+	if len(f.notes) != 2 {
+		t.Fatalf("重新登录后应产生新通知: %d", len(f.notes))
+	}
+}
