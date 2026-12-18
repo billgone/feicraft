@@ -92,7 +92,13 @@ func TestGatewayIdentityUsesOfficialSettingsRequestShape(t *testing.T) {
 					t.Fatalf("settings 不得发送未证实参数 %s", key)
 				}
 			}
-			for _, header := range []string{"Cookie", "X-Csrf-Token", "X-App-Id", "X-Appid", "Origin", "Referer"} {
+			if got := req.Header.Get("User-Agent"); got != browserUserAgent {
+				t.Fatalf("settings User-Agent=%q，期望浏览器 UA", got)
+			}
+			if got := req.Header.Get("Accept"); got != "application/json, text/plain, */*" {
+				t.Fatalf("settings Accept=%q", got)
+			}
+			for _, header := range []string{"Cookie", "Authorization", "X-Csrf-Token", "X-Ticket", "X-Flow-Key", "X-App-Id", "X-Appid", "X-Device-Info", "Origin", "Referer"} {
 				if req.Header.Get(header) != "" {
 					t.Fatalf("settings 不得发送凭据或额外网页头 %s", header)
 				}

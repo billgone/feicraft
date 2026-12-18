@@ -502,6 +502,8 @@ func (s *Service) gatewayIdentity(ctx context.Context, data model.SessionData) (
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %w", ErrInvalidSession, ErrGatewayIdentity)
 	}
+	req.Header.Set("User-Agent", browserUserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
 	resp, err := s.http.Do(req)
 	if err != nil {
 		loginDebugf("网关配置 status=0 content_type=missing body_len=0 app_key=false app_key_len=0")
