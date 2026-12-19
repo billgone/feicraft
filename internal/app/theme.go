@@ -14,7 +14,6 @@ const (
 	ColorBgNav         = "#28313A" // 导航列背景（实测）
 	ColorBgNavSearch   = "#21272F" // 导航搜索框填充（实测）
 	ColorBgNavActive   = "#535B62" // 导航激活行（实测）
-	ColorBgTitlebar    = "#2C343F" // 标题栏背景（实测，右端 #323B45 取单值）
 	ColorBgRail        = "#1C1F21" // 图标栏背景（实测）
 	ColorBgList        = "#151515" // 会话列表背景（实测）
 	ColorBgDetail      = "#151515" // 详情区/消息区背景（实测）
@@ -34,12 +33,11 @@ const (
 	ColorSendIdle      = "#525252" // 空输入发送纸飞机（实测）
 )
 
-// 版式令牌（spec §2，UIA 树实测 bounds）。
+// 版式令牌（spec §2，UIA 树实测 bounds）。iter-007 起窗口标题栏由 Windows
+// 原生提供，自绘标题栏行与按钮热区令牌（原 标题栏高 28 / 按钮热区 34×26）
+// 随 R4 删除。
 const (
 	WindowMinWidth    = 960 // 窗口最小宽
-	TitleBarHeight    = 28  // 标题栏高
-	TitleButtonWidth  = 34  // 标题栏右侧按钮热区宽
-	TitleButtonHeight = 26  // 标题栏右侧按钮热区高
 	NavWidth          = 195 // 导航列宽
 	NavDividerWidth   = 4   // 导航列与消息栏之间的可拖分隔宽
 	RailWidth         = 53  // 图标栏宽

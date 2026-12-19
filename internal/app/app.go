@@ -629,6 +629,9 @@ func (a *App) shutdownWave3() error {
 
 // Run starts MyGo's native event loop. It must be called by the main goroutine.
 func (a *App) Run() error {
+	// R4：应用向系统声明深色外观（可在 Run 前设置），使 Windows 原生标题栏
+	// 与按钮随深色渲染（DWM UseImmersiveDarkMode，vendor system.go）。
+	mygo.Theme.SetSource(mygo.ThemeDark)
 	mygo.App.SetName(AppName)
 	mygo.App.SetVersion(Version)
 	mygo.App.WhenReady(func() {
@@ -654,8 +657,9 @@ func (a *App) Run() error {
 	return mygo.App.Run()
 }
 
-// view 渲染官方飞书深色主题的主窗口（iter-006 复刻）：
-// 自绘标题栏 + 三栏骨架（导航列 195 / 图标栏 53 + 会话列表 375 / 详情伸缩）。
+// view 渲染官方飞书深色主题的主窗口（iter-006 复刻，iter-007 起 Windows
+// 原生标题栏）：三栏骨架（导航列 195 / 图标栏 53 + 会话列表 375 / 详情伸缩）
+// 直接从客户区顶部开始。
 func (a *App) view(c *ui.Context) {
 	state := a.nativeState()
 	a.messageList.reset(state.activeChatID)
@@ -663,7 +667,6 @@ func (a *App) view(c *ui.Context) {
 	inChats := a.currentSection() == sectionChats
 	ui.Themed(c, theme).Fill().Children(func() {
 		ui.Column(c).Fill().Gap(0).Background(ui.Hex(ColorBgDetail)).Children(func() {
-			a.viewTitlebar(c)
 			ui.Row(c).Grow(1).FillHeight().Gap(0).Children(func() {
 				a.viewNav(c, state)
 				// 导航列与消息栏之间 4px 可拖分隔（需求 R2；本轮定宽视觉呈现）。
@@ -691,43 +694,6 @@ func (a *App) currentSection() nativeSection {
 	a.stateMu.RLock()
 	defer a.stateMu.RUnlock()
 	return a.section
-}
-
-// viewTitlebar 渲染自绘深色标题栏：高 28，右侧最小化/最大化/关闭（34×26
-// 热区），空白区承载窗口拖拽（需求 R2）。
-func (a *App) viewTitlebar(c *ui.Context) {
-	ui.Row(c).Height(TitleBarHeight).FillWidth().Shrink(0).Gap(0).Children(func() {
-		// 左端与导航列同色的延续区。
-		ui.Box(c).Width(NavWidth + NavDividerWidth).FillHeight().Background(ui.Hex(ColorBgNav)).Shrink(0)
-		ui.Box(c).Grow(1).FillHeight().Background(ui.Hex(ColorBgTitlebar)).DragWindow()
-		a.titleButton(c, "最小化", IconWinMin, func() { a.withWindow(func(w *mygo.Window) { w.Minimize() }) })
-		a.titleButton(c, "最大化", IconWinMax, func() { a.withWindow(func(w *mygo.Window) { w.Maximize() }) })
-		a.titleButton(c, "关闭", IconWinClose, func() { a.closeWindowRequested() })
-	})
-}
-
-// titleButton 渲染标题栏右侧一枚窗口按钮。
-func (a *App) titleButton(c *ui.Context, name string, icon *ui.SVG, onClick func()) {
-	button := ui.ButtonBase(c).Width(TitleButtonWidth).Height(TitleButtonHeight).Label(name).Center().Shrink(0)
-	button.Children(func() { ui.Icon(c, icon).FontSize(14).TextColor(ui.Hex(ColorTextSecondary)) })
-	if button.Clicked() {
-		onClick()
-	}
-}
-
-// withWindow 在生产窗口存在时执行窗口操作；headless 环境为无操作。
-func (a *App) withWindow(fn func(w *mygo.Window)) {
-	a.windowMu.RLock()
-	window := a.window
-	a.windowMu.RUnlock()
-	if window != nil {
-		fn(window)
-	}
-}
-
-// closeWindowRequested 处理关闭按钮：交由 OnClose 策略决定隐藏或退出。
-func (a *App) closeWindowRequested() {
-	a.withWindow(func(w *mygo.Window) { w.Close() })
 }
 
 // viewChatColumn 渲染消息栏：图标栏 53 + 会话列表 375（需求 R2/R4）。

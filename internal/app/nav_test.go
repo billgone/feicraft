@@ -112,33 +112,6 @@ func TestIter006NavSwitchesContactsAndSearch(t *testing.T) {
 	}
 }
 
-// TestIter006TitlebarButtonsAtRightEdge 断言自绘标题栏按钮热区与关闭可用。
-func TestIter006TitlebarButtonsAtRightEdge(t *testing.T) {
-	a, err := New(Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Controller().Close()
-	tester := newIter006Tester(t, a)
-	tester.Frame()
-	for _, name := range []string{"最小化", "最大化", "关闭"} {
-		rect, ok := tester.Find(name)
-		if !ok {
-			t.Fatalf("标题栏缺少 %s 按钮: %v", name, tester.Texts())
-		}
-		if rect.H > TitleButtonHeight || rect.W > TitleButtonWidth {
-			t.Fatalf("%s 热区超限: %+v", name, rect)
-		}
-	}
-	closeRect, _ := tester.Find("关闭")
-	if closeRect.X+closeRect.W < 959 {
-		t.Fatalf("关闭按钮未贴右缘: %+v", closeRect)
-	}
-	if err := tester.Click("关闭"); err != nil {
-		t.Fatalf("关闭按钮应可点: %v", err)
-	}
-}
-
 // TestIter006UnreadBadgeText 表驱动未读徽标文本（>99 → 99+）。
 func TestIter006UnreadBadgeText(t *testing.T) {
 	cases := []struct {

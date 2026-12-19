@@ -20,7 +20,6 @@ func TestThemeAnchorsSpecColors(t *testing.T) {
 		{"BgNav", ColorBgNav, "#28313A"},
 		{"BgNavSearch", ColorBgNavSearch, "#21272F"},
 		{"BgNavActive", ColorBgNavActive, "#535B62"},
-		{"BgTitlebar", ColorBgTitlebar, "#2C343F"},
 		{"BgRail", ColorBgRail, "#1C1F21"},
 		{"BgList", ColorBgList, "#151515"},
 		{"BgDetail", ColorBgDetail, "#151515"},
@@ -54,9 +53,6 @@ func TestThemeAnchorsSpecLayout(t *testing.T) {
 		want int
 	}{
 		{"窗口最小宽", WindowMinWidth, 960},
-		{"标题栏高", TitleBarHeight, 28},
-		{"标题栏按钮宽", TitleButtonWidth, 34},
-		{"标题栏按钮高", TitleButtonHeight, 26},
 		{"导航列宽", NavWidth, 195},
 		{"导航分隔宽", NavDividerWidth, 4},
 		{"图标栏宽", RailWidth, 53},

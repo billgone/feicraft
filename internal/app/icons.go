@@ -62,11 +62,6 @@ var (
 	// 状态图标（spec §5：双勾/静音铃）。
 	IconReadCheck = iconSVG(`<path d="M2.5 12.5 l4.2 4.2 L15 8.2"/><path d="M9.5 12.5 l4.2 4.2 L22 8.2"/>`)
 	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
-
-	// 自绘标题栏窗口按钮图标（需求 R2：最小化/最大化/关闭）。
-	IconWinMin   = iconSVG(`<path d="M5 12 h14"/>`)
-	IconWinMax   = iconSVG(`<rect x="5.5" y="5.5" width="13" height="13" rx="1.5"/>`)
-	IconWinClose = iconSVG(`<path d="M6 6 l12 12"/><path d="M18 6 l-12 12"/>`)
 )
 
 // allIcons 汇集全部自绘图标，供锚定测试与渲染冒烟遍历。
@@ -108,8 +103,5 @@ func allIcons() map[string]*ui.SVG {
 		"compose.chevron":  IconChevronDown,
 		"status.readcheck": IconReadCheck,
 		"status.belloff":   IconBellOff,
-		"win.min":          IconWinMin,
-		"win.max":          IconWinMax,
-		"win.close":        IconWinClose,
 	}
 }
