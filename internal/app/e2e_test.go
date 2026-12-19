@@ -24,6 +24,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
@@ -133,6 +134,9 @@ type gatewayConfig struct {
 	// pullChats 接管 X-Command=64（会话详情）的网关响应；nil 时返回空
 	// 会话集（会话列表名称回退显示 id）。
 	pullChats func(body []byte) []byte
+	// pullChatters 接管 X-Command=46（成员资料，R3 成员名解析）；nil 时
+	// 返回空资料集（发送者名回退显示 id）。
+	pullChatters func(body []byte) []byte
 	// catchupFeed 接管 cmd 1000；nil 返回空 feed，避免已连接场景额外补收。
 	catchupFeed func(body []byte) []byte
 	// markRead / pullHistory 接管 cmd 40/43；未配置时返回确定的空响应。
@@ -282,6 +286,23 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(cfg.pullChats(body))
+		case "46":
+			if cfg.pullChatters == nil {
+				// 默认返回空资料集：控制器解析不到发送者名时回退显示 id。
+				empty, err := goproto.Marshal(&pbchatters.PullChattersByIdsResponse{})
+				if err != nil {
+					t.Errorf("marshal 空 PullChattersByIdsResponse: %v", err)
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-protobuf")
+				// cmd 46 成员资料（proto 层未命名常量，用字面量）。
+				_, _ = w.Write(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
+					Command: 46, Payload: empty}))
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.pullChatters(body))
 		default:
 			t.Errorf("unexpected gateway command %q", r.Header.Get("X-Command"))
 			http.Error(w, "bad request", http.StatusBadRequest)

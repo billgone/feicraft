@@ -59,6 +59,13 @@ type CatchupClient interface {
 	CatchUp(context.Context, feishu.CatchUpInput, feishu.CatchupOptions) (*feishu.CatchUpResult, error)
 }
 
+// ChattersClient 是可选的成员资料能力（cmd 46）；控制器在补收批量入库后
+// 用它解析群消息发送者名（R3）。方法名与 feishu.Client 的
+// PullChattersByIds 对齐，生产客户端无需适配；基础 Client 不强制实现。
+type ChattersClient interface {
+	PullChattersByIds(context.Context, []string) ([]feishu.Profile, error)
+}
+
 // ControllerConfig accepts explicit adapters. NewServiceController supplies the
 // production auth and protocol clients used by the desktop application.
 type ControllerConfig struct {
@@ -380,6 +387,10 @@ func transcriptOf(lines []string) string {
 func messageLine(accountID string, message coremodel.Message, sent bool) string {
 	if sent || message.SenderID == accountID {
 		return "You: " + message.Text
+	}
+	// 发送者名已解析（R3）时显示名字；未解析回退显示 id。
+	if name := strings.TrimSpace(message.SenderName); name != "" {
+		return name + ": " + message.Text
 	}
 	return message.SenderID + ": " + message.Text
 }
@@ -1039,6 +1050,26 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		}
 	}
 	c.commitLocked()
+	// R3：收集本批消息的去重发送者 id（排除本人，展示层对本人固定显示
+	// "You"），供 cmd 46 批量解析；登记受影响会话用于解析后重建消息行。
+	senderIDs := make([]string, 0, len(inserted))
+	seenSenders := make(map[string]struct{}, len(inserted))
+	chatIDs := make([]string, 0, len(inserted))
+	seenChats := make(map[string]struct{}, len(inserted))
+	for _, message := range inserted {
+		if _, ok := seenChats[message.ChatID]; !ok && message.ChatID != "" {
+			seenChats[message.ChatID] = struct{}{}
+			chatIDs = append(chatIDs, message.ChatID)
+		}
+		if message.SenderID == "" || message.SenderID == accountID {
+			continue
+		}
+		if _, ok := seenSenders[message.SenderID]; ok {
+			continue
+		}
+		seenSenders[message.SenderID] = struct{}{}
+		senderIDs = append(senderIDs, message.SenderID)
+	}
 	c.mu.Unlock()
 	c.changed()
 	// R1：补收完成后触发本轮唯一的批量会话名解析（generation 防重入）。
@@ -1047,6 +1078,72 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		c.scheduleChatNamesBatchLocked(client, accountID, generation)
 	}
 	c.mu.Unlock()
+	// R3：发送者名解析异步进行；失败静默，行内回退显示 id。
+	c.mu.Lock()
+	current := c.catchupCurrentLocked(client, accountID, generation)
+	c.mu.Unlock()
+	if len(senderIDs) > 0 && current {
+		go c.resolveMemberNames(client, accountID, generation, senderIDs, chatIDs)
+	}
+}
+
+// resolveMemberNames 对补收消息的发送者 id 分批调 cmd 46（R3）。成功的名字
+// 写 resolvedNames 并回填消息 SenderName，重建受影响会话的消息行；失败静默
+// （Debug 日志），行内继续显示 id，本轮不再重试。
+func (c *Controller) resolveMemberNames(client Client, accountID string, generation uint64, senderIDs, chatIDs []string) {
+	chatters, ok := client.(ChattersClient)
+	if !ok {
+		return
+	}
+	for start := 0; start < len(senderIDs); start += maxNameBatchSize {
+		end := start + maxNameBatchSize
+		if end > len(senderIDs) {
+			end = len(senderIDs)
+		}
+		batch := senderIDs[start:end]
+		profiles, err := chatters.PullChattersByIds(c.ctx, batch)
+		if err != nil {
+			c.logger.Debug("批量成员名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
+			continue
+		}
+		c.mu.Lock()
+		current := c.catchupCurrentLocked(client, accountID, generation)
+		if current {
+			names := make(map[string]string, len(profiles))
+			for _, profile := range profiles {
+				names[profile.ID] = strings.TrimSpace(profile.Name)
+			}
+			for _, id := range batch {
+				// 空名也缓存（注销或不可见用户），避免重复请求。
+				c.resolvedNames[id] = names[id]
+			}
+			for _, chatID := range chatIDs {
+				rec := c.chats[chatID]
+				if rec == nil {
+					continue
+				}
+				for i := range rec.log {
+					if name, ok := names[rec.log[i].SenderID]; ok && name != "" {
+						rec.log[i].SenderName = name
+					}
+				}
+				rebuildChatLines(rec, accountID)
+			}
+			if active := c.state.ActiveChatID; active != "" {
+				if rec := c.chats[active]; rec != nil {
+					c.state.Transcript = transcriptOf(rec.lines)
+				}
+			}
+			c.commitLocked()
+		}
+		c.mu.Unlock()
+		if current {
+			c.changed()
+		}
+		if c.ctx.Err() != nil {
+			return
+		}
+	}
 }
 
 func (c *Controller) reportStoreFailure(client Client, accountID string, generation uint64) {
