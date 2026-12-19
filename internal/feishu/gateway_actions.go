@@ -436,8 +436,11 @@ func (c *Client) UploadFile(ctx context.Context, request UploadFileRequest) (*Up
 	return &UploadFileResult{Key: uploadID, Name: name, Size: int64(len(request.Data)), Mime: mimeType, CryptoToken: completed.GetCryptoToken()}, nil
 }
 
-// gatewayProto 统一校验 HTTP 状态、Packet.cmd/status、protobuf 解码及
+// gatewayProto 统一校验 HTTP 状态、Packet.status、protobuf 解码及
 // proto2 required 字段，避免每个 action 重复实现响应验证。
+// 真机证据（2026-12-19，cmd 1000 响应 command=1 status=0 载荷 125,608 字节）：
+// 官方网关不回显请求命令，成败只以 status 判定；参照官方行为参照
+// refer/LarkAgentX/larkx/client.py 对响应不做命令回显校验。
 func (c *Client) gatewayProto(ctx context.Context, command int32, request, response goproto.Message) (goproto.Message, error) {
 	payload, err := marshalActionPayload(request)
 	if err != nil {
@@ -451,8 +454,9 @@ func (c *Client) gatewayProto(ctx context.Context, command int32, request, respo
 	if err != nil {
 		return nil, errors.New("decode Feishu action response failed")
 	}
-	if packet.Command != command || packet.Status != 0 {
-		return nil, errors.New("Feishu action response command or status is invalid")
+	if packet.Status != 0 {
+		// 观测值仅含数字命令/状态码与长度，便于真机协议对齐；不含任何消息内容或凭据。
+		return nil, fmt.Errorf("Feishu action response command or status is invalid (expect_cmd=%d got_cmd=%d status=%d payload_len=%d)", command, packet.Command, packet.Status, len(packet.Payload))
 	}
 	if err := goproto.Unmarshal(packet.Payload, response); err != nil {
 		return nil, errors.New("decode Feishu action response failed")

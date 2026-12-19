@@ -51,7 +51,7 @@ func TestPullFeedCardsPagingAndMapping(t *testing.T) {
 	}
 }
 
-func TestPullFeedCardsRejectsInvalidArgumentsAndResponse(t *testing.T) {
+func TestPullFeedCardsRejectsInvalidArgumentsAndToleratesCommandMismatch(t *testing.T) {
 	client := actionGateway(t, nil, nil)
 	if _, err := client.PullFeedCards(context.Background(), -1, 1); err == nil {
 		t.Fatal("应拒绝负游标")
@@ -59,8 +59,10 @@ func TestPullFeedCardsRejectsInvalidArgumentsAndResponse(t *testing.T) {
 	if _, err := client.PullFeedCards(context.Background(), 0, 0); err == nil {
 		t.Fatal("应拒绝零数量")
 	}
-	client = actionGateway(t, []actionExchange{{command: 1000, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 46, message: &pbfeed.PullFeedCardsResponse{}}})
-	if _, err := client.PullFeedCards(context.Background(), 0, 10); err == nil {
-		t.Fatalf("错误响应命令应被拒绝: %v", err)
+	// 真机证据（2026-12-19）：官方网关不回显请求命令；非回显命令 + 合法
+	// 同类型载荷必须成功，成败只由 status 判定。
+	client = actionGateway(t, []actionExchange{{command: 1000, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 46, message: &pbfeed.PullFeedCardsResponse{NextCursor: goproto.Int64(7)}}})
+	if page, err := client.PullFeedCards(context.Background(), 0, 10); err != nil || page.NextCursor != 7 {
+		t.Fatalf("非回显命令的成功响应不应被拒绝: %+v, %v", page, err)
 	}
 }

@@ -62,10 +62,12 @@ func TestPullContactsCommandPayloadPagingAndDTOMapping(t *testing.T) {
 	}
 }
 
-func TestPullContactsRejectsWrongCommand(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 37, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 80, message: &pbdepartment.PullDepartmentStructureResponse{}}})
-	if _, err := client.PullContacts(context.Background(), contacts.ContactsPageRequest{Count: 10}); err == nil {
-		t.Fatal("应拒绝错误响应命令")
+// 真机证据（2026-12-19）：官方网关不回显请求命令，成败只由 status 判定。
+func TestPullContactsToleratesCommandMismatch(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: 37, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 80, message: &pbcontacts.PullContactsResponse{HasMore: goproto.Bool(false)}}})
+	page, err := client.PullContacts(context.Background(), contacts.ContactsPageRequest{Count: 10})
+	if err != nil || len(page.People) != 0 || page.HasMore {
+		t.Fatalf("非回显命令的成功响应不应被拒绝: %+v, %v", page, err)
 	}
 }
 

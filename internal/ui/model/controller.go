@@ -827,6 +827,9 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 		current := err == nil && c.catchupCurrentLocked(client, accountID, generation)
 		c.mu.Unlock()
 		if current {
+			// 诊断：补收结果可观测，区分"发现 0 会话"与"请求失败"；数值
+			// 与游标不含消息内容或凭据。
+			c.logger.Info("补收完成", "discovered", len(result.DiscoveredChats), "missing", len(result.MissingMessages), "updated", len(result.UpdatedChats), "next_cursor", result.NextCursor)
 			c.applyCatchup(ctx, client, accountID, generation, result)
 			return
 		}
@@ -840,6 +843,9 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 		}
 		c.mu.Unlock()
 		if current {
+			// 诊断：补收失败必须可见，否则真机空会话列表无从排查；错误
+			// 文本已由协议层脱敏（仅命令/状态码观测值）。
+			c.logger.Warn("补收尝试失败", "attempt", attempt+1, "error", err)
 			c.changed()
 		}
 		if attempt == 2 {

@@ -7,7 +7,6 @@ import (
 
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -33,13 +32,16 @@ func TestPullChattersByIdsStringIDsAndProfiles(t *testing.T) {
 	}
 }
 
-func TestPullChattersByIdsEmptyAndWrongCommand(t *testing.T) {
+// 真机证据（2026-12-19）：官方网关不回显请求命令；非回显命令 + 空响应
+// 映射为回退 ID 的空资料列表。
+func TestPullChattersByIdsEmptyAndCommandMismatch(t *testing.T) {
 	client := actionGateway(t, nil, nil)
 	if profiles, err := client.PullChattersByIds(context.Background(), nil); err != nil || len(profiles) != 0 {
 		t.Fatalf("空输入不应请求网关: %+v, %v", profiles, err)
 	}
-	client = actionGateway(t, []actionExchange{{command: 46, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 1000, message: &pbfeed.PullFeedCardsResponse{}}})
-	if _, err := client.PullChattersByIds(context.Background(), []string{"ou_first"}); err == nil {
-		t.Fatal("应拒绝错误响应命令")
+	client = actionGateway(t, []actionExchange{{command: 46, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 1000, message: &pbchatters.PullChattersByIdsResponse{}}})
+	profiles, err := client.PullChattersByIds(context.Background(), []string{"ou_first"})
+	if err != nil || len(profiles) != 0 {
+		t.Fatalf("非回显命令的成功响应不应被拒绝: %+v, %v", profiles, err)
 	}
 }

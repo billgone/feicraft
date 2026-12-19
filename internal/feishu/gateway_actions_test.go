@@ -15,6 +15,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	pbpan "github.com/qiangyt/FeiCraft/internal/pb/pan/pan"
 	"github.com/qiangyt/FeiCraft/internal/proto"
@@ -409,12 +410,16 @@ func TestGetChatsByIdsUsesGeneratedChatEntities(t *testing.T) {
 	}
 }
 
-func TestGatewayActionsRejectWrongCommandAndInvalidIDs(t *testing.T) {
+// TestGatewayActionsTolerateCommandMismatchAndRejectInvalidIDs
+// 真机证据（2026-12-19）：官方网关不回显请求命令，gatewayProto 已改为只以
+// status 判定成败——命令不匹配但载荷可解析为期望响应类型时必须被接受；
+// 无效消息/会话 ID 仍在动作层拒绝。
+func TestGatewayActionsTolerateCommandMismatchAndRejectInvalidIDs(t *testing.T) {
 	client := actionGateway(t,
 		[]actionExchange{{command: 9, payload: mustActionMarshal(t, &pbmessages.DeleteMessageRequest{Id: goproto.String("om_x")})}},
 		[]actionReply{{command: 51, message: &pbmessages.DeleteMessageResponse{Message: goproto.String("ok")}}})
-	if err := client.RecallMessage(context.Background(), "om_x"); err == nil {
-		t.Fatal("错误 cmd 的撤回响应不应成功")
+	if err := client.RecallMessage(context.Background(), "om_x"); err != nil {
+		t.Fatalf("命令不匹配但载荷合法的响应不应被拒绝: %v", err)
 	}
 	client = actionGateway(t, []actionExchange{{command: 51, validate: func(t *testing.T, payload []byte) {
 		var request pbmessages.PutTransmitMessageRequest
@@ -547,5 +552,103 @@ func TestMarshalActionPayloadConvertsMarshalFailureToError(t *testing.T) {
 	})
 	if err != nil || len(payload) == 0 {
 		t.Fatalf("合法动作载荷应成功编码: %v", err)
+	}
+}
+
+// rawPacketGateway 返回以原始 Packet 字节应答的假网关，用于无法经
+// actionReply 表达的 status 与坏载荷场景。
+func rawPacketGateway(t *testing.T, packet proto.Packet) *Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read failed", http.StatusBadRequest)
+			return
+		}
+		if parsed, err := proto.ParsePacket(body); err != nil || parsed.Command == 0 {
+			http.Error(w, "bad request packet", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(proto.MarshalPacket(packet))
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, GatewayURL: server.URL + "/im/gateway/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// TestGatewayProtoAcceptsNonEchoedCommandResponse 真机证据（2026-12-19）：
+// 官方网关的 HTTP 网关响应不回显请求命令（cmd 1000 请求的响应 command=1、
+// status=0 且载荷有效，125,608 字节）。gatewayProto 只能以 status 判定成败；
+// 参照 refer/LarkAgentX/larkx/client.py 对响应不做命令回显校验。
+func TestGatewayProtoAcceptsNonEchoedCommandResponse(t *testing.T) {
+	client := actionGateway(t,
+		[]actionExchange{{command: 1000, validate: func(*testing.T, []byte) {}}},
+		[]actionReply{{command: 1, message: &pbfeed.PullFeedCardsResponse{
+			Cards: []*pbentities.FeedCard{{Id: goproto.String("oc_a"), Type: pbentities.FeedCard_CHAT.Enum()}},
+			Chats: map[string]*pbentities.Chat{"oc_a": {Id: goproto.String("oc_a"), Name: goproto.String("甲会话"), LastMessagePosition: goproto.Int32(3)}},
+		}}})
+	page, err := client.PullFeedCards(context.Background(), 0, 50)
+	if err != nil {
+		t.Fatalf("非回显命令的成功响应不应被拒绝: %v", err)
+	}
+	if len(page.Cards) != 1 || page.Cards[0].ID != "oc_a" || len(page.Chats) != 1 || page.Chats[0].Name != "甲会话" {
+		t.Fatalf("feed 页解析错误: %+v", page)
+	}
+}
+
+// TestCatchupAcceptsNonEchoedCommandReplies 沿补收全链路（cmd 1000/64/43）
+// 复刻真机行为：所有响应均以 command=1 返回，CatchUp 必须成功。
+func TestCatchupAcceptsNonEchoedCommandReplies(t *testing.T) {
+	client := actionGateway(t, []actionExchange{
+		{command: 1000, validate: func(*testing.T, []byte) {}},
+		{command: 64, validate: func(*testing.T, []byte) {}},
+		{command: 43, validate: func(*testing.T, []byte) {}},
+	}, []actionReply{
+		{command: 1, message: &pbfeed.PullFeedCardsResponse{Cards: []*pbentities.FeedCard{
+			{Id: goproto.String("oc_a"), Type: pbentities.FeedCard_CHAT.Enum()},
+		}}},
+		{command: 1, message: &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{
+			"oc_a": {Id: goproto.String("oc_a"), LastMessagePosition: goproto.Int32(6)},
+		}}},
+		{command: 1, message: &pbmessages.PullMessagesByPositionsResponse{Messages: map[int32]*pbentities.Message{
+			6: batchCopyMessageFixture(t, "om_a6", "六", 6),
+		}}},
+	})
+	opts := DefaultCatchupOptions()
+	result, err := client.CatchUp(context.Background(), CatchUpInput{LocalMaxPositions: map[string]int32{"oc_a": 5}}, opts)
+	if err != nil {
+		t.Fatalf("全链路非回显命令响应不应导致补收失败: %v", err)
+	}
+	if len(result.MissingMessages) != 1 || result.MissingMessages[0].Message.ID != "om_a6" {
+		t.Fatalf("补收结果错误: %+v", result)
+	}
+}
+
+// TestGatewayProtoRejectsNonZeroStatus 锚定 status 判据：真机证实 status=0
+// 即成功；非零 status 必须失败，且错误带 expect_cmd/got_cmd/status/payload_len
+// 观测值（仅数字，无内容，供真机排障）。
+func TestGatewayProtoRejectsNonZeroStatus(t *testing.T) {
+	client := rawPacketGateway(t, proto.Packet{Command: 1, Status: 2, Payload: mustActionMarshal(t, &pbfeed.PullFeedCardsResponse{})})
+	_, err := client.PullFeedCards(context.Background(), 0, 50)
+	if err == nil {
+		t.Fatal("非零 status 响应不应成功")
+	}
+	for _, want := range []string{"expect_cmd=1000", "got_cmd=1", "status=2", "payload_len="} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("错误缺观测值 %q: %v", want, err)
+		}
+	}
+}
+
+// TestGatewayProtoRejectsUnparseablePayload 锚定载荷判据：status=0 但载荷
+// 不是合法 protobuf（截断的 length-delimited 字段）时必须失败。
+func TestGatewayProtoRejectsUnparseablePayload(t *testing.T) {
+	client := rawPacketGateway(t, proto.Packet{Command: 1, Status: 0, Payload: []byte{0x0A, 0x7F}})
+	if _, err := client.PullFeedCards(context.Background(), 0, 50); err == nil {
+		t.Fatal("不可解析载荷不应成功")
 	}
 }
