@@ -291,7 +291,9 @@ func (c *Controller) update(change func(*State)) {
 	c.changed()
 }
 
-// commitLocked 把会话注册表投影进 State.Chats（按最近活动排序）。
+// commitLocked 把会话注册表投影进 State.Chats。排序键统一为会话最近消息
+// 时间（R2）：最新在上；无消息时间戳的会话保持注册表相对顺序（稳定排序），
+// 纯本地行为（选中、已读）不改变顺序。
 func (c *Controller) commitLocked() {
 	entries := make([]ChatEntry, 0, len(c.chatOrder))
 	for _, id := range c.chatOrder {
@@ -303,6 +305,9 @@ func (c *Controller) commitLocked() {
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount})
 	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		return entries[i].LastActive.After(entries[j].LastActive)
+	})
 	c.state.Chats = entries
 }
 
@@ -1017,6 +1022,8 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	}
 	for _, message := range inserted {
 		rec := c.chatLocked(message.ChatID)
+		// R2：补收入库与实时路径一致，必须把会话置顶（最近活动首位）。
+		c.touchChatLocked(message.ChatID)
 		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
 		rebuildChatLines(rec, accountID)
 		rec.lastMessage = message.Text
