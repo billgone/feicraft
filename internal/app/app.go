@@ -158,6 +158,12 @@ type App struct {
 	// headerMoreOpen 是详情头部"更多"菜单的展开状态（仅视图线程读写）。
 	headerMoreOpen bool
 
+	// zoom 是整体缩放（R5，1 为 100%）；zoomDir 是其持久化目录（生产为
+	// 用户数据目录，测试注入临时目录；空表示不落盘）。
+	zoomMu  sync.RWMutex
+	zoom    float32
+	zoomDir string
+
 	stateMu          sync.RWMutex
 	section          nativeSection
 	notifications    NotificationService
@@ -186,7 +192,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	if controller == nil {
 		return nil, fmt.Errorf("application controller is required")
 	}
-	a := &App{config: normalized, controller: controller}
+	a := &App{config: normalized, controller: controller, zoom: 1}
 	a.login = controller.Login
 	a.refresh(controller.State())
 	controller.SetChangeListener(a.refresh)
@@ -633,6 +639,10 @@ func (a *App) Run() error {
 	// 与按钮随深色渲染（DWM UseImmersiveDarkMode，vendor system.go）。
 	mygo.Theme.SetSource(mygo.ThemeDark)
 	mygo.App.SetName(AppName)
+	// R5：从用户数据目录恢复整体缩放（窗口几何仍由窗口 StateKey 记忆）。
+	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+		a.loadZoomState(dir)
+	}
 	mygo.App.SetVersion(Version)
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
@@ -665,6 +675,19 @@ func (a *App) view(c *ui.Context) {
 	a.messageList.reset(state.activeChatID)
 	theme := feishuTheme()
 	inChats := a.currentSection() == sectionChats
+	// R5：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 重置；ui.Context.Shortcut 对全
+	// 窗口键盘焦点生效（模态打开时等待），无需窗口级快捷键注册入口。先于
+	// 本帧 SetZoom 处理，使档位变化当帧生效。
+	switch {
+	case c.Shortcut(ui.Ctrl, ui.KeyEqual):
+		a.zoomStepBy(1)
+	case c.Shortcut(ui.Ctrl, ui.KeyMinus):
+		a.zoomStepBy(-1)
+	case c.Shortcut(ui.Ctrl, ui.Key0):
+		a.zoomStepBy(0)
+	}
+	// 整体缩放每帧应用；1（100%）时 vendor 侧为无操作。
+	c.SetZoom(a.Zoom())
 	ui.Themed(c, theme).Fill().Children(func() {
 		ui.Column(c).Fill().Gap(0).Background(ui.Hex(ColorBgDetail)).Children(func() {
 			ui.Row(c).Grow(1).FillHeight().Gap(0).Children(func() {
@@ -702,6 +725,54 @@ func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 		a.viewRail(c)
 		a.chatList.view(c, state.chats, a.selectChatNow)
 	})
+}
+
+// Zoom 返回当前整体缩放（1 为 100%）；并发安全。
+func (a *App) Zoom() float32 {
+	a.zoomMu.RLock()
+	defer a.zoomMu.RUnlock()
+	return a.zoom
+}
+
+// setZoom 应用新的整体缩放：截断到档位范围并持久化（zoomDir 为空时只改
+// 内存状态）。
+func (a *App) setZoom(z float32) {
+	z = clampZoom(z)
+	a.zoomMu.Lock()
+	a.zoom = z
+	dir := a.zoomDir
+	a.zoomMu.Unlock()
+	if dir != "" {
+		_ = saveZoomState(dir, z)
+	}
+	a.invalidateWindow()
+}
+
+// zoomStepBy 按方向调整整体缩放：1 放大一档、-1 缩小一档、0 重置 100%。
+func (a *App) zoomStepBy(dir int) {
+	if dir == 0 {
+		a.setZoom(1)
+		return
+	}
+	a.setZoom(zoomStep(a.Zoom(), dir))
+}
+
+// setZoomDir 设置缩放持久化目录（生产为用户数据目录；测试注入临时目录）。
+func (a *App) setZoomDir(dir string) {
+	a.zoomMu.Lock()
+	a.zoomDir = dir
+	a.zoomMu.Unlock()
+}
+
+// loadZoomState 从目录恢复整体缩放；缺失或损坏回退 100%，并登记该目录为
+// 后续持久化目标。
+func (a *App) loadZoomState(dir string) {
+	z, err := readZoomState(dir)
+	if err != nil || z <= 0 {
+		z = 1
+	}
+	a.setZoomDir(dir)
+	a.setZoom(clampZoom(z))
 }
 
 // viewDetail 渲染详情伸缩区；通讯录/搜索/复杂模块替换该区内容。
