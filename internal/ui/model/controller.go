@@ -181,7 +181,10 @@ type Controller struct {
 	chatOrder     []string
 	resolvedNames map[string]string
 	resolving     map[string]bool
-	consuming     map[Client]struct{}
+	// namesBatchGeneration 记录已完成批量名解析触发的 generation，保证每轮
+	// 连接（R1）最多触发一轮批量解析。
+	namesBatchGeneration uint64
+	consuming            map[Client]struct{}
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -479,6 +482,125 @@ func (c *Controller) resolveChat(id string, client Client, accountID string, gen
 	c.mu.Unlock()
 	if err == nil && current && name != "" {
 		c.changed()
+	}
+}
+
+// maxNameBatchSize 是批量名字解析（cmd 64 会话名 / cmd 46 成员名）单批
+// 请求的 id 数上限（R1/R3：≤100/批）。
+const maxNameBatchSize = 100
+
+// scheduleChatNamesBatchLocked 安排本轮连接的会话名批量解析（R1）：收集
+// 未解析会话分批调 cmd 64。每个 generation 最多触发一轮，避免解析失败后
+// 的重试风暴；与按需解析共用 resolvedNames/resolving 防重。
+func (c *Controller) scheduleChatNamesBatchLocked(client Client, accountID string, generation uint64) {
+	if c.namesBatchGeneration >= generation {
+		return
+	}
+	c.namesBatchGeneration = generation
+	go c.resolveChatNamesBatch(client, accountID, generation)
+}
+
+// chatNameUpdate 是一批解析成功后的待应用条目。
+type chatNameUpdate struct {
+	id          string
+	name        string
+	memberCount int32
+	chatType    coremodel.ChatType
+}
+
+// resolveChatNamesBatch 对本轮注册表里所有未解析会话分批调 cmd 64（R1）。
+// 失败静默（Debug 日志，行内回退显示 id，本轮不再重试）；成功的名字写
+// resolvedNames 与存储并一次性刷新列表。
+func (c *Controller) resolveChatNamesBatch(client Client, accountID string, generation uint64) {
+	if client == nil || c.ctx.Err() != nil {
+		return
+	}
+	c.mu.Lock()
+	pending := make([]string, 0, len(c.chatOrder))
+	for _, id := range c.chatOrder {
+		if _, resolved := c.resolvedNames[id]; resolved || c.resolving[id] {
+			continue
+		}
+		c.resolving[id] = true
+		pending = append(pending, id)
+	}
+	c.mu.Unlock()
+	updates := make([]chatNameUpdate, 0, len(pending))
+	for start := 0; start < len(pending); start += maxNameBatchSize {
+		end := start + maxNameBatchSize
+		if end > len(pending) {
+			end = len(pending)
+		}
+		batch := pending[start:end]
+		infos, err := client.PullChats(c.ctx, batch)
+		if err != nil {
+			// 失败静默：本轮不重试；解除在解析标记，按需路径仍可后续解析。
+			c.logger.Debug("批量会话名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
+		} else {
+			byID := make(map[string]coremodel.ChatInfo, len(infos))
+			for _, info := range infos {
+				byID[info.ID] = info
+			}
+			c.mu.Lock()
+			current := c.connectionCurrentLocked(client, accountID, generation)
+			if current {
+				for _, id := range batch {
+					info := byID[id]
+					name := ""
+					chatType := coremodel.ChatTypeUnknown
+					if info.ID == id {
+						name = strings.TrimSpace(info.Name)
+						chatType = chatTypeOfInfo(info)
+					}
+					// 空名也缓存（回退显示 id），避免对未知会话重复请求。
+					c.resolvedNames[id] = name
+					if rec, ok := c.chats[id]; ok {
+						if name != "" {
+							rec.name = name
+						}
+						if info.ID == id {
+							rec.memberCount = info.MemberCount
+							if rec.chatType == coremodel.ChatTypeUnknown {
+								rec.chatType = chatType
+							}
+						}
+					}
+					if name != "" {
+						updates = append(updates, chatNameUpdate{id: id, name: name, memberCount: info.MemberCount, chatType: chatType})
+					}
+				}
+				c.commitLocked()
+			}
+			c.mu.Unlock()
+		}
+		if c.ctx.Err() != nil {
+			break
+		}
+	}
+	c.mu.Lock()
+	for _, id := range pending {
+		delete(c.resolving, id)
+	}
+	c.mu.Unlock()
+	if len(updates) > 0 && c.store != nil && c.ctx.Err() == nil {
+		for _, update := range updates {
+			_ = c.store.UpsertChat(c.ctx, accountID, update.id, update.name, int(update.chatType))
+		}
+	}
+	if len(updates) > 0 {
+		c.changed()
+	}
+}
+
+// chatTypeOfInfo 从 cmd 64 的会话概要派生会话形态；未知形态回退 P2P。
+func chatTypeOfInfo(info coremodel.ChatInfo) coremodel.ChatType {
+	switch {
+	case info.TopicGroup:
+		return coremodel.ChatTypeTopicGroup
+	case info.Group:
+		return coremodel.ChatTypeGroup
+	default:
+		return coremodel.ChatTypeP2P
 	}
 }
 
@@ -793,6 +915,12 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 	defer c.catchupWG.Done()
 	catchup, ok := client.(CatchupClient)
 	if !ok || c.store == nil {
+		// 无补收能力（或无存储）：连接就绪即触发一轮批量会话名解析（R1）。
+		c.mu.Lock()
+		if c.catchupCurrentLocked(client, accountID, generation) {
+			c.scheduleChatNamesBatchLocked(client, accountID, generation)
+		}
+		c.mu.Unlock()
 		return
 	}
 	opts := c.catchup
@@ -906,6 +1034,12 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()
+	// R1：补收完成后触发本轮唯一的批量会话名解析（generation 防重入）。
+	c.mu.Lock()
+	if c.catchupCurrentLocked(client, accountID, generation) {
+		c.scheduleChatNamesBatchLocked(client, accountID, generation)
+	}
+	c.mu.Unlock()
 }
 
 func (c *Controller) reportStoreFailure(client Client, accountID string, generation uint64) {
