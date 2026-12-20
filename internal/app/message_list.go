@@ -98,6 +98,12 @@ type messageListState struct {
 	reactions map[string][]messageReaction
 	selected  int
 
+	// hoverKeep 是上一帧悬停工具条仍应显示的消息键（气泡或工具条自身被
+	// 悬停时写入）。工具条是窗口覆盖层，不在行内：指针从气泡移到工具条
+	// 上时气泡已不悬停，靠它保持工具条不闪没；两者都移出后下一帧清除。
+	// 单指针同一时刻至多一个键，确定性、无定时器。
+	hoverKeep string
+
 	labelMu        sync.Mutex
 	labelTexts     []string
 	labelSummary   string
@@ -120,6 +126,7 @@ func (s *messageListState) reset(chatID string) {
 	}
 	s.chatID = chatID
 	s.revealID = ""
+	s.hoverKeep = ""
 	s.list = ui.ListState{}
 	s.selected = -1
 	s.labelMu.Lock()
@@ -299,7 +306,8 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 		})
 		return
 	}
-	// 行容器：悬停时呈现工具条；回应 pill 常驻消息下方。
+	// 行容器：悬停工具条画进窗口覆盖层（不参与行布局，行高稳定）；
+	// 回应 pill 常驻消息下方。
 	ui.Column(c).FillWidth().Padding(2, 12).Gap(2).Children(func() {
 		body := ui.Box(c).FillWidth()
 		body.Children(func() {
@@ -309,10 +317,54 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 				s.otherMessageRow(c, message, row.avatar, row.header)
 			}
 		})
-		if body.Hovered() {
-			hoverToolbar(c, row.self)
-		}
+		s.hoverToolbarOverlay(c, s.hoverKey(row, message), row.self, body)
 		s.reactionRow(c, message.ID)
+	})
+}
+
+// hoverKey 返回悬停状态的稳定键，与列表行键的回退规则一致（无 ID 时
+// 用会话 + 位置 + 行号）。
+func (s *messageListState) hoverKey(row displayRow, message coremodel.Message) string {
+	if message.ID != "" {
+		return message.ID
+	}
+	return fmt.Sprintf("%s:%d:%d", s.chatID, message.Position, row.index)
+}
+
+// hoverToolbarOverlay 在气泡或工具条自身被悬停时，把悬停工具条画进窗口
+// 覆盖层并挂在 body 正下方（贴不下时 vendor 自动翻到上方），自身不占行
+// 布局——真机缺陷正是工具条进流使行高突变，虚拟列表按锚点重排导致消息
+// 跳动与新旧两帧叠影。指针从气泡移到工具条上时由 hoverKeep 保持可见；
+// 两者都移出时先整帧隐藏（保留节点，不与同帧对话框等覆盖层竞争指针与
+// 离场动画），下一帧再撤除。整条规则只依赖帧内 Hovered 读数，确定性、
+// 无定时器。
+func (s *messageListState) hoverToolbarOverlay(c *ui.Context, key string, self bool, body ui.Element) {
+	if s.Media != nil && s.Media.previewOpen {
+		// 对话框打开时不构建工具条：覆盖层药丸与模态同帧竞争指针会
+		// 吞掉对话框按钮的点击（真机与 headless 一致复现）。
+		s.hoverKeep = ""
+		return
+	}
+	bodyHovered := body.Hovered()
+	if !bodyHovered && s.hoverKeep != key {
+		return
+	}
+	ui.Overlay(c, func() {
+		// 对齐沿用原工具条语义：他人消息药丸挂行右端，自己消息镜像
+		// 左端；上下贴合由 AttachTo 表达。
+		at, selfAt := ui.AnchorBottomEnd, ui.AnchorTopEnd
+		if self {
+			at, selfAt = ui.AnchorBottomStart, ui.AnchorTopStart
+		}
+		bar := hoverToolbar(c)
+		bar.Key("hover-toolbar:" + key).Absolute().AttachTo(body, at, selfAt)
+		if bodyHovered || bar.Hovered() {
+			s.hoverKeep = key
+			return
+		}
+		bar.Hidden(true)
+		s.hoverKeep = ""
+		c.Invalidate()
 	})
 }
 
@@ -509,14 +561,11 @@ func quoteBar(c *ui.Context) {
 	})
 }
 
-// hoverToolbar 渲染消息悬停工具条：BgComposer 圆角药丸；仅引用入口可用，
-// 其余占位（需求 R5）。自己消息置于气泡组左下外侧，他人消息镜像。
-func hoverToolbar(c *ui.Context, self bool) {
-	align := ui.End
-	if self {
-		align = ui.Start
-	}
-	ui.Row(c).Gap(4).Padding(4, 8).Radius(14).Background(ui.Hex(ColorBgComposer)).Justify(align).Children(func() {
+// hoverToolbar 构建消息悬停工具条药丸：BgComposer 圆角药丸；仅引用入口
+// 可用，其余占位（需求 R5）。作为覆盖层普通子节点构建（可交互、指针不
+// 穿透），左右对齐由调用方以 AttachTo 锚点表达。
+func hoverToolbar(c *ui.Context) ui.Element {
+	return ui.Row(c).Gap(4).Padding(4, 8).Radius(14).Background(ui.Hex(ColorBgComposer)).Children(func() {
 		ui.Text(c, "点赞").FontSize(11).TextColor(ui.Hex(ColorTextMuted))
 		quote := ui.ButtonBase(c).Padding(2, 4).Radius(6).Center()
 		quote.Children(func() { ui.Text(c, "引用").FontSize(11).TextColor(ui.Hex(ColorTextPrimary)) })
