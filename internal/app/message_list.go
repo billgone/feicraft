@@ -670,13 +670,37 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 	})
 }
 
+// imageCardTextPlaceholder 与 wire 层 IMAGE 占位文案一致（internal/proto
+// 未导出，UI 层锚定同一字面量）：decodeMessageText 对 IMAGE 恒写"[图片]"，
+// 合卡判定不得把它当复合文字区重复渲染。
+const imageCardTextPlaceholder = "[图片]"
+
+// imageCardCaption 图片+文字复合消息的文字区派生（iter-009 N-7，AC-18；
+// spec §6）：IMAGE 消息携带真实文字 content（去空白非空且非"[图片]"wire
+// 占位）时返回该文字（渲染在图片区下方同一气泡容器）；纯图片或非图片
+// 消息返回空，不追加文字区。纯函数，UT 锚定。
+func imageCardCaption(message coremodel.Message) string {
+	if message.Kind != coremodel.MessageKindImage {
+		return ""
+	}
+	text := strings.TrimSpace(message.Text)
+	if text == "" || text == imageCardTextPlaceholder {
+		return ""
+	}
+	return text
+}
+
 // imageCard 渲染图片圆角卡：复用媒体缓存；自己消息容器 #1B3B7C（品牌蓝系）。
 // 卡片取图片展示宽度 300 + 内缩 8 的定宽，保证媒体按钮几何确定，供
-// 懒加载视口判定使用。
+// 懒加载视口判定使用。N-7（AC-18）：图片+文字复合消息在同一容器渲染——
+// 文字区在图片区下方、共用气泡底色；纯图片不追加文字区。
 func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {
 	return ui.Column(c).Width(308).Radius(RadiusRow).Padding(4).Background(bubbleBackground(c, self, message)).Children(func() {
 		if s.Media != nil {
 			s.Media.imageRow(c, message, s.Media.row(message))
+			if caption := imageCardCaption(message); caption != "" {
+				ui.Text(c, caption).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			}
 			return
 		}
 		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)

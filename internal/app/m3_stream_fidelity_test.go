@@ -324,9 +324,11 @@ func TestImageRowHeightFollowsDecodedAspect(t *testing.T) {
 	if d := row.H - 160; d < -1 || d > 1 {
 		t.Fatalf("加载中图片行应保持默认高 160（占位稳定）: %.1f", row.H)
 	}
-	// 放行下载：解码完成后行高按纵横比派生。
+	// 放行下载：解码完成后行高按纵横比派生。等待谓词取行加载完成态——
+	// callCount 在下载 goroutine 进入即计数，不反映完成，曾致偶发红灯
+	// （close(pending) 后行状态尚未写回，帧仍按 160 渲染）。
 	close(pending)
-	waitMedia(t, tester, func() bool { return store.callCount("img_000") == 1 })
+	waitMedia(t, tester, func() bool { return waveRowLoaded(state.Media.row(messages[0])) })
 	tester.Frame()
 	loaded, ok := tester.Find("预览图片")
 	if !ok {
