@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -81,6 +82,40 @@ func TestZoomStatePersistsAndRestores(t *testing.T) {
 	d.loadZoomState(dir)
 	if got := d.Zoom(); got != 1 {
 		t.Fatalf("损坏缩放文件应回退 100%%: %g", got)
+	}
+}
+
+// TestZoomWithoutDirDoesNotPersist 断言空 zoomDir（headless 测试或用户目录
+// 不可用）时 setZoom 只改内存状态，不向任何目录写出 zoom 状态文件。
+func TestZoomWithoutDirDoesNotPersist(t *testing.T) {
+	dir := t.TempDir()
+	a, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	if a.Zoom() != 1 {
+		t.Fatalf("初始缩放应为 100%%: %g", a.Zoom())
+	}
+	a.setZoom(1.25) // zoomDir 为空：不落盘，仅状态。
+	if got := a.Zoom(); got != 1.25 {
+		t.Fatalf("setZoom 后 Zoom() = %g，want 1.25", got)
+	}
+	// 预期持久化路径不得出现状态文件。
+	if _, err := os.Stat(zoomStatePath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("空 zoomDir 不应写出缩放状态文件: %v", err)
+	}
+	// 临时目录整体保持为空（不得有 zoom.json 或其临时文件）。
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		t.Fatalf("空 zoomDir 场景向临时目录写出了文件: %v", names)
 	}
 }
 

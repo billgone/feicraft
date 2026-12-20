@@ -1,9 +1,12 @@
 package app
 
 import (
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/qiangyt/FeiCraft/internal/model"
 )
@@ -104,4 +107,21 @@ func TestNewWithControllerRejectsNil(t *testing.T) {
 	if _, err := NewWithController(Config{}, nil); err == nil {
 		t.Fatal("NewWithController accepted nil controller")
 	}
+}
+
+// TestApplyNativeAppearanceSetsDarkSource 钉住 R4：Run 路径声明深色外观
+// （Windows 原生标题栏随深色渲染）。SetSource 先在锁内写入来源、再向主
+// 线程投递应用动作；无事件循环的 headless 测试中投递不会被消化，调用
+// goroutine 可能停在主线程投递上，因此以独立 goroutine 调用并轮询来源
+// 可见性（来源写入先于投递），不等待其返回。
+func TestApplyNativeAppearanceSetsDarkSource(t *testing.T) {
+	go applyNativeAppearance()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if source := mygo.Theme.Source(); source == mygo.ThemeDark {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("applyNativeAppearance 后 Theme.Source() = %q，want %q", mygo.Theme.Source(), mygo.ThemeDark)
 }

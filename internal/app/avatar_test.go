@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -64,6 +66,7 @@ func TestAvatarInitialFallback(t *testing.T) {
 		{"羌翼亭", "友", "羌"},
 		{" Alice ", "友", "A"},
 		{"", "我", "我"},
+		{"   ", "  ", "友"},
 		{"7628086144059706559", "友", "友"},
 		{"7628086144059706559", "我", "友"},
 	}
@@ -298,6 +301,139 @@ func TestAccountBarUsesSelfAvatar(t *testing.T) {
 	}
 }
 
+// TestAvatarLoaderNilDownloaderAndNilReceiver 钉住加载器边界：nil 下载器
+// 回退生产 HTTPS 下载器；nil 接收者的查询与关闭均为安全无操作；空白 URL
+// 不触发下载。
+func TestAvatarLoaderNilDownloaderAndNilReceiver(t *testing.T) {
+	loader := newAvatarLoader(nil)
+	defer loader.Close()
+	if loader.downloader == nil {
+		t.Fatal("nil 下载器应回退生产 HTTPS 下载器")
+	}
+	if source := loader.source("acct_1", "   ", nil); source != nil {
+		t.Fatal("空白 URL 不应返回图片")
+	}
+	var missing *avatarLoader
+	if source := missing.source("acct_1", "https://sf3-cn.feishucdn.com/a.png", nil); source != nil {
+		t.Fatal("nil 加载器不应返回图片")
+	}
+	if _, ok := missing.cachedImage("acct_1", "u"); ok {
+		t.Fatal("nil 加载器不应有缓存")
+	}
+	if _, failed := missing.failedImage("acct_1", "u"); failed {
+		t.Fatal("nil 加载器不应报告失败")
+	}
+	missing.Close() // nil 接收者关闭为无操作。
+}
+
+// TestAvatarLoaderConcurrencyLimit 钉住并发上限：maxAvatarDownloads 个在途
+// 下载占满信号量后，新的加载请求直接返回 nil（调用方首字回退），不排队、
+// 不阻塞；占位请求释放后在途请求全部完成。
+func TestAvatarLoaderConcurrencyLimit(t *testing.T) {
+	started := make(chan struct{}, maxAvatarDownloads)
+	release := make(chan struct{})
+	loader := newAvatarLoader(avatarDownloaderFunc(func(_ context.Context, _ string) ([]byte, error) {
+		started <- struct{}{}
+		<-release
+		return avatarTestPNG(), nil
+	}))
+	defer loader.Close()
+	urls := make([]string, 0, maxAvatarDownloads)
+	for i := 0; i < maxAvatarDownloads; i++ {
+		url := fmt.Sprintf("https://sf3-cn.feishucdn.com/busy-%d.png", i)
+		urls = append(urls, url)
+		if source := loader.source("acct_1", url, nil); source != nil {
+			t.Fatalf("首次加载不应同步返回图片: %s", url)
+		}
+	}
+	// 事件同步等待全部在途下载启动（不用固定等待）。
+	for i := 0; i < maxAvatarDownloads; i++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("在途下载未启动")
+		}
+	}
+	if source := loader.source("acct_1", "https://sf3-cn.feishucdn.com/overflow.png", nil); source != nil {
+		t.Fatal("并发已满时应返回 nil（首字回退）")
+	}
+	if _, ok := loader.cachedImage("acct_1", "https://sf3-cn.feishucdn.com/overflow.png"); ok {
+		t.Fatal("并发已满的请求不应进入缓存")
+	}
+	close(release)
+	for _, url := range urls {
+		waitForAvatar(t, loader, "acct_1", url)
+	}
+}
+
+// TestAvatarLoaderEvictsOldestBeyondCacheLimit 钉住缓存上限：超过
+// maxCachedAvatars 后最旧条目被淘汰，再次请求会重新下载并命中缓存。
+func TestAvatarLoaderEvictsOldestBeyondCacheLimit(t *testing.T) {
+	var mu sync.Mutex
+	count := 0
+	loader := newAvatarLoader(avatarDownloaderFunc(func(context.Context, string) ([]byte, error) {
+		mu.Lock()
+		count++
+		mu.Unlock()
+		return avatarTestPNG(), nil
+	}))
+	defer loader.Close()
+	download := func(i int) {
+		url := fmt.Sprintf("https://sf3-cn.feishucdn.com/evict-%d.png", i)
+		_ = loader.source("acct_1", url, nil)
+		waitForAvatar(t, loader, "acct_1", url)
+	}
+	for i := 0; i < maxCachedAvatars+1; i++ {
+		download(i)
+	}
+	oldest := "https://sf3-cn.feishucdn.com/evict-0.png"
+	if _, ok := loader.cachedImage("acct_1", oldest); ok {
+		t.Fatal("最旧条目应已超出缓存上限被淘汰")
+	}
+	// 淘汰条目重新下载并命中缓存。
+	_ = loader.source("acct_1", oldest, nil)
+	waitForAvatar(t, loader, "acct_1", oldest)
+	if source := loader.source("acct_1", oldest, nil); source == nil {
+		t.Fatal("淘汰条目重新下载后应命中缓存")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if count != maxCachedAvatars+2 {
+		t.Fatalf("下载数 = %d，want %d（65 个新条目 + 1 次淘汰后重下）", count, maxCachedAvatars+2)
+	}
+}
+
+// TestAvatarHostGuards 钉住下载边界的守卫细节：非 443 端口拒绝；解析为
+// 私有/本地/组播地址的域名拒绝（IP 字面量由标准库短路，不发起 DNS 与
+// HTTP 请求）；公网字面量地址放行。
+func TestAvatarHostGuards(t *testing.T) {
+	if d := newHTTPSAvatarDownloader(nil); d.client == nil {
+		t.Fatal("nil 客户端应回退 http.DefaultClient")
+	}
+	downloader := newHTTPSAvatarDownloader(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("边界校验不应发起 HTTP 请求")
+		return nil, nil
+	})})
+	if _, err := downloader.DownloadAvatar(context.Background(), "https://sf3-cn.feishucdn.com:8443/a.png"); err == nil {
+		t.Fatal("非 443 端口应被拒绝")
+	}
+	ctx := context.Background()
+	for _, host := range []string{
+		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1",
+		"224.0.0.1", "0.0.0.0", "::1", "fe80::1",
+	} {
+		if err := resolvePublicAvatarHost(ctx, host); err == nil {
+			t.Fatalf("私有/本地地址 %s 应被拒绝", host)
+		}
+	}
+	if err := resolvePublicAvatarHost(ctx, "8.8.8.8"); err != nil {
+		t.Fatalf("公网字面量地址应放行: %v", err)
+	}
+	if publicAvatarIP(nil) {
+		t.Fatal("nil IP 不应视为公网地址")
+	}
+}
+
 func countRedPixels(img *image.RGBA) int {
 	if img == nil {
 		return 0
@@ -313,4 +449,28 @@ func countRedPixels(img *image.RGBA) int {
 		}
 	}
 	return count
+}
+
+// TestDownloadAvatarRejectsUnresolvableHost 钉住生产下载器在域名解析失败
+// 时的守卫：白名单域解析失败即拒绝下载且不发起 HTTP 请求。用 PreferGo 的
+// 假解析器（Dial 永远失败）离线模拟 DNS 故障，不发任何真实网络请求。
+func TestDownloadAvatarRejectsUnresolvableHost(t *testing.T) {
+	saved := net.DefaultResolver
+	net.DefaultResolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errors.New("测试解析器离线")
+		},
+	}
+	defer func() { net.DefaultResolver = saved }()
+	if err := resolvePublicAvatarHost(context.Background(), "sf3-cn.feishucdn.com"); err == nil {
+		t.Fatal("解析失败的域名应被拒绝")
+	}
+	downloader := newHTTPSAvatarDownloader(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("解析失败后不得发起 HTTP 请求")
+		return nil, nil
+	})})
+	if _, err := downloader.DownloadAvatar(context.Background(), "https://sf3-cn.feishucdn.com/avatar.png"); err == nil {
+		t.Fatal("解析失败的白名单域应被拒绝下载")
+	}
 }

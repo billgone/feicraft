@@ -846,6 +846,17 @@ func pullChatsResponse(t *testing.T, chats map[string]*pbentities.Chat) []byte {
 		Command: proto.CommandPullChatsByIds, Payload: payload})
 }
 
+// pullChattersResponse 构造 cmd 46 响应信封：chatter id → entities.Chatter
+// （proto 层未命名 cmd 46 常量，沿用假网关处的字面量约定）。
+func pullChattersResponse(t *testing.T, chatters map[string]*pbentities.Chatter) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(&pbchatters.PullChattersByIdsResponse{Chatters: chatters})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: 46, Payload: payload})
+}
+
 // waitGatewayCommand 等待假网关收到至少一次指定命令的请求（控制器会话
 // 名解析等异步路径；截止时间仅作失败保护，正常路径由请求到达确认）。
 func waitGatewayCommand(t *testing.T, g *fakeGateway, cmd string) map[string]int {
@@ -1198,5 +1209,104 @@ func TestCatchupStaleE2ENeverMarksReadOrNotifies(t *testing.T) {
 	rows, err := messageStore.Messages(context.Background(), "ou_self", "oc_catchup", 0, 10)
 	if err != nil || len(rows) != 1 || rows[0].Origin != store.OriginCatchup || !rows[0].Stale {
 		t.Fatalf("补收持久化属性错误: rows=%+v err=%v", rows, err)
+	}
+}
+
+// 补收 feed 返回群会话与一条他人发送消息（发送者只有数字 id）：cmd 46 注入
+// 发送者资料名后，原生消息列表行应显示发送者名而非数字 id（R3 成员名解析
+// 的端到端验收）。
+func TestNativeHeadlessCatchupGroupMessageShowsResolvedSenderName(t *testing.T) {
+	const numericSender = "7655660149851327450"
+	feed := actionTestResponse(1000, &pbfeed.PullFeedCardsResponse{Cards: []*pbentities.FeedCard{{
+		Id: goproto.String("oc_catchup_name"), Type: pbentities.FeedCard_CHAT.Enum(),
+		UpdateTime: goproto.Int64(time.Now().Unix()),
+	}}})
+	chats := actionTestResponse(64, &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{
+		"oc_catchup_name": {Id: goproto.String("oc_catchup_name"), Name: goproto.String("补收研发群"),
+			Type: pbentities.Chat_GROUP.Enum(), LastMessagePosition: goproto.Int32(2)},
+	}})
+	history := func(body []byte) []byte {
+		packet, err := proto.ParsePacket(body)
+		if err != nil {
+			t.Errorf("cmd 43 请求信封解不开: %v", err)
+			return nil
+		}
+		var request pbmessages.PullMessagesByPositionsRequest
+		if err := goproto.Unmarshal(packet.Payload, &request); err != nil {
+			t.Errorf("cmd 43 请求载荷解不开: %v", err)
+			return nil
+		}
+		if request.GetChatId() != "oc_catchup_name" {
+			t.Errorf("历史请求会话 = %q", request.GetChatId())
+		}
+		message := scenarioMessageFixture(t, "om_catchup_name", "补收-群消息", 2)
+		message.FromId = goproto.String(numericSender)
+		response := &pbmessages.PullMessagesByPositionsResponse{Messages: map[int32]*pbentities.Message{}}
+		for _, position := range request.GetPositions() {
+			response.Messages[position] = message
+		}
+		return actionTestResponse(43, response)
+	}
+	var chattersMu sync.Mutex
+	var pulledChatters []string
+	g := newFakeGatewayWith(t, gatewayConfig{
+		skipDefaultPush: true,
+		catchupFeed:     func([]byte) []byte { return feed },
+		pullChats:       func([]byte) []byte { return chats },
+		pullHistory:     history,
+		pullChatters: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 46 请求信封解不开: %v", err)
+				return nil
+			}
+			var request pbchatters.PullChattersByIdsRequest
+			if err := goproto.Unmarshal(packet.Payload, &request); err != nil {
+				t.Errorf("cmd 46 请求载荷解不开: %v", err)
+				return nil
+			}
+			chattersMu.Lock()
+			pulledChatters = append(pulledChatters, request.GetChatterIds()...)
+			chattersMu.Unlock()
+			return pullChattersResponse(t, map[string]*pbentities.Chatter{
+				numericSender: {Id: goproto.String(numericSender), Name: goproto.String("王小明")},
+			})
+		},
+	})
+	events := make(chan model.Message, 4)
+	controller, _ := buildStoredController(t, g, events)
+	tester, a := newScenarioTester(t, controller)
+	_ = a
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "连接")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_catchup_name" &&
+			len(controller.ChatMessages("oc_catchup_name")) == 1
+	})
+	// 发送者资料解析必须以数字 id 请求 cmd 46。
+	waitGatewayCommand(t, g, "46")
+	chattersMu.Lock()
+	requested := false
+	for _, id := range pulledChatters {
+		if id == numericSender {
+			requested = true
+		}
+	}
+	chattersMu.Unlock()
+	if !requested {
+		t.Fatalf("cmd 46 未请求发送者资料: %v", pulledChatters)
+	}
+	// 原生消息列表行显示解析出的发送者名，不再回退数字 id。
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return strings.Contains(s.Transcript, "王小明: 补收-群消息")
+	})
+	if !tester.HasText("王小明") {
+		t.Fatalf("原生消息列表未显示发送者名: %v", tester.Texts())
+	}
+	if tester.HasText(numericSender) {
+		t.Fatalf("原生消息列表仍显示数字 id: %v", tester.Texts())
+	}
+	if !nativeAnnouncementContains(tester, "王小明: 补收-群消息") {
+		t.Fatalf("原生视图未宣告解析后的发送者名: %v", tester.Texts())
 	}
 }

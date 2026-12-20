@@ -136,3 +136,39 @@ func TestWebViewShellUIE2EUnavailableAndRuntimeFallback(t *testing.T) {
 		})
 	}
 }
+
+// TestNewWebViewManagerWiring 钉住原生 WebView 管理器的可无窗口装配部分：
+// 未知区域与未登记模块入口拒绝；默认区域 + 已登记入口在无窗口环境装配
+// 成功并携带区域；惰性打开因原生 WebView 不可用而回退。
+func TestNewWebViewManagerWiring(t *testing.T) {
+	roots := webview.DefaultRoots(auth.DefaultRegion())
+	if _, err := NewWebViewManager(nil, WebViewManagerOptions{Region: auth.Region{Name: "bogus"}, Roots: roots}); err == nil {
+		t.Fatal("未知区域应拒绝")
+	}
+	if _, err := NewWebViewManager(nil, WebViewManagerOptions{}); err == nil {
+		t.Fatal("未登记模块入口应拒绝")
+	}
+	manager, err := NewWebViewManager(nil, WebViewManagerOptions{
+		Roots: roots,
+		SessionData: &model.SessionData{Cookies: []model.StoredCookie{{
+			Name: "session", Value: "v", Domain: ".feishu.cn", Path: "/", Secure: true, HTTPOnly: true,
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manager.Region().Name != auth.DefaultRegion().Name {
+		t.Fatalf("管理器区域 = %+v", manager.Region())
+	}
+	if err := manager.Open(webview.ModuleDocuments); err == nil {
+		t.Fatal("无原生窗口时打开模块应回退不可用")
+	}
+	// 原生工厂守卫：无窗口/无会话时不可用且创建失败。
+	factory := &nativeWebViewFactory{}
+	if factory.Available() {
+		t.Fatal("无窗口工厂不应可用")
+	}
+	if _, err := factory.Create(nil, webview.Spec{}); err == nil {
+		t.Fatal("无窗口工厂创建应失败")
+	}
+}

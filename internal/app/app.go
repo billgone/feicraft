@@ -694,11 +694,18 @@ func (a *App) shutdownWave3() error {
 	return err
 }
 
+// applyNativeAppearance 在事件循环启动前向系统声明深色外观，使 Windows
+// 原生标题栏与按钮随深色渲染（DWM UseImmersiveDarkMode，vendor system.go）。
+// 提炼为独立函数以便无窗口测试钉住 Run 路径的深色来源声明（R4）。
+func applyNativeAppearance() {
+	// SetSource 在 Run 前只记录来源（Run 时应用），headless 测试可读取
+	// mygo.Theme.Source 断言；主线程投递由事件循环启动后消化。
+	mygo.Theme.SetSource(mygo.ThemeDark)
+}
+
 // Run starts MyGo's native event loop. It must be called by the main goroutine.
 func (a *App) Run() error {
-	// R4：应用向系统声明深色外观（可在 Run 前设置），使 Windows 原生标题栏
-	// 与按钮随深色渲染（DWM UseImmersiveDarkMode，vendor system.go）。
-	mygo.Theme.SetSource(mygo.ThemeDark)
+	applyNativeAppearance()
 	mygo.App.SetName(AppName)
 	// R5：从用户数据目录恢复整体缩放（窗口几何仍由窗口 StateKey 记忆）。
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {

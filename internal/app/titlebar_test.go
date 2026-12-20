@@ -7,8 +7,9 @@ import (
 // R4：保留 Windows 原生标题栏，删除应用内自绘标题栏——根布局不再有标题栏
 // 行与最小化/最大化/关闭按钮，三栏内容直接从客户区顶部开始。
 
-// TestIter007NativeTitlebarNoSelfDrawnRow 断言无自绘标题栏：窗口按钮消失，
-// 导航列顶端直接贴近客户区顶部（无 28px 标题栏行占位）。
+// TestIter007NativeTitlebarNoSelfDrawnRow 断言无自绘标题栏：窗口按钮消失
+// （旧自绘标题栏有最小化/最大化/关闭三个按钮，全部不得残留），导航列顶端
+// 直接贴近客户区顶部（无 28px 标题栏行占位）。
 func TestIter007NativeTitlebarNoSelfDrawnRow(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
@@ -17,7 +18,7 @@ func TestIter007NativeTitlebarNoSelfDrawnRow(t *testing.T) {
 	defer a.Controller().Close()
 	tester := newIter006Tester(t, a)
 	tester.Frame()
-	for _, name := range []string{"最小化", "最大化"} {
+	for _, name := range []string{"最小化", "最大化", "关闭"} {
 		if _, ok := tester.Find(name); ok {
 			t.Fatalf("自绘标题栏按钮 %s 仍存在: %v", name, tester.Texts())
 		}
