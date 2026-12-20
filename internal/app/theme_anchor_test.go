@@ -160,7 +160,7 @@ func TestThemeAnchorsSpecOfficialColors(t *testing.T) {
 }
 
 // TestThemeAnchorsOfficialThemeObject 断言官方深色 MyGo 主题单例：深色基座
-// + 官方表覆盖；feishuThemeFor 每帧选表三表分发正确（§10）。
+// + 官方表覆盖；feishuThemeFor 每帧选表四表分发正确（§10/§11）。
 func TestThemeAnchorsOfficialThemeObject(t *testing.T) {
 	official := feishuThemeFor(AppearanceOfficial, false)
 	if official != officialDarkUITheme {
@@ -175,9 +175,31 @@ func TestThemeAnchorsOfficialThemeObject(t *testing.T) {
 	if official.Danger != officialPalette.Danger {
 		t.Errorf("官方主题 Danger = %v，应为官方红 %v", official.Danger, officialPalette.Danger)
 	}
-	// 三表分发：official → 官方表；system/light/dark 沿品牌双表。
+	// 官方浅色单例（§11）：浅色基座 + 官方浅色表覆盖；Dark 位为假（原生壳
+	// 声明浅色，vendor mygo ThemeLight）。
+	officialLight := feishuThemeFor(AppearanceOfficialLight, true)
+	if officialLight != officialLightUITheme {
+		t.Fatalf("feishuThemeFor(official-light) 应返回官方浅色单例")
+	}
+	if officialLight.Dark {
+		t.Fatal("官方浅色主题必须为浅色（原生壳声明浅色，§11）")
+	}
+	if officialLight.Background != officialLightPalette.BgDetail {
+		t.Errorf("官方浅色主题 Background = %v，应为官方浅色表 BgDetail %v", officialLight.Background, officialLightPalette.BgDetail)
+	}
+	if officialLight.Danger != officialLightPalette.Danger {
+		t.Errorf("官方浅色主题 Danger = %v，应为官方红 %v", officialLight.Danger, officialLightPalette.Danger)
+	}
+	if officialDarkUITheme == officialLightUITheme || officialLightUITheme == lightUITheme || officialLightUITheme == darkUITheme {
+		t.Fatal("官方浅色单例必须与既有三单例互异（paletteFor 按指针四表分发）")
+	}
+	// 四表分发：official/official-light → 官方深/浅表；system/light/dark
+	// 沿品牌双表。
 	if got := paletteFor(officialDarkUITheme); got != officialPalette {
 		t.Errorf("官方主题单例应取官方令牌表")
+	}
+	if got := paletteFor(officialLightUITheme); got != officialLightPalette {
+		t.Errorf("官方浅色单例应取官方浅色令牌表")
 	}
 	if got := paletteFor(darkUITheme); got != darkPalette {
 		t.Errorf("品牌深色单例应取暗表")
@@ -188,10 +210,17 @@ func TestThemeAnchorsOfficialThemeObject(t *testing.T) {
 	if got := paletteFor(nil); got != lightPalette {
 		t.Errorf("无主题回退应取明表")
 	}
-	// 每帧选表逻辑：official 固定官方表；三态行为不变（system 随系统暗色；
-	// dark/light 的 dark 位由 effectiveDark 派生）。
+	// 每帧选表逻辑：official 固定官方深色表；official-light 固定官方浅色表
+	// （系统暗色不影响）；三态行为不变（system 随系统暗色；dark/light 的
+	// dark 位由 effectiveDark 派生）。
 	if got := feishuThemeFor(AppearanceOfficial, true); got != officialDarkUITheme {
 		t.Errorf("official 系统暗色下仍应取官方深色表")
+	}
+	if got := feishuThemeFor(AppearanceOfficialLight, true); got != officialLightUITheme {
+		t.Errorf("official-light 系统暗色下仍应取官方浅色表")
+	}
+	if got := feishuThemeFor(AppearanceOfficialLight, false); got != officialLightUITheme {
+		t.Errorf("official-light 系统浅色下应取官方浅色表")
 	}
 	if got := feishuThemeFor(AppearanceSystem, true); got != darkUITheme {
 		t.Errorf("system+暗系统应取品牌暗表")
@@ -464,6 +493,192 @@ func TestThemeAnchorsOfficialPaletteDiverges(t *testing.T) {
 	for _, tc := range officialVsLight {
 		if tc.official == tc.light {
 			t.Errorf("令牌 %s 官方深色表与明表同值，官方深色退化: %v", tc.name, tc.official)
+		}
+	}
+}
+
+// TestThemeAnchorsSpecOfficialLightColors 断言官方浅色令牌表与 spec §1 官方
+// 浅色列一致（= 第四主题官方深色表按明暗映射规律的推导值，推导规则与逐项
+// 对比度见设计 §11；**推断设计，待官方浅色截图样本校准**，修改任何官方浅色
+// 值必须先改 spec 表与设计 §11 再同步这里）。结构镜像官方深色表：未推导的
+// 中性令牌与品牌明表共用常量（官方深/浅两表的中性基相同），官方色相硬保持
+// 令牌与官方深色表共用常量（色相不换相裁定），仅 3 个令牌有官方浅色独立值。
+func TestThemeAnchorsSpecOfficialLightColors(t *testing.T) {
+	cases := []struct {
+		name string
+		have ui.Color
+		want string
+	}{
+		// 中性底/文字/悬停系：与品牌明表同值（官方深色中性基=品牌暗基，
+		// 亮度反转结果一致；§9.3 推导规则复用）。
+		{"officialLightPalette.BgNav", officialLightPalette.BgNav, ColorLightBgNav},
+		{"officialLightPalette.BgNavSearch", officialLightPalette.BgNavSearch, ColorLightBgNavSearch},
+		{"officialLightPalette.BgRail", officialLightPalette.BgRail, ColorLightBgRail},
+		{"officialLightPalette.BgList", officialLightPalette.BgList, ColorLightBgList},
+		{"officialLightPalette.BgDetail", officialLightPalette.BgDetail, ColorLightBgDetail},
+		{"officialLightPalette.BgSelected", officialLightPalette.BgSelected, ColorLightBgSelected},
+		{"officialLightPalette.BgBubble", officialLightPalette.BgBubble, ColorLightBgBubble},
+		{"officialLightPalette.BgComposer", officialLightPalette.BgComposer, ColorLightBgComposer},
+		{"officialLightPalette.BgFileCard", officialLightPalette.BgFileCard, ColorLightBgFileCard},
+		{"officialLightPalette.BgCodeCard", officialLightPalette.BgCodeCard, ColorBgCodeCard},
+		{"officialLightPalette.HoverBar", officialLightPalette.HoverBar, ColorLightHoverBar},
+		{"officialLightPalette.HoverLine", officialLightPalette.HoverLine, ColorLightHoverLine},
+		{"officialLightPalette.HoverDivider", officialLightPalette.HoverDivider, ColorLightHoverDivider},
+		{"officialLightPalette.HoverTip", officialLightPalette.HoverTip, ColorHoverTip},
+		{"officialLightPalette.TextPrimary", officialLightPalette.TextPrimary, ColorLightTextPrimary},
+		{"officialLightPalette.TextSecondary", officialLightPalette.TextSecondary, ColorLightTextSecondary},
+		{"officialLightPalette.TextMuted", officialLightPalette.TextMuted, ColorLightTextMuted},
+		{"officialLightPalette.TextOnCode", officialLightPalette.TextOnCode, ColorTextOnCode},
+		{"officialLightPalette.TextCodeLineNo", officialLightPalette.TextCodeLineNo, ColorTextCodeLineNo},
+		{"officialLightPalette.TextCodeComment", officialLightPalette.TextCodeComment, ColorTextCodeComment},
+		{"officialLightPalette.TextOnTip", officialLightPalette.TextOnTip, ColorLightTextOnTip},
+		{"officialLightPalette.SendIdle", officialLightPalette.SendIdle, ColorLightSendIdle},
+		{"officialLightPalette.TabCloud", officialLightPalette.TabCloud, ColorTabCloud},
+		{"officialLightPalette.Accent", officialLightPalette.Accent, ColorAccent},
+		{"officialLightPalette.ReadCheck", officialLightPalette.ReadCheck, ColorReadCheck},
+		// 官方浅色独立推导值（设计 §11.2：导航激活行中性灰蓝镜像；自己气泡
+		// 官方主色原值+白字；悬停加深取官方同族深蓝）。
+		{"officialLightPalette.BgNavActive", officialLightPalette.BgNavActive, "#BAC1C9"},
+		{"officialLightPalette.BgBubbleSelf", officialLightPalette.BgBubbleSelf, "#3370FF"},
+		{"officialLightPalette.AccentHover", officialLightPalette.AccentHover, "#1C5EA8"},
+		// 官方色相硬保持（色相不换相裁定）：与官方深色表共用常量。
+		{"officialLightPalette.BgCodeHeader", officialLightPalette.BgCodeHeader, ColorOfficialBgCodeHeader},
+		{"officialLightPalette.BadgeBot", officialLightPalette.BadgeBot, ColorOfficialBadgeBot},
+		{"officialLightPalette.Danger", officialLightPalette.Danger, ColorOfficialDanger},
+		{"officialLightPalette.DangerText", officialLightPalette.DangerText, ColorOfficialDangerText},
+		{"officialLightPalette.TextOnEmphasis", officialLightPalette.TextOnEmphasis, ColorOfficialTextOnEmphasis},
+		{"officialLightPalette.CodeKey", officialLightPalette.CodeKey, ColorOfficialCodeKey},
+		{"officialLightPalette.TabFile", officialLightPalette.TabFile, ColorOfficialTabFile},
+	}
+	for _, tc := range cases {
+		if got := ui.Hex(tc.want); got != tc.have {
+			t.Errorf("%s = %v，spec 官方浅色列规定 %s", tc.name, tc.have, tc.want)
+		}
+	}
+	// 悬停叠加：官方浅色为明色表，取黑 6% 叠加方向（与品牌明表一致，§9.3）。
+	if officialLightPalette.HoverFill != ui.RGBA(0, 0, 0, 0.06) {
+		t.Errorf("官方浅色悬停叠加应为 rgba(0,0,0,0.06): %v", officialLightPalette.HoverFill)
+	}
+	// 作者板随表：官方浅色与官方深色同板（#B05FC4 系，色相不换相裁定）。
+	if got := avatarPaletteFor(officialLightUITheme); len(got) != 8 || got[6] != "#B05FC4" {
+		t.Errorf("官方浅色主题作者板应为官方复刻板: %v", got)
+	}
+}
+
+// TestThemeAnchorsOfficialLightPaletteDiverges 四表差异断言扩展（§11）：官方
+// 浅色表对品牌明表在官方推导/色相硬保持的令牌上必须确实不同（防明表复制退
+// 化，E2E 像素互斥的静态前提）；对官方深色表在中性底/文字/悬停系上必须确实
+// 不同（浅色表有效性），而官方色相令牌同值（色相不换相）。
+func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
+	// 对品牌明表必异：官方浅色独立推导值 + 官方色相回落值（品牌明表为品牌
+	// 色相/品牌推导值）。
+	officialLightVsBrandLight := []struct {
+		name                      string
+		officialLight, brandLight ui.Color
+	}{
+		{"BgNavActive", officialLightPalette.BgNavActive, lightPalette.BgNavActive},
+		{"BgBubbleSelf", officialLightPalette.BgBubbleSelf, lightPalette.BgBubbleSelf},
+		{"BgCodeHeader", officialLightPalette.BgCodeHeader, lightPalette.BgCodeHeader},
+		{"AccentHover", officialLightPalette.AccentHover, lightPalette.AccentHover},
+		{"BadgeBot", officialLightPalette.BadgeBot, lightPalette.BadgeBot},
+		{"Danger", officialLightPalette.Danger, lightPalette.Danger},
+		{"DangerText", officialLightPalette.DangerText, lightPalette.DangerText},
+		{"TextOnEmphasis", officialLightPalette.TextOnEmphasis, lightPalette.TextOnEmphasis},
+		{"CodeKey", officialLightPalette.CodeKey, lightPalette.CodeKey},
+		{"TabFile", officialLightPalette.TabFile, lightPalette.TabFile},
+	}
+	for _, tc := range officialLightVsBrandLight {
+		if tc.officialLight == tc.brandLight {
+			t.Errorf("令牌 %s 官方浅色表与品牌明表同值，官方浅色推导缺失: %v", tc.name, tc.officialLight)
+		}
+	}
+	// 对品牌明表必同：未推导的中性基（§9.3 亮度反转结果一致）。
+	officialLightSameAsBrandLight := []struct {
+		name                      string
+		officialLight, brandLight ui.Color
+	}{
+		{"BgNav", officialLightPalette.BgNav, lightPalette.BgNav},
+		{"BgNavSearch", officialLightPalette.BgNavSearch, lightPalette.BgNavSearch},
+		{"BgRail", officialLightPalette.BgRail, lightPalette.BgRail},
+		{"BgList", officialLightPalette.BgList, lightPalette.BgList},
+		{"BgDetail", officialLightPalette.BgDetail, lightPalette.BgDetail},
+		{"BgSelected", officialLightPalette.BgSelected, lightPalette.BgSelected},
+		{"BgBubble", officialLightPalette.BgBubble, lightPalette.BgBubble},
+		{"BgComposer", officialLightPalette.BgComposer, lightPalette.BgComposer},
+		{"BgFileCard", officialLightPalette.BgFileCard, lightPalette.BgFileCard},
+		{"BgCodeCard", officialLightPalette.BgCodeCard, lightPalette.BgCodeCard},
+		{"HoverBar", officialLightPalette.HoverBar, lightPalette.HoverBar},
+		{"HoverLine", officialLightPalette.HoverLine, lightPalette.HoverLine},
+		{"HoverDivider", officialLightPalette.HoverDivider, lightPalette.HoverDivider},
+		{"HoverFill", officialLightPalette.HoverFill, lightPalette.HoverFill},
+		{"HoverTip", officialLightPalette.HoverTip, lightPalette.HoverTip},
+		{"TextPrimary", officialLightPalette.TextPrimary, lightPalette.TextPrimary},
+		{"TextSecondary", officialLightPalette.TextSecondary, lightPalette.TextSecondary},
+		{"TextMuted", officialLightPalette.TextMuted, lightPalette.TextMuted},
+		{"TextOnCode", officialLightPalette.TextOnCode, lightPalette.TextOnCode},
+		{"TextCodeLineNo", officialLightPalette.TextCodeLineNo, lightPalette.TextCodeLineNo},
+		{"TextCodeComment", officialLightPalette.TextCodeComment, lightPalette.TextCodeComment},
+		{"TextOnTip", officialLightPalette.TextOnTip, lightPalette.TextOnTip},
+		{"Accent", officialLightPalette.Accent, lightPalette.Accent},
+		{"ReadCheck", officialLightPalette.ReadCheck, lightPalette.ReadCheck},
+		{"SendIdle", officialLightPalette.SendIdle, lightPalette.SendIdle},
+		{"TabCloud", officialLightPalette.TabCloud, lightPalette.TabCloud},
+	}
+	for _, tc := range officialLightSameAsBrandLight {
+		if tc.officialLight != tc.brandLight {
+			t.Errorf("令牌 %s 官方浅色表应与品牌明表同值（中性基共用）: officialLight=%v brandLight=%v", tc.name, tc.officialLight, tc.brandLight)
+		}
+	}
+	// 对官方深色表必异：中性底/文字/悬停系（浅色表有效性的静态前提）。
+	officialLightVsOfficialDark := []struct {
+		name                        string
+		officialLight, officialDark ui.Color
+	}{
+		{"BgNav", officialLightPalette.BgNav, officialPalette.BgNav},
+		{"BgNavSearch", officialLightPalette.BgNavSearch, officialPalette.BgNavSearch},
+		{"BgNavActive", officialLightPalette.BgNavActive, officialPalette.BgNavActive},
+		{"BgRail", officialLightPalette.BgRail, officialPalette.BgRail},
+		{"BgList", officialLightPalette.BgList, officialPalette.BgList},
+		{"BgDetail", officialLightPalette.BgDetail, officialPalette.BgDetail},
+		{"BgSelected", officialLightPalette.BgSelected, officialPalette.BgSelected},
+		{"BgBubble", officialLightPalette.BgBubble, officialPalette.BgBubble},
+		{"BgBubbleSelf", officialLightPalette.BgBubbleSelf, officialPalette.BgBubbleSelf},
+		{"BgComposer", officialLightPalette.BgComposer, officialPalette.BgComposer},
+		{"BgFileCard", officialLightPalette.BgFileCard, officialPalette.BgFileCard},
+		{"HoverBar", officialLightPalette.HoverBar, officialPalette.HoverBar},
+		{"HoverLine", officialLightPalette.HoverLine, officialPalette.HoverLine},
+		{"HoverDivider", officialLightPalette.HoverDivider, officialPalette.HoverDivider},
+		{"HoverFill", officialLightPalette.HoverFill, officialPalette.HoverFill},
+		{"TextPrimary", officialLightPalette.TextPrimary, officialPalette.TextPrimary},
+		{"TextSecondary", officialLightPalette.TextSecondary, officialPalette.TextSecondary},
+		{"TextMuted", officialLightPalette.TextMuted, officialPalette.TextMuted},
+		{"AccentHover", officialLightPalette.AccentHover, officialPalette.AccentHover},
+		{"SendIdle", officialLightPalette.SendIdle, officialPalette.SendIdle},
+	}
+	for _, tc := range officialLightVsOfficialDark {
+		if tc.officialLight == tc.officialDark {
+			t.Errorf("令牌 %s 官方浅色表与官方深色表同值，浅色表退化: %v", tc.name, tc.officialLight)
+		}
+	}
+	// 对官方深色表必同：官方色相硬保持令牌（色相不换相裁定，§11.2）。
+	officialHueSame := []struct {
+		name                        string
+		officialLight, officialDark ui.Color
+	}{
+		{"Accent", officialLightPalette.Accent, officialPalette.Accent},
+		{"Danger", officialLightPalette.Danger, officialPalette.Danger},
+		{"DangerText", officialLightPalette.DangerText, officialPalette.DangerText},
+		{"BadgeBot", officialLightPalette.BadgeBot, officialPalette.BadgeBot},
+		{"TabFile", officialLightPalette.TabFile, officialPalette.TabFile},
+		{"TabCloud", officialLightPalette.TabCloud, officialPalette.TabCloud},
+		{"ReadCheck", officialLightPalette.ReadCheck, officialPalette.ReadCheck},
+		{"TextOnEmphasis", officialLightPalette.TextOnEmphasis, officialPalette.TextOnEmphasis},
+		{"CodeKey", officialLightPalette.CodeKey, officialPalette.CodeKey},
+		{"BgCodeHeader", officialLightPalette.BgCodeHeader, officialPalette.BgCodeHeader},
+	}
+	for _, tc := range officialHueSame {
+		if tc.officialLight != tc.officialDark {
+			t.Errorf("令牌 %s 官方浅色表应与官方深色表同值（官方色相不换相）: officialLight=%v officialDark=%v", tc.name, tc.officialLight, tc.officialDark)
 		}
 	}
 }

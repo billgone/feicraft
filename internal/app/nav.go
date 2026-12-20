@@ -100,7 +100,7 @@ func (a *App) viewNav(c *ui.Context, state nativeState) {
 		ui.Spacer(c)
 		// 底部账号栏（外观面板锚定其上方展开）。
 		accountBar := a.viewAccountBar(c, state)
-		// 外观设置面板（T-B 内嵌展开；§10 扩为四态选项后超出最小窗口高度的
+		// 外观设置面板（T-B 内嵌展开；§10 扩为多态选项后超出最小窗口高度的
 		// 导航列高，改为锚定账号栏上方的窗口覆盖层，不占布局：账号栏与入口
 		// 按钮常驻可点、选项不被窗口底边裁剪。仍非 popover：无外部点击/
 		// Escape 关闭语义，仅由入口按钮开关；面板样式与选项行高亮不变）。
@@ -113,9 +113,9 @@ func (a *App) viewNav(c *ui.Context, state nativeState) {
 	})
 }
 
-// appearanceOptions 是外观面板的四态选项顺序（跟随系统居首=默认；官方深
-// 色为第四主题，§10）。
-var appearanceOptions = []appearanceSetting{AppearanceSystem, AppearanceLight, AppearanceDark, AppearanceOfficial}
+// appearanceOptions 是外观面板的五态选项顺序（跟随系统居首=默认；官方深
+// 色为第四主题 §10，官方浅色为第五主题 §11）。
+var appearanceOptions = []appearanceSetting{AppearanceSystem, AppearanceLight, AppearanceDark, AppearanceOfficial, AppearanceOfficialLight}
 
 // appearanceLabel 返回外观选项的中文文案（同时是无障碍名）。
 func appearanceLabel(setting appearanceSetting) string {
@@ -126,12 +126,14 @@ func appearanceLabel(setting appearanceSetting) string {
 		return "深色"
 	case AppearanceOfficial:
 		return "官方深色"
+	case AppearanceOfficialLight:
+		return "官方浅色"
 	default:
 		return "跟随系统"
 	}
 }
 
-// viewAppearancePanel 渲染外观设置面板：标题 + 四行单选（当前项 BgSelected
+// viewAppearancePanel 渲染外观设置面板：标题 + 五行单选（当前项 BgSelected
 // 高亮 + Accent 文字 + 选中圆点）。选择立即经 setAppearance 生效并持久化；
 // 面板保持展开便于观察切换结果，再次点击入口按钮收起（设计 §9.4/§10）。
 // 面板经 Overlay 锚定在账号栏上方（见 viewNav）：定宽与内嵌时一致
@@ -294,8 +296,8 @@ func avatarInitial(name string) string {
 }
 
 // avatarColor 按名字散列从当前主题的作者板（theme.go avatarPaletteFor：
-// 品牌暗/明表用 avatarPalette 含品牌靛紫点缀，官方深色表用官方复刻板，
-// §10）取头像底色；调用点均在 ui.Themed 子树内。
+// 品牌暗/明表用 avatarPalette 含品牌靛紫点缀，官方深/浅色表用官方复刻板，
+// §10/§11）取头像底色；调用点均在 ui.Themed 子树内。
 func avatarColor(c *ui.Context, name string) ui.Color {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(name))

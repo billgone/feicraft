@@ -219,7 +219,16 @@ func assertNavActiveRowIsNot(t *testing.T, tester *ui.Tester, p palette) {
 // （行内右端空白区命中，避开左侧单选点与文案；tester.Find 返回整行元素
 // 矩形），未选中行同区域无 BgSelected（行底为面板 BgComposer，与 BgSelected
 // 每通道差异远超 tol）。当前项高亮样式与 T-B 三态面板一致（§10 不改样式）。
+// 高亮底色随当前生效令牌表（pal(c).BgSelected），暗色生效时为暗值。
 func assertOptionHighlight(t *testing.T, tester *ui.Tester, label string, want bool) {
+	t.Helper()
+	assertOptionHighlightIn(t, tester, darkPalette, label, want)
+}
+
+// assertOptionHighlightIn 是 assertOptionHighlight 的按表版本：浅色生效时
+// （如官方浅色，§11）面板 BgSelected 取该表明值 #D4E4FF（与暗值 #202C44
+// 互斥），面板底 BgComposer 亦为明值，与高亮值每通道差异仍远超 tol。
+func assertOptionHighlightIn(t *testing.T, tester *ui.Tester, p palette, label string, want bool) {
 	t.Helper()
 	row, ok := tester.Find(label)
 	if !ok {
@@ -230,12 +239,12 @@ func assertOptionHighlight(t *testing.T, tester *ui.Tester, label string, want b
 		t.Fatal("外观面板渲染失败")
 	}
 	region := ui.Rect{X: row.X + row.W - 40, Y: row.Y + 6, W: 30, H: row.H - 12}
-	n := countPixelsOfColor(img, region, darkPalette.BgSelected, 6)
+	n := countPixelsOfColor(img, region, p.BgSelected, 6)
 	if want && n < 20 {
-		t.Fatalf("外观选项 %q 应为选中高亮（BgSelected 匹配像素 = %d）", label, n)
+		t.Fatalf("外观选项 %q 应为选中高亮（%v 匹配像素 = %d）", label, p.BgSelected, n)
 	}
 	if !want && n != 0 {
-		t.Fatalf("外观选项 %q 不应有选中高亮（BgSelected 匹配像素 = %d）", label, n)
+		t.Fatalf("外观选项 %q 不应有选中高亮（%v 匹配像素 = %d）", label, p.BgSelected, n)
 	}
 }
 
@@ -267,12 +276,12 @@ func TestAppearanceE2EOfficialDarkOption(t *testing.T) {
 	}
 	assertNavActiveRowIs(t, tester, darkPalette)
 
-	// 面板四行渲染；当前项（跟随系统）高亮，其余不高亮。
+	// 面板选项渲染（§11 起共五行）；当前项（跟随系统）高亮，其余不高亮。
 	if err := tester.Click("外观设置"); err != nil {
 		t.Fatalf("外观设置入口应可点: %v", err)
 	}
 	tester.Frame()
-	for _, want := range []string{"跟随系统", "浅色", "深色", "官方深色"} {
+	for _, want := range []string{"跟随系统", "浅色", "深色", "官方深色", "官方浅色"} {
 		if !tester.HasText(want) {
 			t.Fatalf("外观面板缺少选项 %q: %v", want, tester.Texts())
 		}
@@ -389,4 +398,204 @@ func TestAppearanceSwitchRendersKeyComponents(t *testing.T) {
 		t.Fatalf("明色态消息文本缺失: %v", tester.Texts())
 	}
 	assertNavPixel(t, tester, lightPalette)
+}
+
+// TestAppearanceE2EOfficialLightOption 第五主题"官方浅色"（§11，推断设计）：
+// 面板五行渲染与高亮样式不变；暗色系统下点"官方浅色"强制浅色生效为官方浅
+// 色表（导航激活行官方浅色推导值 #BAC1C9，非品牌浅蓝 #97BEFF / 品牌蓝灰
+// #40577A）+ appearance.json 落盘；"重启"（新 App 加载同目录，系统仍暗色）
+// 恢复官方浅色仍强制浅色；与品牌浅色（light）双向像素可区分（官方浅色行
+// ≠ 品牌浅色行、品牌浅色行 ≠ 官方浅色行）；切回"深色"品牌深色表回归（不
+// 污染既有三态）。
+//
+// 像素互斥性：候选色 #BAC1C9 与 #97BEFF 在 R 通道差 35、与 #40577A 在 R 通
+// 道差 122（>tol 6）；区域内文字（#1F2329）/图标（#646A73）与 #BAC1C9 的
+// 抗锯齿混色的 B 通道上限 201 < #97BEFF 包络下界 249、R/G 通道与 #40577A
+// 包络不相交（R 通道 f∈[0.748,0.826] 与 G 通道 f∈[0.633,0.709] 无交），
+// 像素抽查确定。
+func TestAppearanceE2EOfficialLightOption(t *testing.T) {
+	dir := t.TempDir()
+	a, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	a.setAppearanceDir(dir)
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{
+		Dark:        true,
+		Now:         bubbleNow,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.Frame()
+	// 基线：暗色系统 + 跟随系统 → 品牌深色表。
+	if got := appearanceStateText(t, tester); got != "appearance-dark" {
+		t.Fatalf("暗色系统下跟随系统应为暗色: %q", got)
+	}
+	assertNavActiveRowIs(t, tester, darkPalette)
+
+	// 面板五行渲染；当前项（跟随系统）高亮，官方浅色未高亮。
+	if err := tester.Click("外观设置"); err != nil {
+		t.Fatalf("外观设置入口应可点: %v", err)
+	}
+	tester.Frame()
+	for _, want := range []string{"跟随系统", "浅色", "深色", "官方深色", "官方浅色"} {
+		if !tester.HasText(want) {
+			t.Fatalf("外观面板缺少选项 %q: %v", want, tester.Texts())
+		}
+	}
+	assertOptionHighlight(t, tester, "跟随系统", true)
+	assertOptionHighlight(t, tester, "官方浅色", false)
+
+	// 点"官方浅色"：暗色系统下强制浅色生效为官方浅色表并持久化。
+	if err := tester.Click("官方浅色"); err != nil {
+		t.Fatalf("官方浅色选项应可点: %v", err)
+	}
+	tester.Frame()
+	if got := a.Appearance(); got != AppearanceOfficialLight {
+		t.Fatalf("点选官方浅色后设置 = %v，want official-light", got)
+	}
+	if got := appearanceStateText(t, tester); got != "appearance-light" {
+		t.Fatalf("官方浅色应为浅色生效外观（暗色系统下强制覆盖）: %q", got)
+	}
+	assertNavPixel(t, tester, officialLightPalette)
+	assertNavActiveRowIs(t, tester, officialLightPalette)
+	assertNavActiveRowIsNot(t, tester, lightPalette) // 与品牌浅色可区分（正向）
+	assertNavActiveRowIsNot(t, tester, darkPalette)
+	assertOptionHighlightIn(t, tester, officialLightPalette, "官方浅色", true)
+	assertOptionHighlightIn(t, tester, officialLightPalette, "深色", false)
+	if _, err := os.Stat(appearanceStatePath(dir)); err != nil {
+		t.Fatalf("官方浅色设置未持久化: %v", err)
+	}
+
+	// 重启语义：新实例从同一目录恢复官方浅色（暗色系统下仍强制浅色）。
+	b, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Controller().Close()
+	b.loadAppearanceState(dir)
+	if got := b.Appearance(); got != AppearanceOfficialLight {
+		t.Fatalf("重启后未恢复官方浅色: %v，want official-light", got)
+	}
+	restarted := ui.NewTesterWith(b.NativeView(), 960, 640, ui.TesterOptions{
+		Dark:        true,
+		Now:         bubbleNow,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	restarted.Frame()
+	if got := appearanceStateText(t, restarted); got != "appearance-light" {
+		t.Fatalf("重启后官方浅色未生效: %q", got)
+	}
+	assertNavActiveRowIs(t, restarted, officialLightPalette)
+	assertNavActiveRowIsNot(t, restarted, lightPalette)
+
+	// 与品牌浅色双向可区分：点"浅色"取品牌明表（官方浅色激活行色消失）。
+	if err := restarted.Click("外观设置"); err != nil {
+		t.Fatalf("重启后外观设置入口应可点: %v", err)
+	}
+	restarted.Frame()
+	if err := restarted.Click("浅色"); err != nil {
+		t.Fatalf("浅色选项应可点: %v", err)
+	}
+	restarted.Frame()
+	if got := b.Appearance(); got != AppearanceLight {
+		t.Fatalf("点选浅色后设置 = %v，want light", got)
+	}
+	if got := appearanceStateText(t, restarted); got != "appearance-light" {
+		t.Fatalf("强制浅色未生效: %q", got)
+	}
+	assertNavActiveRowIs(t, restarted, lightPalette)
+	assertNavActiveRowIsNot(t, restarted, officialLightPalette) // 双向差异断言
+
+	// 切回"深色"：品牌深色表回归（官方浅色不污染既有三态）。
+	if err := restarted.Click("深色"); err != nil {
+		t.Fatalf("深色选项应可点: %v", err)
+	}
+	restarted.Frame()
+	if got := b.Appearance(); got != AppearanceDark {
+		t.Fatalf("点选深色后设置 = %v，want dark", got)
+	}
+	assertNavActiveRowIs(t, restarted, darkPalette)
+	assertNavActiveRowIsNot(t, restarted, officialLightPalette)
+}
+
+// assertDetailPixel 断言详情区背景像素与指定令牌表一致（详情区起于
+// 导航 195 + 分隔 4 + 图标栏 53 + 列表 375 = 627；取 (700,500) 纯底色区，
+// 避开首条消息气泡、日期分隔与底部 composer）。
+func assertDetailPixel(t *testing.T, tester *ui.Tester, pal palette) {
+	t.Helper()
+	tester.Frame()
+	img := tester.Image()
+	if img == nil {
+		t.Fatal("详情区渲染失败")
+	}
+	r, g, b := pixelAt(t, img, 700, 500)
+	want := pal.BgDetail
+	if r != want.R || g != want.G || b != want.B {
+		t.Fatalf("详情区底色像素 = #%02X%02X%02X，want %v", r, g, b, want)
+	}
+}
+
+// TestAppearanceE2EOfficialLightKeyComponents 官方浅色下关键组件渲染冒烟
+// （§11）：导航列底色与激活行取官方浅色表；会话列表（会话标题）、详情区
+// （底色+消息文本）、他人气泡（气泡底色像素）在官方浅色下渲染无布局回归。
+func TestAppearanceE2EOfficialLightKeyComponents(t *testing.T) {
+	client := &messageListClient{messages: make(chan coremodel.Message, 8), state: coremodel.Disconnected}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: messageListAuth{},
+		NewClient:     func(coremodel.SessionData) (uimodel.Client, error) { return client, nil },
+	})
+	t.Cleanup(func() { _ = controller.Close() })
+	if err := controller.LoginWith(context.Background(), func(context.Context) (coremodel.SessionData, error) {
+		return coremodel.SessionData{User: coremodel.User{ID: "ou_me", Name: "我"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewWithController(Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{
+		Now:         bubbleNow,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.Frame()
+	if err := tester.Click("连接"); err != nil {
+		t.Fatal(err)
+	}
+	client.messages <- coremodel.Message{ID: "om_1", ChatID: "oc_group", SenderID: "ou_a", SenderName: "研发群", Text: "今天要发版", Position: 1, ChatType: coremodel.ChatTypeGroup, CreatedAt: bubbleNow.Add(-time.Hour)}
+	waitRenderState(t, tester, func() bool { return len(a.Controller().State().Chats) >= 1 })
+
+	// 切官方浅色。
+	if err := tester.Click("外观设置"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("官方浅色"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+
+	// 导航：列底色与激活行均为官方浅色表。
+	assertNavPixel(t, tester, officialLightPalette)
+	assertNavActiveRowIs(t, tester, officialLightPalette)
+	// 列表：会话标题渲染。
+	if !tester.HasText("研发群") {
+		t.Fatalf("官方浅色态会话标题缺失: %v", tester.Texts())
+	}
+	// 详情：底色像素 + 消息文本渲染。
+	assertDetailPixel(t, tester, officialLightPalette)
+	if !tester.HasText("今天要发版") {
+		t.Fatalf("官方浅色态消息文本缺失: %v", tester.Texts())
+	}
+	// 气泡：他人气泡底色（明表 #EEEFF2）在消息区有实质渲染（composer 起
+	// 于 y≈568 已排除；气泡底与详情白底每通道差 ≥13 > tol 6）。
+	img := tester.Image()
+	if img == nil {
+		t.Fatal("气泡区渲染失败")
+	}
+	region := ui.Rect{X: 640, Y: 40, W: 300, H: 520}
+	if n := countPixelsOfColor(img, region, officialLightPalette.BgBubble, 6); n < 200 {
+		t.Fatalf("官方浅色态他人气泡底色 %v 渲染不足（匹配像素 = %d）", officialLightPalette.BgBubble, n)
+	}
 }

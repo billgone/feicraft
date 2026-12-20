@@ -28,6 +28,8 @@ func TestEffectiveDarkTruthTable(t *testing.T) {
 		{AppearanceDark, true, true},
 		{AppearanceOfficial, false, true}, // 官方深色：固定官方复刻深色表（生效暗色，§10）
 		{AppearanceOfficial, true, true},
+		{AppearanceOfficialLight, false, false}, // 官方浅色：固定官方浅色表（生效浅色，§11）
+		{AppearanceOfficialLight, true, false},  // 系统暗色不改变官方浅色的强制浅色
 	}
 	for _, tc := range cases {
 		if got := effectiveDark(tc.setting, tc.systemIsDark); got != tc.wantDark {
@@ -51,28 +53,34 @@ func TestAppearanceDefaultIsSystem(t *testing.T) {
 	}
 }
 
-// TestAppearanceSettingStringAndParse 四态与字符串互转；非法值回退跟随系统
-// （appearance.json 兼容：旧文件三种值照常解析，official 为新增枚举）。
+// TestAppearanceSettingStringAndParse 五态与字符串互转；非法值回退跟随系统
+// （appearance.json 兼容：旧文件三/四值照常解析，official/official-light 为
+// 新增枚举）。
 func TestAppearanceSettingStringAndParse(t *testing.T) {
 	for s, want := range map[appearanceSetting]string{
-		AppearanceSystem:   "system",
-		AppearanceLight:    "light",
-		AppearanceDark:     "dark",
-		AppearanceOfficial: "official",
+		AppearanceSystem:        "system",
+		AppearanceLight:         "light",
+		AppearanceDark:          "dark",
+		AppearanceOfficial:      "official",
+		AppearanceOfficialLight: "official-light",
 	} {
 		if got := s.String(); got != want {
 			t.Fatalf("appearanceSetting(%v).String() = %q，want %q", s, got, want)
 		}
 	}
 	for raw, want := range map[string]appearanceSetting{
-		"system":   AppearanceSystem,
-		"light":    AppearanceLight,
-		"dark":     AppearanceDark,
-		"official": AppearanceOfficial,
-		"":         AppearanceSystem,
-		"blue":     AppearanceSystem, // 非法值回退
-		"DARK":     AppearanceSystem, // 大小写敏感，非法回退
-		"OFFICIAL": AppearanceSystem, // 大小写敏感，非法回退
+		"system":         AppearanceSystem,
+		"light":          AppearanceLight,
+		"dark":           AppearanceDark,
+		"official":       AppearanceOfficial,
+		"official-light": AppearanceOfficialLight,
+		"":               AppearanceSystem,
+		"blue":           AppearanceSystem, // 非法值回退
+		"DARK":           AppearanceSystem, // 大小写敏感，非法回退
+		"OFFICIAL":       AppearanceSystem, // 大小写敏感，非法回退
+		"OFFICIAL-LIGHT": AppearanceSystem, // 大小写敏感，非法回退
+		"official_light": AppearanceSystem, // 下划线变体非法回退
+		"light-official": AppearanceSystem, // 语序变体非法回退
 	} {
 		if got := parseAppearanceSetting(raw); got != want {
 			t.Fatalf("parseAppearanceSetting(%q) = %v，want %v", raw, got, want)
@@ -117,6 +125,33 @@ func TestAppearanceStatePersistsAndRestores(t *testing.T) {
 	f.loadAppearanceState(dir)
 	if got := f.Appearance(); got != AppearanceOfficial {
 		t.Fatalf("重启后未恢复官方深色: %v，want official", got)
+	}
+	// 官方浅色（第五主题）同样写盘并在"重启"后恢复（§11）。
+	a.setAppearance(AppearanceOfficialLight)
+	if got := a.Appearance(); got != AppearanceOfficialLight {
+		t.Fatalf("setAppearance 后 Appearance() = %v，want official-light", got)
+	}
+	g, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Controller().Close()
+	g.loadAppearanceState(dir)
+	if got := g.Appearance(); got != AppearanceOfficialLight {
+		t.Fatalf("重启后未恢复官方浅色: %v，want official-light", got)
+	}
+	// 显式 "system" 字面量同样往返解析（readAppearanceState 合法枚举全覆盖）。
+	if err := writeFileRaw(appearanceStatePath(dir), `{"appearance":"system"}`); err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Controller().Close()
+	h.loadAppearanceState(dir)
+	if got := h.Appearance(); got != AppearanceSystem {
+		t.Fatalf("显式 system 应解析为跟随系统: %v", got)
 	}
 	// 损坏文件回退跟随系统。
 	if err := writeFileRaw(appearanceStatePath(dir), "{not-json"); err != nil {
@@ -186,8 +221,9 @@ func TestAppearanceWithoutDirDoesNotPersist(t *testing.T) {
 	}
 }
 
-// TestThemeSourceMapping 四态设置映射 mygo.ThemeSource（驱动原生壳外观）；
-// 官方深色对原生壳仍声明深色（mygo 无官方深色来源，§10）。
+// TestThemeSourceMapping 五态设置映射 mygo.ThemeSource（驱动原生壳外观）；
+// 官方深色对原生壳仍声明深色（mygo 无官方深色来源，§10）；官方浅色映射
+// ThemeLight（vendor mygo 有 ThemeLight 源，modules.go:396，§11）。
 func TestThemeSourceMapping(t *testing.T) {
 	cases := []struct {
 		setting appearanceSetting
@@ -197,6 +233,7 @@ func TestThemeSourceMapping(t *testing.T) {
 		{AppearanceLight, mygo.ThemeLight},
 		{AppearanceDark, mygo.ThemeDark},
 		{AppearanceOfficial, mygo.ThemeDark},
+		{AppearanceOfficialLight, mygo.ThemeLight},
 	}
 	for _, tc := range cases {
 		if got := themeSource(tc.setting); got != tc.want {
@@ -206,21 +243,27 @@ func TestThemeSourceMapping(t *testing.T) {
 }
 
 // TestApplyNativeAppearanceFollowsSetting Run 路径以当前设置为系统声明生效
-// 外观（iter-007 硬编码 ThemeDark 的参数化；官方深色仍声明深色，§10）。
-// SetSource 先在锁内写入来源再向主线程投递；无事件循环的 headless 测试中
-// 投递不会被消化，因此以独立 goroutine 调用并轮询来源可见性，不等待其返回。
+// 外观（iter-007 硬编码 ThemeDark 的参数化；官方深色仍声明深色，§10；官方
+// 浅色声明浅色，§11）。SetSource 先在锁内写入来源再向主线程投递；无事件
+// 循环的 headless 测试中投递不会被消化，因此以独立 goroutine 调用并轮询来
+// 源可见性，不等待其返回。
 //
 // mygo.Theme 是全局单例且与本文件外的同类测试共享：以"Light 哨兵 →
-// Official(=ThemeDark) → System → Dark"的独有中间态串联——观测到 Light 只
-// 能来自本次 Light 写入（其他测试只写 Dark/System），观测到 ThemeDark 只能
-// 来自本次 Official 写入（此刻链路前序仅 Light），证明写入链路已落；此后
-// System/Dark 各自等待即确定（即使有陈旧 Dark 写入落在观测窗口内，与本次
-// Dark 同值收敛）。
+// Official(=ThemeDark) → System → Dark → OfficialLight(=ThemeLight)"的独有
+// 中间态串联——观测到首段 Light 只能来自本次 Light 写入（其他测试只写
+// Dark/System），观测到 ThemeDark 只能来自本次 Official 写入（此刻链路前序
+// 仅 Light），证明写入链路已落；此后 System/Dark 各自等待即确定（即使有陈
+// 旧 Dark 写入落在观测窗口内，与本次 Dark 同值收敛）。末段 OfficialLight
+// 观测 ThemeLight 时：链路前序的 Light 写入早已落地并被后续 Dark/System/
+// Dark 写入覆盖（当前可见值恰为 Dark），故此刻观测到 ThemeLight 只能来自
+// 本次 OfficialLight 写入——两次 ThemeLight 写入以独有中间态隔开，轮询仍
+// 确定。
 func TestApplyNativeAppearanceFollowsSetting(t *testing.T) {
 	waitThemeSource(t, func() { go applyNativeAppearance(AppearanceLight) }, mygo.ThemeLight)
 	waitThemeSource(t, func() { go applyNativeAppearance(AppearanceOfficial) }, mygo.ThemeDark)
 	waitThemeSource(t, func() { go applyNativeAppearance(AppearanceSystem) }, mygo.ThemeSystem)
 	waitThemeSource(t, func() { go applyNativeAppearance(AppearanceDark) }, mygo.ThemeDark)
+	waitThemeSource(t, func() { go applyNativeAppearance(AppearanceOfficialLight) }, mygo.ThemeLight)
 }
 
 // waitThemeSource 以独立 goroutine 调用 launch 并轮询全局来源直到 want 可
