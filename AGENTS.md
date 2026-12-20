@@ -38,6 +38,7 @@
 ## 提交前检查
 
 - 运行相关测试、完整 Go 测试和适用的 race/vet。
+- 运行覆盖率门禁 `python -I scripts/build.py coverage`，全绿方可提交。
 - 检查 `git status`、`git diff --check`，只暂存本任务文件。
 - 不夹带现有未跟踪脚本、缓存、构建产物或无关工作区改动。
 - 未经用户要求不得推送。
