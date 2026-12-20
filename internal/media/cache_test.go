@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 )
@@ -365,5 +366,298 @@ func TestDownloadReleasesLockDuringNetworkIO(t *testing.T) {
 	close(release)
 	if err := <-slowDone; err != nil {
 		t.Fatalf("慢速下载失败: %v", err)
+	}
+}
+
+// ---- 以下为覆盖率补齐新增测试：只断言行为与边界，不改生产语义 ----
+
+// New 的配置校验与默认值：无下载器拒绝；零/负容量回落默认上限；
+// 单文件上限超过总容量或 100 MiB 硬顶必须拒绝。
+func TestNewValidatesConfigAndAppliesDefaults(t *testing.T) {
+	if _, err := New(Config{Dir: t.TempDir()}, nil); err == nil {
+		t.Fatal("无下载器应拒绝创建")
+	}
+	service, err := New(Config{Dir: t.TempDir()}, &fakeDownloader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.maxBytes != defaultMaxBytes || service.maxFile != defaultMaxFileBytes {
+		t.Fatalf("零容量未回落默认上限: %d/%d", service.maxBytes, service.maxFile)
+	}
+	if _, err := New(Config{Dir: t.TempDir(), MaxBytes: 100}, &fakeDownloader{}); err == nil {
+		t.Fatal("单文件默认上限超过总容量应拒绝")
+	}
+	if _, err := New(Config{Dir: t.TempDir(), MaxBytes: 200 << 20, MaxFileBytes: 200 << 20}, &fakeDownloader{}); err == nil {
+		t.Fatal("单文件上限超过 100MiB 硬顶应拒绝")
+	}
+}
+
+// Dir 缺省时回落到用户缓存目录；LocalAppData 指向临时目录保证确定性，
+// 环境变量为空时必须显式报错而不是写进未知位置。
+func TestNewResolvesDefaultDirFromUserCacheDir(t *testing.T) {
+	t.Setenv("LocalAppData", t.TempDir())
+	service, err := New(Config{AccountID: "acct"}, &fakeDownloader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := os.UserCacheDir()
+	if service.dir != filepath.Join(base, "FeiCraft", "media") {
+		t.Fatalf("默认目录错误: %s", service.dir)
+	}
+	if info, err := os.Stat(filepath.Join(service.dir, "objects")); err != nil || !info.IsDir() {
+		t.Fatalf("objects 目录未创建: %v", err)
+	}
+	t.Setenv("LocalAppData", "")
+	if _, err := New(Config{}, &fakeDownloader{}); err == nil {
+		t.Fatal("用户缓存目录不可得时应报错")
+	}
+}
+
+// 目录被文件占用时 New 必须报错；tmp 目录遗留的临时产物在 New 时清空。
+func TestNewCleansTempsAndRejectsBrokenDir(t *testing.T) {
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Dir: blocked}, &fakeDownloader{}); err == nil {
+		t.Fatal("缓存目录不可创建时应报错")
+	}
+	dir := t.TempDir()
+	tmp := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".feicraft-leftover.tmp"), []byte("junk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{Dir: dir}, &fakeDownloader{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("遗留临时文件未清理: %v %v", entries, err)
+	}
+}
+
+// Metadata 构造合法元数据并拒绝卡片/音视频类型、非法段与负大小。
+func TestMetadataConstructsAndValidates(t *testing.T) {
+	metadata, err := Metadata("om_1", "oc_1", "image", "key_1", "图.png", "image/png", 5)
+	if err != nil || metadata.MessageID != "om_1" || metadata.ChatID != "oc_1" ||
+		metadata.Kind != "image" || metadata.Key != "key_1" || metadata.FileName != "图.png" ||
+		metadata.MIME != "image/png" || metadata.Size != 5 {
+		t.Fatalf("元数据构造错误: %+v, %v", metadata, err)
+	}
+	for _, kind := range []string{"", "card", "audio", "video", "media"} {
+		if _, err := Metadata("om", "oc", kind, "k", "n", "m", 1); !errors.Is(err, ErrUnsupportedMedia) {
+			t.Fatalf("类型 %q 应拒绝: %v", kind, err)
+		}
+	}
+	if _, err := Metadata("", "oc", "file", "k", "n", "m", 1); !errors.Is(err, ErrInvalidMetadata) {
+		t.Fatalf("空 message id 应拒绝: %v", err)
+	}
+	if _, err := Metadata("om", "oc", "file", "k", "n", "m", -1); !errors.Is(err, ErrInvalidMetadata) {
+		t.Fatalf("负大小应拒绝: %v", err)
+	}
+}
+
+// SafeFileName 兜底与截断边界：图片兜底 .img；超长扩展名截到 20 字节；
+// 超长多字节文件名按字节上限截断且不产生半个 rune。
+func TestSafeFileNameTruncationAndImageFallback(t *testing.T) {
+	if got := SafeFileName("", "image", "key1"); got != "key1.img" {
+		t.Fatalf("图片名兜底错误: %q", got)
+	}
+	longExt := "a." + strings.Repeat("e", 30)
+	// 扩展名含前导点共 31 字节，截到 20 字节即点号 + 19 个字符。
+	if got := SafeFileName(longExt, "file", "key"); got != "a."+strings.Repeat("e", 19) {
+		t.Fatalf("扩展名截断错误: %q", got)
+	}
+	longStem := strings.Repeat("长", 80) + ".txt" // 160 字节 stem，超 110 字节上限
+	got := SafeFileName(longStem, "file", "key")
+	if got == longStem || len(got) > 110+len(".txt") {
+		t.Fatalf("超长文件名未按字节截断: %d 字节", len(got))
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("截断产生半个 rune: %q", got)
+	}
+	if !strings.HasSuffix(got, ".txt") {
+		t.Fatalf("截断丢失扩展名: %q", got)
+	}
+}
+
+// CachedPath 对非法元数据必须报未命中（Download 在外层预检，
+// CachedPath 是直接入口，自身也要 fail closed）。
+func TestCachedPathRejectsInvalidMetadata(t *testing.T) {
+	service, _ := New(Config{Dir: t.TempDir()}, &fakeDownloader{})
+	unsafe := fileMetadata()
+	unsafe.Key = "../bad"
+	if path, ok := service.CachedPath(unsafe); ok || path != "" {
+		t.Fatalf("非法元数据不应命中缓存: %q %v", path, ok)
+	}
+}
+
+// 同大小但内容被篡改的缓存必须被校验和识破：报告未命中，且损坏文件
+// 必须被删除（CachedPath 契约："损坏缓存被删除且报告未命中"）。
+func TestCachedPathDetectsSameSizeCorruption(t *testing.T) {
+	service, _ := New(Config{Dir: t.TempDir()}, &fakeDownloader{data: []byte("abc")})
+	entry, err := service.Download(context.Background(), fileMetadata())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry.Path, []byte("xyz"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if path, ok := service.CachedPath(fileMetadata()); ok || path != "" {
+		t.Fatalf("同大小篡改内容不应命中: path=%q ok=%v", path, ok)
+	}
+	if _, err := os.Stat(entry.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("损坏缓存未删除: %v", err)
+	}
+}
+
+// 传输结束后才发现取消：下载失败与下载成功两条路径都必须以取消错误收场，
+// 空内容下载必须报"内容为空"而不是发布空缓存。
+func TestDownloadCancellationAfterTransferAndEmptyContent(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	failed := downloaderFunc(func(ctx context.Context, _ *feishu.MediaMetadata, _ int64) (*feishu.MediaDownload, error) {
+		cancel()
+		return nil, errors.New("传输中断")
+	})
+	service, _ := New(Config{Dir: t.TempDir(), MaxBytes: 100, MaxFileBytes: 100}, failed)
+	if _, err := service.Download(ctx, fileMetadata()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("下载失败后的取消应返回取消错误: %v", err)
+	}
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	succeeded := downloaderFunc(func(ctx context.Context, _ *feishu.MediaMetadata, _ int64) (*feishu.MediaDownload, error) {
+		cancel2()
+		return &feishu.MediaDownload{Data: []byte("abc")}, nil
+	})
+	service2, _ := New(Config{Dir: t.TempDir(), MaxBytes: 100, MaxFileBytes: 100}, succeeded)
+	if _, err := service2.Download(ctx2, fileMetadata()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("下载成功后的取消应返回取消错误且不落盘: %v", err)
+	}
+
+	service3, _ := New(Config{Dir: t.TempDir(), MaxBytes: 100, MaxFileBytes: 100}, &fakeDownloader{})
+	if _, err := service3.Download(context.Background(), fileMetadata()); err == nil || !strings.Contains(err.Error(), "媒体内容为空") {
+		t.Fatalf("空内容下载应报错: %v", err)
+	}
+}
+
+// 并发下载已发布同键内容时，后到的下载必须直接采用已发布缓存，
+// 不重复落盘覆盖。
+func TestDownloadAdoptsConcurrentPublication(t *testing.T) {
+	config := Config{Dir: t.TempDir(), AccountID: "acct", MaxBytes: 100, MaxFileBytes: 100}
+	seed, _ := New(config, &fakeDownloader{})
+	meta := fileMetadata()
+	published := downloaderFunc(func(context.Context, *feishu.MediaMetadata, int64) (*feishu.MediaDownload, error) {
+		// 模拟并发下载者：先原子发布同键缓存，再返回自己的下载结果。
+		path := seed.cachePath(meta)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			return nil, err
+		}
+		record, err := json.Marshal(cacheRecord{FileName: "并发.pdf", Size: 6, SHA256: hashBytes([]byte("并发")), Accessed: time.Now()})
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path, []byte("并发"), 0600); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(path+".json", record, 0600); err != nil {
+			return nil, err
+		}
+		return &feishu.MediaDownload{Data: []byte("abc"), FileName: "并发.pdf"}, nil
+	})
+	adopting, _ := New(config, published)
+	entry, err := adopting.Download(context.Background(), meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry.FileName != "并发.pdf" || entry.Size != 6 {
+		t.Fatalf("未采用并发发布缓存: %+v", entry)
+	}
+	if data, _ := os.ReadFile(entry.Path); string(data) != "并发" {
+		t.Fatalf("缓存内容被覆盖: %q", data)
+	}
+}
+
+// Save 的输入边界：空路径、下载失败、目标为目录都应显式报错。
+func TestSaveGuards(t *testing.T) {
+	downloader := &fakeDownloader{data: []byte("abc")}
+	service, _ := New(Config{Dir: t.TempDir(), MaxBytes: 100, MaxFileBytes: 100}, downloader)
+	ctx := context.Background()
+	if _, err := service.Save(ctx, fileMetadata(), ""); err == nil {
+		t.Fatal("空保存路径应报错")
+	}
+	badKind := fileMetadata()
+	badKind.Kind = "card"
+	if _, err := service.Save(ctx, badKind, filepath.Join(t.TempDir(), "x")); !errors.Is(err, ErrUnsupportedMedia) {
+		t.Fatalf("下载失败应透传: %v", err)
+	}
+	if _, err := service.Save(ctx, fileMetadata(), t.TempDir()); err == nil {
+		t.Fatal("保存目标为目录应报错")
+	}
+}
+
+// Stats 与 Clear 对已取消的上下文必须快速失败。
+func TestStatsAndClearRejectCanceledContext(t *testing.T) {
+	service, _ := New(Config{Dir: t.TempDir()}, &fakeDownloader{})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := service.Stats(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Stats 未响应取消: %v", err)
+	}
+	if err := service.Clear(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Clear 未响应取消: %v", err)
+	}
+}
+
+// LRU 逐出必须选"最近访问时间最旧"的条目：复访问后的条目即使先写入
+// 也不得被误淘汰。
+func TestEvictionPicksLeastRecentlyAccessed(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	downloader := &fakeDownloader{data: []byte("abc")}
+	service, _ := New(Config{Dir: dir, MaxBytes: 6, MaxFileBytes: 6, Now: func() time.Time { return now }}, downloader)
+	first, _ := service.Download(context.Background(), fileMetadata()) // t0
+	now = now.Add(time.Hour)
+	secondMeta := fileMetadata()
+	secondMeta.Key, secondMeta.FileName = "key_2", "two.bin"
+	second, _ := service.Download(context.Background(), secondMeta) // t1
+	now = now.Add(time.Hour)
+	if _, ok := service.CachedPath(fileMetadata()); !ok { // t2 复访问 first
+		t.Fatal("复访问应命中")
+	}
+	thirdMeta := fileMetadata()
+	thirdMeta.Key, thirdMeta.FileName = "key_3", "three.bin"
+	if _, err := service.Download(context.Background(), thirdMeta); err != nil { // 容量 6，需逐出 1 条
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(first.Path); err != nil {
+		t.Fatalf("最近复访问的条目被误淘汰: %v", err)
+	}
+	if _, err := os.Stat(second.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("最久未访问条目未被淘汰: %v", err)
+	}
+}
+
+// DetectMIME 只信任受限图片签名；未知内容回落 http.DetectContentType。
+func TestDetectMIMESignatures(t *testing.T) {
+	webp := append([]byte("RIFF\x00\x00\x00\x00"), []byte("WEBP")...)
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"\x89PNG\r\n\x1a\nrest", "image/png"},
+		{"\xff\xd8\xffjpeg-data", "image/jpeg"},
+		{"GIF89a....", "image/gif"},
+		{"GIF87a....", "image/gif"},
+		{string(webp), "image/webp"},
+		{"plain text", "text/plain; charset=utf-8"},
+		{"", "text/plain; charset=utf-8"},
+		{"\x89PNG-short", "text/plain; charset=utf-8"},
+	} {
+		if got := DetectMIME([]byte(tc.input)); got != tc.want {
+			t.Errorf("DetectMIME(%q)=%q, 期望 %q", tc.input, got, tc.want)
+		}
 	}
 }

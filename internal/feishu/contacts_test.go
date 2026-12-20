@@ -2,7 +2,10 @@ package feishu
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
@@ -187,5 +190,165 @@ func TestPullProfilesReusesCmd46AndMapsDTO(t *testing.T) {
 	people, err := client.PullProfiles(context.Background(), []string{"ou_1"})
 	if err != nil || len(people) != 1 || people[0].ID != "ou_1" || people[0].Name != "张三" || people[0].Type != 1 || len(people[0].Departments) != 1 || people[0].Departments[0].Name != "研发" {
 		t.Fatalf("cmd 46 通讯录资料 DTO 不符: %+v, %v", people, err)
+	}
+}
+
+// ---- 以下为覆盖率补齐新增测试：断言默认值、坏条目容忍与错误透传行为 ----
+
+// errorGateway 返回网关始终 HTTP 500 的客户端，用于钉住各命令的错误透传。
+func errorGateway(t *testing.T) *Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "gateway down", http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	client, err := New(Options{Session: testSession(), Tickets: fakeTickets{}, GatewayURL: server.URL + "/im/gateway/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// cmd 37 必须把零页大小回落为默认值；响应里的 nil/空 ID 条目被跳过；
+// users 与 chatters 的同 ID 条目要按字段合并并保持到达顺序。
+func TestPullContactsDefaultsMergesAndSkipsBadEntries(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: 37, validate: func(t *testing.T, payload []byte) {
+		var request pbcontacts.PullContactsRequest
+		if err := goproto.Unmarshal(payload, &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.GetCount() != 20 || request.GetUpdateTime() != 7 {
+			t.Fatalf("cmd 37 零页大小应回落 20: %+v", &request)
+		}
+	}}}, []actionReply{{command: 37, message: &pbcontacts.PullContactsResponse{
+		Users: []*pbentities.User{
+			nil,
+			{Id: goproto.String(""), Name: goproto.String("无 ID")},
+			{Id: goproto.String("ou_u"), Name: goproto.String("用户名"), AvatarUrl: goproto.String("https://avatar.test/u"), UpdateTime: goproto.Int64(150)},
+		},
+		Chatters: []*pbentities.Chatter{
+			nil,
+			{Id: goproto.String("")},
+			{Id: goproto.String("ou_u"), UpdateTime: goproto.Int64(80)},
+			{Id: goproto.String("ou_c"), Name: goproto.String("新联系人"), UpdateTime: goproto.Int64(200)},
+		},
+	}}})
+	page, err := client.PullContacts(context.Background(), contacts.ContactsPageRequest{UpdateTime: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.People) != 2 || page.People[0].ID != "ou_u" || page.People[1].ID != "ou_c" {
+		t.Fatalf("坏条目应被跳过且保持到达顺序: %+v", page.People)
+	}
+	merged := page.People[0]
+	if merged.Name != "用户名" || merged.AvatarURL != "https://avatar.test/u" || merged.UpdateTime != 80 {
+		t.Fatalf("同名联系人未按字段合并: %+v", merged)
+	}
+	if page.People[1].Name != "新联系人" || page.NextUpdateTime != 200 {
+		t.Fatalf("新联系人或游标不符: %+v", page)
+	}
+}
+
+// cmd 37 网关失败必须原样透传错误。
+func TestPullContactsPropagatesGatewayError(t *testing.T) {
+	if _, err := errorGateway(t).PullContacts(context.Background(), contacts.ContactsPageRequest{Count: 1}); err == nil {
+		t.Fatal("网关失败应报错")
+	}
+}
+
+// cmd 80 负偏移拒绝、零计数回落默认、空部门 ID 归一为 "0"、部门缺失映射 nil。
+func TestPullDepartmentStructureDefaultsAndGuards(t *testing.T) {
+	ctx := context.Background()
+	if _, err := actionGateway(t, nil, nil).PullDepartmentStructure(ctx, contacts.DepartmentPageRequest{ChatterOffset: -1}); err == nil {
+		t.Fatal("负 ChatterOffset 应拒绝")
+	}
+	if _, err := actionGateway(t, nil, nil).PullDepartmentStructure(ctx, contacts.DepartmentPageRequest{Offset: -1}); err == nil {
+		t.Fatal("负 Offset 应拒绝")
+	}
+	client := actionGateway(t, []actionExchange{{command: 80, validate: func(t *testing.T, payload []byte) {
+		var request pbdepartment.PullDepartmentStructureRequest
+		if err := goproto.Unmarshal(payload, &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.GetDepartmentId() != "0" || request.GetChatterCount() != 20 || request.GetCount() != 20 {
+			t.Fatalf("cmd 80 默认值不符: %+v", &request)
+		}
+	}}}, []actionReply{{command: 80, message: &pbdepartment.PullDepartmentStructureResponse{DepartmentStructure: &pbdepartment.DepartmentStructure{
+		Users: []*pbentities.Chatter{nil, {Id: goproto.String("")}},
+	}}}})
+	page, err := client.PullDepartmentStructure(ctx, contacts.DepartmentPageRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Department != nil || len(page.People) != 0 || page.NextChatterOffset != 0 || page.NextDepartmentOffset != 0 {
+		t.Fatalf("空部门结构映射不符: %+v", page)
+	}
+	if _, err := errorGateway(t).PullDepartmentStructure(ctx, contacts.DepartmentPageRequest{}); err == nil {
+		t.Fatal("网关失败应报错")
+	}
+}
+
+// cmd 1104013 负偏移拒绝、计数默认、无结构响应回退空页并保留游标、错误透传。
+func TestPullVisibleDepartmentStructureDefaultsAndFallback(t *testing.T) {
+	ctx := context.Background()
+	if _, err := actionGateway(t, nil, nil).PullVisibleDepartmentStructure(ctx, contacts.DepartmentPageRequest{Offset: -1}); err == nil {
+		t.Fatal("负 Offset 应拒绝")
+	}
+	client := actionGateway(t, []actionExchange{{command: 1104013, validate: func(t *testing.T, payload []byte) {
+		var request pbcontact.PullVisibleDepartmentStructureRequest
+		if err := goproto.Unmarshal(payload, &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.GetDepartmentId() != "0" || request.GetCount() != 20 || request.GetOffset() != 3 {
+			t.Fatalf("cmd 1104013 默认值不符: %+v", &request)
+		}
+	}}}, []actionReply{{command: 1104013, message: &pbcontact.PullVisibleDepartmentStructureResponse{}}})
+	page, err := client.PullVisibleDepartmentStructure(ctx, contacts.DepartmentPageRequest{Offset: 3})
+	if err != nil || page.Department != nil || len(page.People) != 0 || page.NextDepartmentOffset != 3 {
+		t.Fatalf("无结构响应应回退空页并保留游标: %+v, %v", page, err)
+	}
+	if _, err := errorGateway(t).PullVisibleDepartmentStructure(ctx, contacts.DepartmentPageRequest{}); err == nil {
+		t.Fatal("网关失败应报错")
+	}
+}
+
+// cmd 11021 空关键词拒绝、各参数默认（页大小 20、会话自动生成、序号 1、
+// 中文 locale）、错误码非零拒绝、坏结果条目跳过、网关错误透传。
+func TestUniversalSearchDefaultsGuardsAndSkipsBadResults(t *testing.T) {
+	ctx := context.Background()
+	if _, err := actionGateway(t, nil, nil).UniversalSearch(ctx, contacts.SearchRequest{Query: "   "}); err == nil {
+		t.Fatal("空搜索关键词应拒绝")
+	}
+	client := actionGateway(t, []actionExchange{{command: 11021, validate: func(t *testing.T, payload []byte) {
+		var request pbusearch.UniversalSearchRequest
+		if err := goproto.Unmarshal(payload, &request); err != nil {
+			t.Fatal(err)
+		}
+		header := request.GetHeader()
+		if header.GetQuery() != "张" || header.GetPageSize() != 20 || header.GetSessionSeqId() != 1 || header.GetLocale() != "zh-CN" {
+			t.Fatalf("cmd 11021 默认值不符: %+v", header)
+		}
+		if len(header.GetSearchSession()) != 32 {
+			t.Fatalf("缺省会话应自动生成 32 字符: %q", header.GetSearchSession())
+		}
+	}}}, []actionReply{{command: 11021, message: &pbusearch.UniversalSearchResponse{
+		Header:  &pbusearch.SearchCommonResponseHeader{ErrorCode: goproto.Int32(7)},
+		Results: []*pbusearch.SearchResult{{Id: goproto.String("  ")}, {Id: goproto.String("ou_ok"), TitleHighlighted: goproto.String("结果")}},
+	}}})
+	page, err := client.UniversalSearch(ctx, contacts.SearchRequest{Query: " 张 "})
+	if err == nil || !strings.Contains(err.Error(), "通用搜索返回错误") {
+		t.Fatalf("错误码非零应报错: %+v, %v", page, err)
+	}
+}
+
+func TestUniversalSearchPropagatesGatewayError(t *testing.T) {
+	if _, err := errorGateway(t).UniversalSearch(context.Background(), contacts.SearchRequest{Query: "张"}); err == nil {
+		t.Fatal("网关失败应报错")
+	}
+}
+
+func TestPullProfilesPropagatesGatewayError(t *testing.T) {
+	if _, err := errorGateway(t).PullProfiles(context.Background(), []string{"ou_1"}); err == nil {
+		t.Fatal("网关失败应报错")
 	}
 }

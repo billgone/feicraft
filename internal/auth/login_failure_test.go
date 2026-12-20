@@ -9,6 +9,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -75,5 +76,61 @@ func TestSafeLoginMessageIsEmptyForNonLoginErrors(t *testing.T) {
 	}
 	if msg := SafeLoginMessage(nil); msg != "" {
 		t.Fatalf("nil 错误不应有脱敏文案: %q", msg)
+	}
+}
+
+// WrapLoginFailure 对 nil 与已包装错误必须保持幂等：重复包装不得再叠一层，
+// 也不得把 nil 变成错误。
+func TestWrapLoginFailureIsIdempotentAndNilSafe(t *testing.T) {
+	if err := WrapLoginFailure(nil); err != nil {
+		t.Fatalf("nil 错误应原样返回 nil: %v", err)
+	}
+	original := &LoginFailure{safe: "登录失败：测试", err: errors.New("raw")}
+	if got := WrapLoginFailure(original); got != error(original) {
+		t.Fatalf("已包装错误应原样返回同一实例, got %v", got)
+	}
+}
+
+// 每类登录哨兵错误都必须映射到各自的固定脱敏文案；新增哨兵若漏配会落入
+// 泛化兜底，主窗口将再次把真实原因折叠掉（真机反馈的原始缺陷）。
+func TestSafeLoginReasonCoversEverySentinel(t *testing.T) {
+	ticketRejected := fmt.Errorf("%w: %w", ErrInvalidSession, ErrTicketRejected)
+	cases := []struct {
+		name     string
+		err      error
+		contains string
+	}{
+		{name: "取消", err: context.Canceled, contains: "已取消"},
+		{name: "扫码超时", err: ErrQrTimedOut, contains: "超时"},
+		{name: "刷新预算耗尽", err: ErrQrRefreshBudgetExhausted, contains: "多次过期"},
+		{name: "手机端取消", err: ErrQrCanceledOnPhone, contains: "手机上取消"},
+		{name: "流程异常终止", err: ErrQrFlowAborted, contains: "异常终止"},
+		{name: "init 被拒", err: ErrQrInitRejected, contains: "初始化请求"},
+		{name: "轮询被拒", err: ErrQrPollingRejected, contains: "轮询请求"},
+		{name: "ticket 校验被拒", err: ticketRejected, contains: "ticket 校验被拒"},
+		{name: "用户信息被拒", err: ErrUserInfoRejected, contains: "用户信息校验被拒"},
+		{name: "网关身份缺失", err: ErrGatewayIdentity, contains: "网关身份"},
+		{name: "会话校验未通过", err: ErrInvalidSession, contains: "重新扫码"},
+		{name: "未知错误兜底", err: errors.New("raw details must not leak"), contains: "登录未完成"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := WrapLoginFailure(tc.err)
+			failure, ok := wrapped.(*LoginFailure)
+			if !ok {
+				t.Fatalf("登录错误必须包装为 *LoginFailure, 实际 %T", wrapped)
+			}
+			msg := failure.SafeMessage()
+			if !strings.Contains(msg, tc.contains) {
+				t.Fatalf("脱敏文案缺少 %q: %q", tc.contains, msg)
+			}
+			if errors.Is(wrapped, tc.err) && !errors.Is(failure.err, tc.err) {
+				t.Fatalf("原始错误链丢失: %v", failure.err)
+			}
+			// 脱敏保证：兜底文案之外不得拼接原始错误文本。
+			if tc.name == "未知错误兜底" && strings.Contains(msg, "raw details") {
+				t.Fatalf("未知错误把原始细节透出到界面: %q", msg)
+			}
+		})
 	}
 }

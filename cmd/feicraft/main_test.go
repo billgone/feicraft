@@ -294,3 +294,71 @@ func TestStartPprofDelegatesToListen(t *testing.T) {
 		t.Fatalf("错误未上抛: %v", err)
 	}
 }
+
+// ---- 覆盖率补齐新增测试：默认级别、参数解析空格形态错误、冒烟分发与真实冒烟入口 ----
+
+// 日志级别解析：CLI 优先于环境变量，二者都缺省回落 info。
+func TestResolveLogLevelPriorityAndDefault(t *testing.T) {
+	t.Setenv("FEICRAFT_LOG_LEVEL", "warn")
+	if got := resolveLogLevel(""); got != "warn" {
+		t.Fatalf("环境变量级别未生效: %q", got)
+	}
+	if got := resolveLogLevel("debug"); got != "debug" {
+		t.Fatalf("CLI 级别应优先于环境变量: %q", got)
+	}
+	t.Setenv("FEICRAFT_LOG_LEVEL", "   ")
+	if got := resolveLogLevel(""); got != logging.DefaultLevel {
+		t.Fatalf("二者都缺省应回落默认级别: %q", got)
+	}
+}
+
+// 空格形态参数的错误路径：未知区域、缺取值、非法级别都必须中文报错。
+func TestParseGlobalArgsSpaceFormErrors(t *testing.T) {
+	if _, _, _, err := parseGlobalArgs([]string{"--region", "bogus"}); err == nil || !strings.Contains(err.Error(), "feishu") {
+		t.Fatalf("未知区域应报错: %v", err)
+	}
+	if _, _, _, err := parseGlobalArgs([]string{"--log-level"}); err == nil || !strings.Contains(err.Error(), "--log-level 需要取值") {
+		t.Fatalf("缺级别取值应报错: %v", err)
+	}
+	if _, _, _, err := parseGlobalArgs([]string{"--log-level", "bogus"}); err == nil || !strings.Contains(err.Error(), "未知日志级别") {
+		t.Fatalf("非法级别应报错: %v", err)
+	}
+	region, _, rest, err := parseGlobalArgs([]string{"--region", "lark", "extra"})
+	if err != nil || region.Name != "lark" || len(rest) != 1 || rest[0] != "extra" {
+		t.Fatalf("空格形态合法参数应解析: region=%v rest=%v err=%v", region, rest, err)
+	}
+}
+
+// parseRegion 是既有兼容入口：必须与 parseGlobalArgs 的区域/剩余参数一致。
+func TestParseRegionLegacyWrapper(t *testing.T) {
+	region, rest, err := parseRegion([]string{"--region=lark", "extra"})
+	if err != nil || region.Name != "lark" || len(rest) != 1 || rest[0] != "extra" {
+		t.Fatalf("parseRegion 兼容入口不符: region=%v rest=%v err=%v", region, rest, err)
+	}
+}
+
+// 未注入冒烟实现时 --smoke-test 必须显式报不可用，exit 1。
+func TestRunSmokeTestUnavailableWithoutCallback(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"--smoke-test"}, &stdout, &stderr, func(auth.Region) error { return nil })
+	if code != 1 || !strings.Contains(stderr.String(), "smoke test unavailable") {
+		t.Fatalf("无冒烟实现应 exit 1: code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+// 冒烟失败必须透传错误文本并 exit 1。
+func TestRunSmokeTestReportsFailure(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runWithSmoke([]string{"--smoke-test"}, &stdout, &stderr, func(auth.Region) error { return nil },
+		func() error { return errors.New("控制器未初始化") })
+	if code != 1 || !strings.Contains(stderr.String(), "smoke test: 控制器未初始化") {
+		t.Fatalf("冒烟失败应 exit 1 并透传: code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+// 真实冒烟入口必须能在无 GUI 环境构建应用并完成冒烟（确定性、离线）。
+func TestSmokeBuildsAppAndRunsSmoke(t *testing.T) {
+	if err := smoke(); err != nil {
+		t.Fatalf("真实冒烟入口失败: %v", err)
+	}
+}

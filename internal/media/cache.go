@@ -225,18 +225,32 @@ func (s *Service) cached(metadata *feishu.MediaMetadata) (string, cacheRecord, b
 		s.remove(path)
 		return "", cacheRecord{}, false
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		s.remove(path)
-		return "", cacheRecord{}, false
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil || hex.EncodeToString(hash.Sum(nil)) != record.SHA256 {
+	digest, err := hashFile(path)
+	if err != nil || digest != record.SHA256 {
 		s.remove(path)
 		return "", cacheRecord{}, false
 	}
 	return path, record, true
+}
+
+// hashFile 流式计算文件 SHA-256；返回前必须关闭句柄（关闭错误并入返回
+// error），保证调用方随后删除损坏缓存时不再被本进程的打开句柄阻塞——
+// Windows 上对打开中的文件 os.Remove 会因共享冲突失败，导致坏缓存删不掉。
+func hashFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	_, copyErr := io.Copy(hash, file)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // Download 返回校验完成的缓存；下载、校验和 rename 全部成功才发布缓存键。
