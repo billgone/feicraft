@@ -297,9 +297,9 @@ func TestMemberResolutionPersistsUserCacheSkippingEmptyNames(t *testing.T) {
 	}
 }
 
-// UT-F3b（真机缺陷复现）：store 预置用户缓存后，全新控制器 hydrate（不
-// 连接）即从缓存预填发送者名——转录与列表直接显示名字，零 cmd 46；连接
-// 后也不得对已缓存 id 重复请求。修复前重启回退数字 id（红）。
+// UT-F3b（真机缺陷复现）：store 预置完整用户资料后，全新控制器 hydrate（不
+// 连接）即从缓存预填发送者名与头像——转录与列表直接显示名字，零 cmd 46；
+// 连接后也不得对名字和头像都已齐全的 id 重复请求。
 func TestHydratePrefillsCachedSenderNamesOffline(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUserUpsertCapture(t)
@@ -309,10 +309,10 @@ func TestHydratePrefillsCachedSenderNamesOffline(t *testing.T) {
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "研发群", int(coremodel.ChatTypeGroup)); err != nil {
 		t.Fatal(err)
 	}
-	if err := messageStore.UpsertUser(ctx, store.UserCache{AccountID: "ou_self", UserID: "ou_a", DisplayName: "甲"}); err != nil {
+	if err := messageStore.UpsertUser(ctx, store.UserCache{AccountID: "ou_self", UserID: "ou_a", DisplayName: "甲", AvatarURL: "https://cdn.example.test/a.png"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := messageStore.UpsertUser(ctx, store.UserCache{AccountID: "ou_self", UserID: "ou_b", DisplayName: "乙"}); err != nil {
+	if err := messageStore.UpsertUser(ctx, store.UserCache{AccountID: "ou_self", UserID: "ou_b", DisplayName: "乙", AvatarURL: "https://cdn.example.test/b.png"}); err != nil {
 		t.Fatal(err)
 	}
 	chat := newChatterChat()
@@ -347,7 +347,7 @@ func TestHydratePrefillsCachedSenderNamesOffline(t *testing.T) {
 	waitFor(t, controller, func(s State) bool { return s.Connection == coremodel.Connected })
 	time.Sleep(100 * time.Millisecond)
 	if calls := chat.chatterCalls(); len(calls) != 0 {
-		t.Fatalf("已缓存 id 不得重复请求 cmd 46: %v", calls)
+		t.Fatalf("名字与头像齐全的缓存 id 不得重复请求 cmd 46: %v", calls)
 	}
 }
 

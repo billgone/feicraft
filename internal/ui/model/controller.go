@@ -1365,9 +1365,10 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 	}
 }
 
-// collectUnresolvedSendersLocked 从消息列表收集未解析且不在解析中的发送者
-// id，并始终纳入本人 accountID，供连接后补齐本人头像。登记 resolving 防重标记
-// （由 resolveMemberNames 统一解除），已缓存资料不重复请求。
+// collectUnresolvedSendersLocked 从消息列表收集需要刷新资料的发送者 id，
+// 并始终纳入本人 accountID。只有“名字已解析且已有非空 AvatarURL”才跳过；
+// 旧缓存有名字无头像时仍进入 cmd 46。memberAttempts 保证成功刷新后本代不重复，
+// resolving 防止在途重复；失败由 resolveMemberNames 按 F1 移除 memberAttempts。
 func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message, accountID string) []string {
 	ids := make([]string, 0, len(messages)+1)
 	seen := make(map[string]struct{}, len(messages)+1)
@@ -1375,10 +1376,15 @@ func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message
 		if sender == "" {
 			return
 		}
-		if _, resolved := c.resolvedNames[sender]; resolved {
+		if c.resolving[sender] {
 			return
 		}
-		if c.resolving[sender] {
+		if _, attempted := c.memberAttempts[sender]; attempted {
+			return
+		}
+		profile, hasProfile := c.resolvedProfiles[sender]
+		_, nameResolved := c.resolvedNames[sender]
+		if nameResolved && hasProfile && strings.TrimSpace(profile.AvatarURL) != "" {
 			return
 		}
 		if _, ok := seen[sender]; ok {

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -192,6 +193,193 @@ func TestConnectionResolvesSelfProfileOnce(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if calls := chat.chatterCalls(); len(calls) != 1 {
 		t.Fatalf("重复触发不得再次请求本人资料: %v", calls)
+	}
+}
+
+// TestCollectUnresolvedSendersRefreshesMissingAvatar 验证旧缓存“有名字无头像”
+// 必须重新进入 cmd 46 刷新；名字与非空头像都齐全时才跳过。
+func TestCollectUnresolvedSendersRefreshesMissingAvatar(t *testing.T) {
+	const sender = "ou_sang"
+	cases := []struct {
+		name    string
+		profile *feishu.Profile
+		want    bool
+	}{
+		{"名字已解析但资料不存在", nil, true},
+		{"名字已解析但头像为空", &feishu.Profile{ID: sender, Name: "桑运昌"}, true},
+		{"名字已解析且头像非空", &feishu.Profile{ID: sender, Name: "桑运昌", AvatarURL: "https://cdn.example.test/sang.png"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			controller := NewController(ControllerConfig{})
+			controller.mu.Lock()
+			controller.resolvedNames[sender] = "桑运昌"
+			if tc.profile != nil {
+				controller.resolvedProfiles[sender] = *tc.profile
+			}
+			ids := controller.collectUnresolvedSendersLocked([]coremodel.Message{{SenderID: sender}}, "")
+			controller.mu.Unlock()
+			if got := len(ids) == 1 && ids[0] == sender; got != tc.want {
+				t.Fatalf("collectUnresolvedSendersLocked 包含 sender = %v，want %v；ids=%v", got, tc.want, ids)
+			}
+		})
+	}
+}
+
+// TestMemberRefreshSuccessBackfillsAvatarAndStopsRepeat 验证连接后刷新旧缓存
+// 头像成功，同一代再次收集不会重复请求。
+func TestMemberRefreshSuccessBackfillsAvatarAndStopsRepeat(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
+	seedStoreMessage(t, messageStore, "oc_group", "om_sang", "ou_sang", "对方消息", 1)
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "研发群", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := messageStore.UpsertUser(ctx, store.UserCache{
+		AccountID: "ou_self", UserID: "ou_sang", DisplayName: "桑运昌",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chat := newChatterChat()
+	chat.state = coremodel.Connected
+	chat.profiles = []feishu.Profile{{ID: "ou_sang", Name: "桑运昌", AvatarURL: "https://cdn.example.test/sang.png"}}
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+		Catchup:       feishu.DefaultCatchupOptions(),
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, controller, func(s State) bool {
+		log := controller.ChatMessages("oc_group")
+		return len(log) == 1 && log[0].SenderAvatar == "https://cdn.example.test/sang.png"
+	})
+	controller.mu.Lock()
+	ids := controller.collectUnresolvedSendersLocked([]coremodel.Message{{SenderID: "ou_sang"}}, "")
+	controller.mu.Unlock()
+	if len(ids) != 0 {
+		t.Fatalf("刷新成功后同一代不得重复收集: %v", ids)
+	}
+	if calls := chat.chatterCalls(); len(calls) != 1 {
+		t.Fatalf("刷新成功后 cmd 46 应恰好一次: %v", calls)
+	}
+}
+
+// TestMemberRefreshFailureRetriesNextTrigger 验证刷新失败按 F1 移除
+// memberAttempts，下一个触发点允许以同批 id 重试。
+func TestMemberRefreshFailureRetriesNextTrigger(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
+	seedStoreMessage(t, messageStore, "oc_group", "om_sang", "ou_sang", "对方消息", 1)
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "研发群", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := messageStore.UpsertUser(ctx, store.UserCache{
+		AccountID: "ou_self", UserID: "ou_sang", DisplayName: "桑运昌",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chat := newChatterChat()
+	chat.state = coremodel.Connected
+	chat.err = errors.New("gateway unavailable")
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+		Catchup:       feishu.DefaultCatchupOptions(),
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForChatterCalls(t, chat, 1)
+	waitFor(t, controller, func(s State) bool {
+		controller.mu.Lock()
+		defer controller.mu.Unlock()
+		_, attempted := controller.memberAttempts["ou_sang"]
+		resolving := controller.resolving["ou_sang"]
+		return !attempted && !resolving
+	})
+	chat.mu.Lock()
+	chat.err = nil
+	chat.profiles = []feishu.Profile{{ID: "ou_sang", Name: "桑运昌", AvatarURL: "https://cdn.example.test/sang.png"}}
+	chat.mu.Unlock()
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, controller, func(s State) bool {
+		log := controller.ChatMessages("oc_group")
+		return len(log) == 1 && log[0].SenderAvatar == "https://cdn.example.test/sang.png"
+	})
+	if calls := chat.chatterCalls(); len(calls) != 2 {
+		t.Fatalf("刷新失败后应允许下一次触发重试: %v", calls)
+	}
+}
+
+// TestMemberRefreshEmptyAvatarAttemptedOncePerGeneration 验证用户确实无头像时，
+// cmd 46 成功返回空头像后本代只请求一次，避免每个触发点反复刷新。
+func TestMemberRefreshEmptyAvatarAttemptedOncePerGeneration(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
+	seedStoreMessage(t, messageStore, "oc_group", "om_sang", "ou_sang", "对方消息", 1)
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "研发群", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := messageStore.UpsertUser(ctx, store.UserCache{
+		AccountID: "ou_self", UserID: "ou_sang", DisplayName: "桑运昌",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chat := newChatterChat()
+	chat.state = coremodel.Connected
+	chat.profiles = []feishu.Profile{{ID: "ou_sang", Name: "桑运昌"}}
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+		Catchup:       feishu.DefaultCatchupOptions(),
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForChatterCalls(t, chat, 1)
+	waitFor(t, controller, func(s State) bool {
+		controller.mu.Lock()
+		defer controller.mu.Unlock()
+		_, attempted := controller.memberAttempts["ou_sang"]
+		return attempted && !controller.resolving["ou_sang"]
+	})
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if calls := chat.chatterCalls(); len(calls) != 1 {
+		t.Fatalf("空头像成功刷新后本代不得重复请求: %v", calls)
 	}
 }
 
