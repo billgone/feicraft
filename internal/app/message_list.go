@@ -13,7 +13,7 @@ import (
 
 // iter-006 T4：消息流气泡化（需求 R5）。
 // 日期分隔居中灰 12；同一发送者连续消息分组（首条头像+名字）；他人气泡
-// #262626 / 自己气泡 #133063 右对齐（头像右、已读双勾左下外侧、无名字）；
+// #262626 / 自己气泡 #133063 右对齐（头像右、已读单勾左下外侧、无名字）；
 // 正文 #EBEBEB 14；代码块白色卡片；图片圆角卡；引用缩略条；回应 pill；
 // 悬停工具条药丸（仅引用入口可用）。
 
@@ -331,10 +331,11 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 	})
 }
 
-// selfMessageRow 渲染自己消息：右对齐气泡 + 头像在右 + 已读双勾左下外侧。
+// selfMessageRow 渲染自己消息：右对齐气泡 + 头像在右 + 已读单勾左下外侧
+// （官方为纯图标无文字，iter-006 曾误加“已读”标签）。
 func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) {
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Justify(ui.End).Children(func() {
-		ui.Icon(c, IconReadCheck).FontSize(14).TextColor(ui.Hex(ColorReadCheck)).Label("已读")
+		ui.Icon(c, IconReadCheck).FontSize(14).TextColor(ui.Hex(ColorReadCheck))
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			s.bubbleBody(c, message, true)
 		})

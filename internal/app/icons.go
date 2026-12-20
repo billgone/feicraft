@@ -59,8 +59,9 @@ var (
 	IconSend          = iconSVG(`<path d="M20 4 L3.5 11 l6.7 2.3 L12.5 20 z"/><path d="M20 4 l-9.8 9.3"/>`)
 	IconChevronDown   = iconSVG(`<path d="M6.5 9.5 L12 15 l5.5 -5.5"/>`)
 
-	// 状态图标（spec §5：双勾/静音铃）。
-	IconReadCheck = iconSVG(`<path d="M2.5 12.5 l4.2 4.2 L15 8.2"/><path d="M9.5 12.5 l4.2 4.2 L22 8.2"/>`)
+	// 状态图标（spec §5：已读单勾/静音铃）。已读标记对照官方截图为
+	// 单勾、外侧一圈细圆描边、无文字（captures/ui-iter006/official-read-mark.png）。
+	IconReadCheck = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
 	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
 )
 

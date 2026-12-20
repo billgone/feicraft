@@ -1,6 +1,7 @@
 package app
 
 import (
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,7 @@ func TestBuildDisplayRows(t *testing.T) {
 }
 
 // TestMessageListBubbleLayout 断言气泡布局：日期分隔、组首名字一次、
-// 自己消息双勾与无名。
+// 自己消息已读单勾（无文字标签）与无名。
 func TestMessageListBubbleLayout(t *testing.T) {
 	messages := bubbleMessages()
 	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
@@ -93,13 +94,47 @@ func TestMessageListBubbleLayout(t *testing.T) {
 	if got := countExactText(tester.Texts(), "李四"); got != 1 {
 		t.Fatalf("组首名字应恰好出现一次，实际 %d: %v", got, tester.Texts())
 	}
-	// 自己消息：无发送者名，有已读双勾。
+	// 自己消息：无发送者名、无“已读”文字标签（官方已读标记为纯图标，
+	// iter-006 曾误加“已读”文字），且 ReadCheck 单勾图标仍渲染在气泡左下
+	// 外侧（渲染路径不丢状态标记）。
 	if got := countExactText(tester.Texts(), "ou_me"); got != 0 {
 		t.Fatalf("自己消息不应显示发送者名: %v", tester.Texts())
 	}
-	if !tester.HasText("已读") {
-		t.Fatalf("自己消息缺少已读双勾: %v", tester.Texts())
+	if tester.HasText("已读") {
+		t.Fatalf("自己消息不应渲染“已读”文字标签: %v", tester.Texts())
 	}
+	rect, ok := tester.Find("好的")
+	if !ok {
+		t.Fatalf("自己消息正文未渲染: %v", tester.Texts())
+	}
+	if n := countReadCheckPixels(tester.Image(), rect); n < 3 {
+		t.Fatalf("自己消息气泡左下外侧缺少已读单勾图标（ReadCheck 像素 = %d）: %v", n, tester.Texts())
+	}
+}
+
+// countReadCheckPixels 统计自己消息气泡左侧区域内接近 ReadCheck 色
+// （#1FA18F）的像素数。已读图标无文字标签，文本断言不可见，只能按像素
+// 验证其确实渲染；区域取气泡文本左邻（图标位于气泡列左、底对齐）。
+func countReadCheckPixels(img *image.RGBA, near ui.Rect) int {
+	if img == nil {
+		return 0
+	}
+	const tol = 28 // 覆盖描边抗锯齿混色，仍足以排除头像色板等背景色
+	x0 := max(0, int(near.X)-40)
+	x1 := min(img.Bounds().Dx(), int(near.X)+4)
+	y0 := max(0, int(near.Y+near.H)-44)
+	y1 := min(img.Bounds().Dy(), int(near.Y+near.H)+12)
+	count := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := img.PixOffset(x, y)
+			r, g, b := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
+			if r >= 0x1F-tol && r <= 0x1F+tol && g >= 0xA1-tol && g <= 0xA1+tol && b >= 0x8F-tol && b <= 0x8F+tol {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 // TestMessageListCodeBlockCard 断言代码块白色卡片与语言头栏。
