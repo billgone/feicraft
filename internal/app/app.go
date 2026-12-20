@@ -32,6 +32,19 @@ var trayIcon []byte
 //go:embed assets/unread.png
 var trayUnreadIcon []byte
 
+//go:embed assets/window-icon.png
+var windowIcon []byte
+
+// applyWindowIcon 向支持 SetIcon 的窗口传递 PNG 图标字节；设置失败或窗口不支持时
+// 静默跳过，不阻塞应用启动。
+func applyWindowIcon(window any, icon []byte) {
+	setter, ok := window.(interface{ SetIcon([]byte) error })
+	if !ok {
+		return
+	}
+	_ = setter.SetIcon(icon)
+}
+
 // NotificationService 是原生壳依赖的通知策略边界。
 type NotificationService interface {
 	Handle(context.Context, notify.Event) error
@@ -698,6 +711,8 @@ func (a *App) Run() error {
 			MinWidth: a.config.MinWidth, MinHeight: a.config.MinHeight,
 			Content: ui.View(a.NativeView()), StateKey: a.config.StateKey,
 		})
+		// 主窗口图标：失败不阻塞启动（vendor Window.SetIcon 返回 error）。
+		applyWindowIcon(window, windowIcon)
 		a.windowMu.Lock()
 		a.window = window
 		a.windowOps = window
