@@ -292,6 +292,41 @@ class GateTests(unittest.TestCase):
         self.assertEqual(report.unused_allow, ["cmd/ghost.go"])
 
 
+class DefaultAllowTests(unittest.TestCase):
+    def test_default_allow_files_contains_native_glue_only(self):
+        self.assertEqual(
+            set(build.DEFAULT_ALLOW_FILES), {"internal/app/webview_native.go"}
+        )
+
+    def test_gate_applies_default_allow_files_without_explicit_flag(self):
+        entries = {f"{MODULE}/internal/app/webview_native.go": (0, 61)}
+
+        report = build.evaluate_gate(entries, 80.0, allow=[])
+
+        self.assertTrue(report.passed)
+        self.assertTrue(report.rows[0].exempt)
+        self.assertEqual(report.failing, [])
+
+    def test_explicit_allow_is_unioned_with_defaults(self):
+        entries = {
+            f"{MODULE}/internal/app/webview_native.go": (0, 61),
+            f"{MODULE}/cmd/other.go": (1, 100),
+        }
+
+        report = build.evaluate_gate(entries, 80.0, allow=["cmd/other.go"])
+
+        self.assertTrue(report.passed)
+        self.assertEqual([row.exempt for row in report.rows], [True, True])
+        self.assertEqual(report.unused_allow, [])
+
+    def test_default_entries_are_not_reported_as_unused(self):
+        report = build.evaluate_gate(
+            {f"{MODULE}/cmd/a.go": (1, 1)}, 80.0, allow=[]
+        )
+
+        self.assertEqual(report.unused_allow, [])
+
+
 class ArgumentTests(unittest.TestCase):
     def test_coverage_defaults_threshold_and_flags(self):
         args = build.parse_coverage_args([])
@@ -327,6 +362,15 @@ class ArgumentTests(unittest.TestCase):
         self.assertIn("理由", output.getvalue())
         self.assertIn("阈值", output.getvalue())
         self.assertIn("80", output.getvalue())
+
+    def test_help_documents_default_allow_list(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            with self.assertRaises(SystemExit) as raised:
+                build.parse_coverage_args(["--help"])
+
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("默认豁免", output.getvalue())
 
 
 class RunCoverageTests(unittest.TestCase):
@@ -500,6 +544,23 @@ class ReportTests(unittest.TestCase):
 
         text = stdout.getvalue()
         self.assertEqual(code, 0)
+        self.assertIn("[豁免]", text)
+
+    def test_report_marks_default_exempt_file(self):
+        profile = "\n".join(
+            [
+                "mode: set",
+                f"{MODULE}/internal/app/webview_native.go:1.1,2.1 61 0",
+            ]
+        ) + "\n"
+        stdout = io.StringIO()
+
+        with contextlib.redirect_stdout(stdout):
+            code = build.report_coverage(profile, 80.0, allow=[])
+
+        text = stdout.getvalue()
+        self.assertEqual(code, 0)
+        self.assertIn("internal/app/webview_native.go", text)
         self.assertIn("[豁免]", text)
 
 

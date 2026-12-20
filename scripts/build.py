@@ -33,6 +33,15 @@ MODULE_PATH = "github.com/qiangyt/FeiCraft"
 PB_PATH_SEGMENT = "/internal/pb/"
 KEEP_PROFILE_NAME = "cover.out"
 
+# 内置默认豁免清单（模块相对路径），与显式 --allow 并集后参与门禁豁免匹配。
+# 仅收录 headless 环境无法构造真实依赖的原生/平台胶水薄层；每项必须在下方
+# 注明理由并经批准后入库，保证豁免清单可审计。
+DEFAULT_ALLOW_FILES = (
+    # internal/app/webview_native.go：纯 mygo.Window/WebView 原生委托胶水，
+    # 需真实窗口与 Chromium 才能执行且无注入 seam，headless 不可测（主控已批准）。
+    "internal/app/webview_native.go",
+)
+
 
 class BuildError(RuntimeError):
     """表示构建命令无法执行或返回失败。"""
@@ -350,8 +359,14 @@ def normalize_allow_path(value: str) -> str:
 
 
 def evaluate_gate(entries, threshold: float, allow) -> CoverageReport:
-    """按阈值与豁免清单评估每文件覆盖率；行按覆盖率升序排列。"""
-    allowed = {normalize_allow_path(value) for value in allow}
+    """按阈值与豁免清单评估每文件覆盖率；行按覆盖率升序排列。
+
+    豁免集合 = 内置 DEFAULT_ALLOW_FILES ∪ 显式 --allow；未匹配警告只针对
+    显式传入的 --allow（内置项由代码维护，缺文件时不打扰）。
+    """
+    allowed = {normalize_allow_path(value) for value in DEFAULT_ALLOW_FILES}
+    explicit = {normalize_allow_path(value) for value in allow}
+    allowed |= explicit
     rows = []
     for file in sorted(entries):
         covered, total = entries[file]
@@ -362,7 +377,7 @@ def evaluate_gate(entries, threshold: float, allow) -> CoverageReport:
     rows.sort(key=lambda row: (row.percent, row.path))
     failing = [row for row in rows if not row.exempt and row.percent < threshold]
     exempt_paths = {row.path for row in rows if row.exempt}
-    unused = sorted(allowed - exempt_paths)
+    unused = sorted(explicit - exempt_paths)
     return CoverageReport(rows=rows, failing=failing, unused_allow=unused)
 
 
@@ -460,7 +475,8 @@ def parse_coverage_args(argv=None) -> argparse.Namespace:
         metavar="FILE",
         help=(
             "豁免文件的模块相对路径（如 cmd/feicraft/main.go），"
-            "仅限平台胶水/入口薄层，须给出理由；可重复"
+            "仅限平台胶水/入口薄层，须给出理由；可重复。"
+            "另有内置默认豁免（见 build.py 的 DEFAULT_ALLOW_FILES 及其理由注释）"
         ),
     )
     parser.add_argument(
