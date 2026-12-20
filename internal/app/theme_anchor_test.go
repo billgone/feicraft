@@ -77,6 +77,153 @@ func TestThemeAnchorsAvatarPalette(t *testing.T) {
 	}
 }
 
+// TestThemeAnchorsSpecLightColors 断言明色令牌常量与 spec §1 明列一致
+// （iter-008 T-B 推断设计；修改任何明值必须先改 spec 表再同步这里）。
+func TestThemeAnchorsSpecLightColors(t *testing.T) {
+	cases := []struct {
+		name string
+		have string
+		want string
+	}{
+		{"LightBgNav", ColorLightBgNav, "#EBEEF4"},
+		{"LightBgNavSearch", ColorLightBgNavSearch, "#D3D9E3"},
+		{"LightBgNavActive", ColorLightBgNavActive, "#97BEFF"},
+		{"LightBgRail", ColorLightBgRail, "#DEE2EA"},
+		{"LightBgList", ColorLightBgList, "#F7F8FA"},
+		{"LightBgDetail", ColorLightBgDetail, "#FFFFFF"},
+		{"LightBgSelected", ColorLightBgSelected, "#D4E4FF"},
+		{"LightBgBubble", ColorLightBgBubble, "#EEEFF2"},
+		{"LightBgBubbleSelf", ColorLightBgBubbleSelf, "#2E63E6"},
+		{"LightBgComposer", ColorLightBgComposer, "#EFF1F4"},
+		{"LightBgFileCard", ColorLightBgFileCard, "#F5F6F7"},
+		{"LightHoverBar", ColorLightHoverBar, "#FFFFFF"},
+		{"LightHoverLine", ColorLightHoverLine, "#E5E7EB"},
+		{"LightHoverDivider", ColorLightHoverDivider, "#D8DBE0"},
+		{"LightTextPrimary", ColorLightTextPrimary, "#1F2329"},
+		{"LightTextSecondary", ColorLightTextSecondary, "#646A73"},
+		{"LightTextMuted", ColorLightTextMuted, "#7C838C"},
+		{"LightAccentHover", ColorLightAccentHover, "#2B5FD9"},
+		{"LightBadgeBot", ColorLightBadgeBot, "#B25E00"},
+		{"LightDangerText", ColorLightDangerText, "#B25E00"},
+		{"LightSendIdle", ColorLightSendIdle, "#A6ACB5"},
+	}
+	for _, tc := range cases {
+		if tc.have != tc.want {
+			t.Errorf("明色令牌 %s = %s，spec 规定 %s", tc.name, tc.have, tc.want)
+		}
+	}
+}
+
+// TestThemeAnchorsDualPalette 断言双令牌表按 spec 构建：暗表取暗常量、
+// 明表取明常量；tooltip 深气泡与气泡浅字双主题同值；悬停叠加按主题反转
+// 方向（暗=白叠加、明=黑叠加）。
+func TestThemeAnchorsDualPalette(t *testing.T) {
+	darkWant := []struct {
+		name string
+		have ui.Color
+		hex  string
+	}{
+		{"darkPalette.BgNav", darkPalette.BgNav, ColorBgNav},
+		{"darkPalette.BgDetail", darkPalette.BgDetail, ColorBgDetail},
+		{"darkPalette.Accent", darkPalette.Accent, ColorAccent},
+		{"darkPalette.DangerText", darkPalette.DangerText, ColorDangerText},
+		{"darkPalette.TextOnTip", darkPalette.TextOnTip, ColorTextOnTip},
+	}
+	lightWant := []struct {
+		name string
+		have ui.Color
+		hex  string
+	}{
+		{"lightPalette.BgNav", lightPalette.BgNav, ColorLightBgNav},
+		{"lightPalette.BgDetail", lightPalette.BgDetail, ColorLightBgDetail},
+		{"lightPalette.Accent", lightPalette.Accent, ColorAccent},
+		{"lightPalette.DangerText", lightPalette.DangerText, ColorLightDangerText},
+		{"lightPalette.TextOnTip", lightPalette.TextOnTip, ColorLightTextOnTip},
+	}
+	for _, tc := range append(darkWant, lightWant...) {
+		if got := ui.Hex(tc.hex); got != tc.have {
+			t.Errorf("%s = %v，应与 %s 一致", tc.name, tc.have, tc.hex)
+		}
+	}
+	// tooltip 深气泡双主题同值（spec §1.1 HoverTip）。
+	if darkPalette.HoverTip != lightPalette.HoverTip || darkPalette.HoverTip != ui.Hex(ColorHoverTip) {
+		t.Errorf("HoverTip 应双主题同值 %s: dark=%v light=%v", ColorHoverTip, darkPalette.HoverTip, lightPalette.HoverTip)
+	}
+	// 悬停叠加方向反转（spec §1.1 BgHover）。
+	if darkPalette.HoverFill != ui.RGBA(255, 255, 255, 0.08) {
+		t.Errorf("暗色悬停叠加应为 rgba(255,255,255,0.08): %v", darkPalette.HoverFill)
+	}
+	if lightPalette.HoverFill != ui.RGBA(0, 0, 0, 0.06) {
+		t.Errorf("明色悬停叠加应为 rgba(0,0,0,0.06): %v", lightPalette.HoverFill)
+	}
+	// 品牌色双主题不换相（spec §1.2：Accent/Danger 橙底同值）。
+	if darkPalette.Accent != lightPalette.Accent {
+		t.Errorf("品牌主色应双主题同值: dark=%v light=%v", darkPalette.Accent, lightPalette.Accent)
+	}
+	if darkPalette.Danger != lightPalette.Danger {
+		t.Errorf("橙强调底应双主题同值: dark=%v light=%v", darkPalette.Danger, lightPalette.Danger)
+	}
+}
+
+// TestThemeAnchorsPalettesDiffer 突变敏感性：中性底/文字/悬停系在双表间
+// 必须确实不同（防止明表复制暗表的退化）；品牌不变项除外（另测）。
+func TestThemeAnchorsPalettesDiffer(t *testing.T) {
+	differ := []struct {
+		name        string
+		dark, light ui.Color
+	}{
+		{"BgNav", darkPalette.BgNav, lightPalette.BgNav},
+		{"BgNavSearch", darkPalette.BgNavSearch, lightPalette.BgNavSearch},
+		{"BgNavActive", darkPalette.BgNavActive, lightPalette.BgNavActive},
+		{"BgRail", darkPalette.BgRail, lightPalette.BgRail},
+		{"BgList", darkPalette.BgList, lightPalette.BgList},
+		{"BgDetail", darkPalette.BgDetail, lightPalette.BgDetail},
+		{"BgSelected", darkPalette.BgSelected, lightPalette.BgSelected},
+		{"BgBubble", darkPalette.BgBubble, lightPalette.BgBubble},
+		{"BgBubbleSelf", darkPalette.BgBubbleSelf, lightPalette.BgBubbleSelf},
+		{"BgComposer", darkPalette.BgComposer, lightPalette.BgComposer},
+		{"BgFileCard", darkPalette.BgFileCard, lightPalette.BgFileCard},
+		{"HoverBar", darkPalette.HoverBar, lightPalette.HoverBar},
+		{"HoverLine", darkPalette.HoverLine, lightPalette.HoverLine},
+		{"HoverDivider", darkPalette.HoverDivider, lightPalette.HoverDivider},
+		{"HoverFill", darkPalette.HoverFill, lightPalette.HoverFill},
+		{"TextPrimary", darkPalette.TextPrimary, lightPalette.TextPrimary},
+		{"TextSecondary", darkPalette.TextSecondary, lightPalette.TextSecondary},
+		{"TextMuted", darkPalette.TextMuted, lightPalette.TextMuted},
+		{"AccentHover", darkPalette.AccentHover, lightPalette.AccentHover},
+		{"BadgeBot", darkPalette.BadgeBot, lightPalette.BadgeBot},
+		{"DangerText", darkPalette.DangerText, lightPalette.DangerText},
+		{"SendIdle", darkPalette.SendIdle, lightPalette.SendIdle},
+	}
+	for _, tc := range differ {
+		if tc.dark == tc.light {
+			t.Errorf("令牌 %s 双表同值，明表疑似未推导: %v", tc.name, tc.dark)
+		}
+	}
+	// 双主题同值族：代码卡内色、强调底深墨字、tooltip 文字、已读勾。
+	same := []struct {
+		name        string
+		dark, light ui.Color
+	}{
+		{"BgCodeCard", darkPalette.BgCodeCard, lightPalette.BgCodeCard},
+		{"BgCodeHeader", darkPalette.BgCodeHeader, lightPalette.BgCodeHeader},
+		{"TextOnCode", darkPalette.TextOnCode, lightPalette.TextOnCode},
+		{"TextCodeLineNo", darkPalette.TextCodeLineNo, lightPalette.TextCodeLineNo},
+		{"TextCodeComment", darkPalette.TextCodeComment, lightPalette.TextCodeComment},
+		{"TextOnEmphasis", darkPalette.TextOnEmphasis, lightPalette.TextOnEmphasis},
+		{"TextOnTip", darkPalette.TextOnTip, lightPalette.TextOnTip},
+		{"HoverTip", darkPalette.HoverTip, lightPalette.HoverTip},
+		{"ReadCheck", darkPalette.ReadCheck, lightPalette.ReadCheck},
+		{"Accent", darkPalette.Accent, lightPalette.Accent},
+		{"Danger", darkPalette.Danger, lightPalette.Danger},
+	}
+	for _, tc := range same {
+		if tc.dark != tc.light {
+			t.Errorf("令牌 %s 应双主题同值: dark=%v light=%v", tc.name, tc.dark, tc.light)
+		}
+	}
+}
+
 // TestThemeAnchorsSpecLayout 断言版式令牌与 spec §2 一致。
 func TestThemeAnchorsSpecLayout(t *testing.T) {
 	cases := []struct {
@@ -140,27 +287,50 @@ func TestThemeAnchorsSpecFonts(t *testing.T) {
 	}
 }
 
-// TestFeishuThemeMatchesTokens 断言自定义主题暴露给 MyGo 的颜色与令牌一致。
+// TestFeishuThemeMatchesTokens 断言双主题构建的 MyGo 主题与令牌表一致
+// （T-B：feishuTheme 按生效暗色选基座与令牌表）。
 func TestFeishuThemeMatchesTokens(t *testing.T) {
-	theme := feishuTheme()
-	if !theme.Dark {
-		t.Fatal("深色必须为本轮默认主题")
+	dark := feishuTheme(true)
+	if !dark.Dark {
+		t.Fatal("feishuTheme(true) 必须为深色主题")
+	}
+	light := feishuTheme(false)
+	if light.Dark {
+		t.Fatal("feishuTheme(false) 必须为浅色主题")
 	}
 	want := []struct {
+		name     string
+		have     ui.Color
+		hex      string
+		lightHex string
+	}{
+		{"Background", dark.Background, ColorBgDetail, ColorLightBgDetail},
+		{"Surface", dark.Surface, ColorBgComposer, ColorLightBgComposer},
+		{"Text", dark.Text, ColorTextPrimary, ColorLightTextPrimary},
+		{"Accent", dark.Accent, ColorAccent, ColorAccent},
+		{"AccentHover", dark.AccentHover, ColorAccentHover, ColorLightAccentHover},
+		{"Danger", dark.Danger, ColorDanger, ColorDanger},
+	}
+	for _, tc := range want {
+		if got := ui.Hex(tc.hex); got != tc.have {
+			t.Errorf("暗色主题 %s = %v，应为 %s", tc.name, tc.have, tc.hex)
+		}
+	}
+	lightWant := []struct {
 		name string
 		have ui.Color
 		hex  string
 	}{
-		{"Background", theme.Background, ColorBgDetail},
-		{"Surface", theme.Surface, ColorBgComposer},
-		{"Text", theme.Text, ColorTextPrimary},
-		{"Accent", theme.Accent, ColorAccent},
-		{"AccentHover", theme.AccentHover, ColorAccentHover},
-		{"Danger", theme.Danger, ColorDanger},
+		{"Background", light.Background, ColorLightBgDetail},
+		{"Surface", light.Surface, ColorLightBgComposer},
+		{"Text", light.Text, ColorLightTextPrimary},
+		{"Accent", light.Accent, ColorAccent},
+		{"AccentHover", light.AccentHover, ColorLightAccentHover},
+		{"Danger", light.Danger, ColorDanger},
 	}
-	for _, tc := range want {
+	for _, tc := range lightWant {
 		if got := ui.Hex(tc.hex); got != tc.have {
-			t.Errorf("主题 %s = %v，应为 %s", tc.name, tc.have, tc.hex)
+			t.Errorf("明色主题 %s = %v，应为 %s", tc.name, tc.have, tc.hex)
 		}
 	}
 }

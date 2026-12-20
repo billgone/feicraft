@@ -4,11 +4,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 本文件是设计令牌唯一实现层（iter-006 建立，iter-008 UI 色系品牌化）。
+// 本文件是设计令牌唯一实现层（iter-006 建立，iter-008 UI 色系品牌化 +
+// T-B 双主题）。
 // 每个常量的值与注释来源必须与 docs/spec/ui.md 保持一致：修改任何令牌必须
 // 先改 spec 表并注明依据（实测/推断/用户补充截图/品牌化裁定），再同步
-// theme_anchor_test.go。令牌按语义命名，值为深色主题现状；明/暗双主题
-// 切换（T-B）沿用同名令牌换值实现。
+// theme_anchor_test.go。令牌按语义命名：无前缀常量为深色（暗列）值，
+// ColorLight* 前缀为明色（明列）值；同值族双表共用同一常量。运行时组件
+// 经 pal(c) 取 palette 令牌组（暗/明二选一），不直接引用常量。
 
 // 颜色令牌（spec §1，iter-006 官方飞书 Windows 7.65.x 深色主题实测渲染值；
 // iter-008 起按品牌标识色系（branding/feicraft-mark.svg：蓝渐变 #3370FF→
@@ -53,7 +55,39 @@ const (
 	ColorHoverBar     = "#1C1C1C" // 工具条底
 	ColorHoverLine    = "#2E2E2E" // 工具条边框
 	ColorHoverDivider = "#101010" // 格间分隔线（深于条底，避开图标混色）
-	ColorHoverTip     = "#3A3A3C" // 精确时间 tooltip 底（官方深色小气泡）
+	ColorHoverTip     = "#3A3A3C" // 精确时间 tooltip 底（官方深色小气泡，双主题同值）
+
+	// iter-008 T-B 新增暗色令牌（值=既有现状语义的收编/拆分，spec §1.2）。
+	ColorDangerText     = "#FFB020" // 橙系作为文字时（警示文字；暗=品牌橙，明=深橙见 ColorLightDangerText）
+	ColorTextOnTip      = "#EBEBEB" // tooltip 深气泡上的浅字（双主题同值）
+	ColorLightTextOnTip = "#EBEBEB" // 明列同值（spec §1.2 TextOnTip"同左"）
+
+	// 明色令牌（spec §1 明列；T-B 推断设计——官方无明色主题截图。推导规则
+	// 与逐项对比度核对见 docs/design/iter-008-brand-logo-and-icons.md §9.3：
+	// 中性底亮度反转、层级档位对齐暗色；品牌色（Accent/Danger 橙底/靛紫
+	// 作者板/代码卡白卡内色）双主题不换相；悬停取加深方向；橙在浅底上作
+	// 文字时用深橙。补官方明色截图后按 spec §7 锚定流程校准。
+	ColorLightBgNav         = "#EBEEF4" // 导航列背景（品牌浅灰蓝底）
+	ColorLightBgNavSearch   = "#D3D9E3" // 导航搜索框填充（对导航底 1.22:1，暗档 1.14 镜像）
+	ColorLightBgNavActive   = "#97BEFF" // 导航激活行（品牌蓝浅调；对导航底 1.62:1，暗档 1.80 镜像）
+	ColorLightBgRail        = "#DEE2EA" // 图标栏背景（较导航更深一档）
+	ColorLightBgList        = "#F7F8FA" // 会话列表背景
+	ColorLightBgDetail      = "#FFFFFF" // 详情区/消息区背景
+	ColorLightBgSelected    = "#D4E4FF" // 列表选中行/激活药丸（品牌蓝浅叠色；对列表底 1.21:1）
+	ColorLightBgBubble      = "#EEEFF2" // 他人消息气泡/引用卡
+	ColorLightBgBubbleSelf  = "#2E63E6" // 自己消息气泡（品牌蓝深化；白字对底 5.19:1）
+	ColorLightBgComposer    = "#EFF1F4" // 输入条/悬停工具条药丸/菜单
+	ColorLightBgFileCard    = "#F5F6F7" // 文件附件卡
+	ColorLightHoverBar      = "#FFFFFF" // 悬停工具条底（白卡+边框）
+	ColorLightHoverLine     = "#E5E7EB" // 悬停工具条边框（对条底 1.24:1，暗档 1.25 镜像）
+	ColorLightHoverDivider  = "#D8DBE0" // 格间分隔线（对条底 1.39:1）
+	ColorLightTextPrimary   = "#1F2329" // 正文（对白底 15.78:1）
+	ColorLightTextSecondary = "#646A73" // 次级文字（对白底 5.45:1）
+	ColorLightTextMuted     = "#7C838C" // 辅助文字（对白底 3.83:1，暗档 3.96 同档刻意浅灰）
+	ColorLightAccentHover   = "#2B5FD9" // 主色悬停（明色悬停加深方向；对白 5.61:1，= CodeKey）
+	ColorLightBadgeBot      = "#B25E00" // "机器人"徽标描边+文字（浅底橙字用深橙 4.67:1）
+	ColorLightDangerText    = "#B25E00" // 警示文字（对白 4.67:1）
+	ColorLightSendIdle      = "#A6ACB5" // 空输入发送纸飞机（空闲暗档 2.06:1，暗档 2.23 同档）
 )
 
 // avatarPalette 头像/作者底色板（spec §1.2 AvatarPalette，nav.go avatarColor
@@ -113,29 +147,163 @@ const (
 	FontCode            float32 = 13 // 代码
 )
 
-// feishuTheme 构建官方深色主题的 MyGo 主题：以 DarkTheme 为基底，用实测
-// 令牌覆盖背景、表面、文字与强调色。浅色主题只预留令牌结构（spec §1.3），
-// 本轮不实现切换。
-func feishuTheme() *ui.Theme {
+// palette 是一套生效主题的颜色令牌组（T-B）：组件经 pal(c) 按当前帧主题
+// 取用，暗表=spec §1 暗列（theme.go 常量），明表=spec §1 明列（T-B 推断）。
+// 双主题同值族（代码卡白卡内色、品牌主色、橙强调底、tooltip 深气泡等）
+// 两表填同值，见 theme_anchor_test.go 的同值/异值清单。
+type palette struct {
+	BgNav           ui.Color
+	BgNavSearch     ui.Color
+	BgNavActive     ui.Color
+	BgRail          ui.Color
+	BgList          ui.Color
+	BgDetail        ui.Color
+	BgSelected      ui.Color
+	BgBubble        ui.Color
+	BgBubbleSelf    ui.Color
+	BgComposer      ui.Color
+	BgFileCard      ui.Color
+	BgCodeCard      ui.Color
+	BgCodeHeader    ui.Color
+	HoverBar        ui.Color
+	HoverLine       ui.Color
+	HoverDivider    ui.Color
+	HoverTip        ui.Color
+	HoverFill       ui.Color // 悬停叠加（暗=白 8%、明=黑 6%，spec §1.1 BgHover）
+	TextPrimary     ui.Color
+	TextSecondary   ui.Color
+	TextMuted       ui.Color
+	TextOnCode      ui.Color
+	TextCodeLineNo  ui.Color
+	TextCodeComment ui.Color
+	TextOnEmphasis  ui.Color
+	TextOnTip       ui.Color
+	Accent          ui.Color
+	AccentHover     ui.Color
+	BadgeBot        ui.Color
+	Danger          ui.Color
+	DangerText      ui.Color
+	ReadCheck       ui.Color
+	SendIdle        ui.Color
+	CodeKey         ui.Color
+}
+
+// darkPalette 深色令牌表：全部由暗色常量构建（锚定测试保证与 spec 一致）。
+var darkPalette = palette{
+	BgNav:           tokenColor(ColorBgNav),
+	BgNavSearch:     tokenColor(ColorBgNavSearch),
+	BgNavActive:     tokenColor(ColorBgNavActive),
+	BgRail:          tokenColor(ColorBgRail),
+	BgList:          tokenColor(ColorBgList),
+	BgDetail:        tokenColor(ColorBgDetail),
+	BgSelected:      tokenColor(ColorBgSelected),
+	BgBubble:        tokenColor(ColorBgBubble),
+	BgBubbleSelf:    tokenColor(ColorBgBubbleSelf),
+	BgComposer:      tokenColor(ColorBgComposer),
+	BgFileCard:      tokenColor(ColorBgFileCard),
+	BgCodeCard:      tokenColor(ColorBgCodeCard),
+	BgCodeHeader:    tokenColor(ColorBgCodeHeader),
+	HoverBar:        tokenColor(ColorHoverBar),
+	HoverLine:       tokenColor(ColorHoverLine),
+	HoverDivider:    tokenColor(ColorHoverDivider),
+	HoverTip:        tokenColor(ColorHoverTip),
+	HoverFill:       hoverWhite(),
+	TextPrimary:     tokenColor(ColorTextPrimary),
+	TextSecondary:   tokenColor(ColorTextSecondary),
+	TextMuted:       tokenColor(ColorTextMuted),
+	TextOnCode:      tokenColor(ColorTextOnCode),
+	TextCodeLineNo:  tokenColor(ColorTextCodeLineNo),
+	TextCodeComment: tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:  tokenColor(ColorTextOnEmphasis),
+	TextOnTip:       tokenColor(ColorTextOnTip),
+	Accent:          tokenColor(ColorAccent),
+	AccentHover:     tokenColor(ColorAccentHover),
+	BadgeBot:        tokenColor(ColorBadgeBot),
+	Danger:          tokenColor(ColorDanger),
+	DangerText:      tokenColor(ColorDangerText),
+	ReadCheck:       tokenColor(ColorReadCheck),
+	SendIdle:        tokenColor(ColorSendIdle),
+	CodeKey:         tokenColor(ColorCodeKey),
+}
+
+// lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
+// 取相同常量（spec §1 明列"同左"项）。
+var lightPalette = palette{
+	BgNav:           tokenColor(ColorLightBgNav),
+	BgNavSearch:     tokenColor(ColorLightBgNavSearch),
+	BgNavActive:     tokenColor(ColorLightBgNavActive),
+	BgRail:          tokenColor(ColorLightBgRail),
+	BgList:          tokenColor(ColorLightBgList),
+	BgDetail:        tokenColor(ColorLightBgDetail),
+	BgSelected:      tokenColor(ColorLightBgSelected),
+	BgBubble:        tokenColor(ColorLightBgBubble),
+	BgBubbleSelf:    tokenColor(ColorLightBgBubbleSelf),
+	BgComposer:      tokenColor(ColorLightBgComposer),
+	BgFileCard:      tokenColor(ColorLightBgFileCard),
+	BgCodeCard:      tokenColor(ColorBgCodeCard),
+	BgCodeHeader:    tokenColor(ColorBgCodeHeader),
+	HoverBar:        tokenColor(ColorLightHoverBar),
+	HoverLine:       tokenColor(ColorLightHoverLine),
+	HoverDivider:    tokenColor(ColorLightHoverDivider),
+	HoverTip:        tokenColor(ColorHoverTip),
+	HoverFill:       hoverBlack(),
+	TextPrimary:     tokenColor(ColorLightTextPrimary),
+	TextSecondary:   tokenColor(ColorLightTextSecondary),
+	TextMuted:       tokenColor(ColorLightTextMuted),
+	TextOnCode:      tokenColor(ColorTextOnCode),
+	TextCodeLineNo:  tokenColor(ColorTextCodeLineNo),
+	TextCodeComment: tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:  tokenColor(ColorTextOnEmphasis),
+	TextOnTip:       tokenColor(ColorTextOnTip),
+	Accent:          tokenColor(ColorAccent),
+	AccentHover:     tokenColor(ColorLightAccentHover),
+	BadgeBot:        tokenColor(ColorLightBadgeBot),
+	Danger:          tokenColor(ColorDanger),
+	DangerText:      tokenColor(ColorLightDangerText),
+	ReadCheck:       tokenColor(ColorReadCheck),
+	SendIdle:        tokenColor(ColorLightSendIdle),
+	CodeKey:         tokenColor(ColorCodeKey),
+}
+
+// pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即
+// 本应用品牌主题，其 Dark 位即帧首选定的生效侧（设计 §9.1 观察口 2）。
+func pal(c *ui.Context) palette {
+	if c.Theme().Dark {
+		return darkPalette
+	}
+	return lightPalette
+}
+
+// feishuTheme 构建官方飞书品牌主题的 MyGo 主题：按生效暗色以 DarkTheme/
+// LightTheme 为基底，用对应令牌表覆盖背景、表面、文字与强调色。
+func feishuTheme(dark bool) *ui.Theme {
+	p := darkPalette
 	t := ui.DarkTheme()
-	t.Background = ui.Hex(ColorBgDetail)
-	t.Surface = ui.Hex(ColorBgComposer)
-	t.SurfaceHover = hoverWhite()
-	t.SurfacePressed = hoverWhite()
-	t.Border = ui.Hex(ColorBgComposer)
-	t.Text = ui.Hex(ColorTextPrimary)
-	t.TextMuted = ui.Hex(ColorTextMuted)
-	t.Accent = ui.Hex(ColorAccent)
-	t.AccentHover = ui.Hex(ColorAccentHover)
-	t.AccentPressed = ui.Hex(ColorAccent)
-	t.InactiveAccent = ui.Hex(ColorBgSelected)
-	t.Danger = ui.Hex(ColorDanger)
+	if !dark {
+		p = lightPalette
+		t = ui.LightTheme()
+	}
+	t.Background = p.BgDetail
+	t.Surface = p.BgComposer
+	t.SurfaceHover = p.HoverFill
+	t.SurfacePressed = p.HoverFill
+	t.Border = p.BgComposer
+	t.Text = p.TextPrimary
+	t.TextMuted = p.TextMuted
+	t.Accent = p.Accent
+	t.AccentHover = p.AccentHover
+	t.AccentPressed = p.Accent
+	t.InactiveAccent = p.BgSelected
+	t.Danger = p.Danger
 	t.DisableAutoDimming = true
 	return t
 }
 
-// hoverWhite 是悬停态近似色 rgba(255,255,255,0.08)（推断，官方未截图）。
+// hoverWhite 是暗色悬停叠加 rgba(255,255,255,0.08)（推断，官方未截图）。
 func hoverWhite() ui.Color { return ui.RGBA(255, 255, 255, 0.08) }
+
+// hoverBlack 是明色悬停叠加 rgba(0,0,0,0.06)（T-B 推断，官方未截图）。
+func hoverBlack() ui.Color { return ui.RGBA(0, 0, 0, 0.06) }
 
 // tokenColor 把十六进制令牌转为 MyGo 颜色；令牌均为编译期常量字面量。
 func tokenColor(hex string) ui.Color { return ui.Hex(hex) }

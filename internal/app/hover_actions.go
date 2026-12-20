@@ -12,11 +12,13 @@ import (
 // 气泡上方发送者头位置、后续在侧 gutter），悬停时间标签出现精确时间
 // tooltip。全部为窗口覆盖层，不参与行布局。
 
-// 悬停覆盖层配色（ColorHoverBar/Line/Divider/Tip）iter-008 起集中于
-// theme.go（spec §1.1 HoverBar 等）；官方截图主色统计（深灰分段条、分隔
-// 线、灰色图标），时间标签底色沿用消息区背景，用于盖住下方发送者名/占
-// 位。分隔线取比条底更深的颜色：图标灰 #757575 与条底 #1C1C1C 的抗锯齿
-// 混色落在两者之间，更深的分隔线可与之无混区分。
+// 悬停覆盖层配色（HoverBar/Line/Divider/Tip 令牌）iter-008 起集中于
+// theme.go（spec §1.1），T-B 起经 pal(c) 按生效主题取表；官方截图主色统计
+// （深灰分段条、分隔线、灰色图标），时间标签底色沿用消息区背景，用于盖住
+// 下方发送者名/占位。分隔线取比条底更强的对比：图标灰与条底的抗锯齿混色
+// 落在两者之间，更强的分隔线可与之无混区分。tooltip 深气泡双主题同值，
+// 气泡上的文字固定用 TextOnTip（明色主题 TextPrimary 为深字不可再用于深
+// 气泡，spec §1.2）。
 const (
 	hoverCellSize    = 30 // 图标 cell 宽（官方 ≈30 DIP）
 	hoverBarHeight   = 32 // 工具条高
@@ -50,7 +52,7 @@ func hoverTimePrecise(at time.Time) string {
 // 其余占位；图标为自绘 SVG，禁止提取官方素材。
 func hoverToolbar(c *ui.Context) ui.Element {
 	bar := ui.Row(c).Height(hoverBarHeight).Radius(8).
-		Background(ui.Hex(ColorHoverBar)).Border(1, ui.Hex(ColorHoverLine)).
+		Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).
 		AlignItems(ui.Center).Label("消息操作").Children(func() {
 		hoverCell(c, IconHoverLike, "")
 		hoverDivider(c)
@@ -73,7 +75,7 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 		cell.Label(label)
 	}
 	cell.Children(func() {
-		ui.Icon(c, icon).FontSize(hoverIconSize).TextColor(ui.Hex(ColorTextMuted))
+		ui.Icon(c, icon).FontSize(hoverIconSize).TextColor(pal(c).TextMuted)
 	})
 	return cell
 }
@@ -83,7 +85,7 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 func hoverQuoteCell(c *ui.Context) {
 	quote := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("引用")
 	quote.Children(func() {
-		ui.Icon(c, IconHoverQuote).FontSize(hoverIconSize).TextColor(ui.Hex(ColorTextMuted))
+		ui.Icon(c, IconHoverQuote).FontSize(hoverIconSize).TextColor(pal(c).TextMuted)
 	})
 	if quote.Clicked() {
 		// 引用入口本轮仅可点；回复引用内容组装在后续迭代接入。
@@ -92,7 +94,7 @@ func hoverQuoteCell(c *ui.Context) {
 
 // hoverDivider 格间竖直分隔线。
 func hoverDivider(c *ui.Context) {
-	ui.Box(c).Width(1).Height(16).Background(ui.Hex(ColorHoverDivider)).Shrink(0)
+	ui.Box(c).Width(1).Height(16).Background(pal(c).HoverDivider).Shrink(0)
 }
 
 // hoverTimeLabel 时间标签覆盖层：分组首条/带发送者头在气泡上方发送者
@@ -103,9 +105,9 @@ func hoverDivider(c *ui.Context) {
 // 提示无碍（无内部按钮）。
 func hoverTimeLabel(c *ui.Context, key string, self, first bool, bubble ui.Element, at time.Time) ui.Element {
 	text := hoverTimeText(at, first)
-	label := ui.Box(c).Padding(2, 6).Background(ui.Hex(ColorBgDetail)).Key("hover-time:" + key).Label(text)
+	label := ui.Box(c).Padding(2, 6).Background(pal(c).BgDetail).Key("hover-time:" + key).Label(text)
 	label.Children(func() {
-		ui.Text(c, text).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted)).SingleLine()
+		ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
 	})
 	switch {
 	case first && self:
@@ -120,14 +122,14 @@ func hoverTimeLabel(c *ui.Context, key string, self, first bool, bubble ui.Eleme
 	ui.TooltipBase(c, label, func(tip ui.Element) {
 		tip.Children(func() {
 			ui.Column(c).Gap(0).Children(func() {
-				ui.Box(c).Radius(6).Background(ui.Hex(ColorHoverTip)).
+				ui.Box(c).Radius(6).Background(pal(c).HoverTip).
 					Padding(4, 10).Children(func() {
 					ui.Text(c, hoverTimePrecise(at)).FontSize(hoverTipFontSize).
-						TextColor(ui.Hex(ColorTextPrimary)).SingleLine()
+						TextColor(pal(c).TextOnTip).SingleLine()
 				})
 				// 小箭头：菱形下半露出深色内容盒底部，指向时间标签。
 				ui.Box(c).Height(4).Center().Children(func() {
-					ui.Box(c).Size(9, 9).Background(ui.Hex(ColorHoverTip)).Rotate(45)
+					ui.Box(c).Size(9, 9).Background(pal(c).HoverTip).Rotate(45)
 				})
 			})
 		})

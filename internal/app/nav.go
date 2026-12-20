@@ -64,26 +64,26 @@ func (a *App) navItems(state nativeState) []navItem {
 
 // viewNav 渲染导航列整列。
 func (a *App) viewNav(c *ui.Context, state nativeState) {
-	navBg := ui.Hex(ColorBgNav)
+	navBg := pal(c).BgNav
 	ui.Column(c).Width(NavWidth).FillHeight().Shrink(0).Background(navBg).Gap(0).Padding(12, 8, 8, 8).Children(func() {
 		// 头像 + 新建按钮。
 		ui.Row(c).Height(32).Gap(8).Children(func() {
 			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, NavAvatarSize, false)
 			ui.Spacer(c)
 			newBtn := ui.ButtonBase(c).Size(NavNewButtonSize, NavNewButtonSize).Label("新建").Radius(6).Center().Shrink(0)
-			newBtn.Children(func() { ui.Icon(c, IconPlus).FontSize(16).TextColor(ui.Hex(ColorTextSecondary)) })
+			newBtn.Children(func() { ui.Icon(c, IconPlus).FontSize(16).TextColor(pal(c).TextSecondary) })
 		})
 		// 搜索框样式按钮：触发现有搜索窗格。
 		ui.Row(c).MarginY(10).Children(func() {
 			search := ui.ButtonBase(c).Height(NavSearchHeight).FillWidth().Radius(8).
-				Background(ui.Hex(ColorBgNavSearch)).Center().Shrink(0)
+				Background(pal(c).BgNavSearch).Center().Shrink(0)
 			if a.searchPane == nil {
 				search.Disabled(true).Opacity(0.6)
 			}
 			search.Children(func() {
 				ui.Row(c).Gap(6).PaddingX(10).Center().Children(func() {
-					ui.Icon(c, IconSearch).FontSize(14).TextColor(ui.Hex(ColorTextMuted))
-					ui.Text(c, "搜索 (Ctrl + K)").FontSize(13).TextColor(ui.Hex(ColorTextMuted)).SingleLine()
+					ui.Icon(c, IconSearch).FontSize(14).TextColor(pal(c).TextMuted)
+					ui.Text(c, "搜索 (Ctrl + K)").FontSize(13).TextColor(pal(c).TextMuted).SingleLine()
 				})
 			})
 			if a.searchPane != nil && search.Clicked() {
@@ -95,19 +95,85 @@ func (a *App) viewNav(c *ui.Context, state nativeState) {
 			a.viewNavItem(c, item)
 		}
 		// 间隔线 + 审批（置灰）。
-		ui.Box(c).Height(1).FillWidth().MarginY(4).Background(hoverWhite())
+		ui.Box(c).Height(1).FillWidth().MarginY(4).Background(pal(c).HoverFill)
 		a.viewNavItem(c, navItem{name: "审批", icon: IconNavApprove})
 		ui.Spacer(c)
+		// 外观设置面板（T-B）：展开时内嵌于账号栏上方（推断设计，spec §1.3）。
+		if a.settingsOpen {
+			a.viewAppearancePanel(c)
+		}
 		// 底部账号栏。
 		a.viewAccountBar(c, state)
 	})
+}
+
+// appearanceOptions 是外观面板的三态选项顺序（跟随系统居首=默认）。
+var appearanceOptions = []appearanceSetting{AppearanceSystem, AppearanceLight, AppearanceDark}
+
+// appearanceLabel 返回外观选项的中文文案（同时是无障碍名）。
+func appearanceLabel(setting appearanceSetting) string {
+	switch setting {
+	case AppearanceLight:
+		return "浅色"
+	case AppearanceDark:
+		return "深色"
+	default:
+		return "跟随系统"
+	}
+}
+
+// viewAppearancePanel 渲染外观设置面板：标题 + 三行单选（当前项 BgSelected
+// 高亮 + Accent 文字 + 选中圆点）。选择立即经 setAppearance 生效并持久化；
+// 面板保持展开便于观察切换结果，再次点击入口按钮收起（设计 §9.4）。
+func (a *App) viewAppearancePanel(c *ui.Context) {
+	p := pal(c)
+	ui.Column(c).FillWidth().Shrink(0).MarginY(4).Padding(6).Gap(2).
+		Background(p.BgComposer).Border(1, p.HoverLine).Radius(8).Children(func() {
+		ui.Row(c).PaddingX(8).Height(24).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "外观").FontSize(FontAux).TextColor(p.TextMuted)
+		})
+		current := a.Appearance()
+		for _, setting := range appearanceOptions {
+			a.viewAppearanceOption(c, p, current, setting)
+		}
+	})
+}
+
+// viewAppearanceOption 渲染一行外观单选项：左侧自绘单选点（外圈圆环，
+// 选中叠品牌蓝内点），右侧文案；当前项行底 BgSelected 高亮、文字转 Accent。
+func (a *App) viewAppearanceOption(c *ui.Context, p palette, current, setting appearanceSetting) {
+	selected := current == setting
+	row := ui.ButtonBase(c).Height(28).FillWidth().Radius(6).Center().Shrink(0).PaddingX(8).Gap(8).
+		Label(appearanceLabel(setting))
+	if selected {
+		row.Background(p.BgSelected)
+	}
+	row.Children(func() {
+		ring := ui.Box(c).Size(14, 14).Radius(7).Center().Shrink(0)
+		if selected {
+			ring.Border(1.5, p.Accent)
+			ring.Children(func() {
+				ui.Box(c).Size(6, 6).Radius(3).Background(p.Accent)
+			})
+		} else {
+			ring.Border(1.5, p.TextMuted)
+		}
+		labelColor := p.TextPrimary
+		if selected {
+			labelColor = p.Accent
+		}
+		ui.Text(c, appearanceLabel(setting)).FontSize(FontBody).TextColor(labelColor).SingleLine()
+	})
+	if row.Clicked() {
+		a.setAppearance(setting)
+	}
 }
 
 // viewNavItem 渲染单个标签项行。
 func (a *App) viewNavItem(c *ui.Context, item navItem) {
 	row := ui.ButtonBase(c).Height(NavItemHeight).FillWidth().MarginY(2).Radius(8).Shrink(0)
 	if item.active {
-		row.Background(ui.Hex(ColorBgNavActive))
+		row.Background(pal(c).BgNavActive)
 	}
 	if !item.enabled {
 		row.Disabled(true).Opacity(0.45)
@@ -117,9 +183,9 @@ func (a *App) viewNavItem(c *ui.Context, item navItem) {
 			if item.today {
 				calendarIconWithDay(c)
 			} else {
-				ui.Icon(c, item.icon).FontSize(20).TextColor(ui.Hex(ColorTextSecondary))
+				ui.Icon(c, item.icon).FontSize(20).TextColor(pal(c).TextSecondary)
 			}
-			ui.Text(c, item.name).FontSize(FontBody).TextColor(ui.Hex(ColorTextPrimary)).SingleLine()
+			ui.Text(c, item.name).FontSize(FontBody).TextColor(pal(c).TextPrimary).SingleLine()
 			ui.Spacer(c)
 			if item.badge != "" {
 				unreadBadgePill(c, item.badge)
@@ -135,46 +201,50 @@ func (a *App) viewNavItem(c *ui.Context, item navItem) {
 func calendarIconWithDay(c *ui.Context) {
 	day := fmt.Sprintf("%d", time.Now().Day())
 	ui.Box(c).Size(20, 20).Children(func() {
-		ui.Icon(c, IconNavCal).FontSize(20).TextColor(ui.Hex(ColorTextSecondary))
-		ui.Text(c, day).FontSize(9).FontWeight(700).TextColor(ui.Hex(ColorTextSecondary)).
+		ui.Icon(c, IconNavCal).FontSize(20).TextColor(pal(c).TextSecondary)
+		ui.Text(c, day).FontSize(9).FontWeight(700).TextColor(pal(c).TextSecondary).
 			Absolute().Bottom(0).Left(5)
 	})
 }
 
 // unreadBadgePill 渲染未读橙底深墨字圆点徽标（品牌橙强调，spec §1.2）。
 func unreadBadgePill(c *ui.Context, text string) {
-	ui.Box(c).MinWidth(16).Height(16).Radius(8).Background(ui.Hex(ColorDanger)).Center().PaddingX(4).Shrink(0).Children(func() {
-		ui.Text(c, text).FontSize(10).FontWeight(600).TextColor(ui.Hex(ColorTextOnEmphasis)).SingleLine()
+	ui.Box(c).MinWidth(16).Height(16).Radius(8).Background(pal(c).Danger).Center().PaddingX(4).Shrink(0).Children(func() {
+		ui.Text(c, text).FontSize(10).FontWeight(600).TextColor(pal(c).TextOnEmphasis).SingleLine()
 	})
 }
 
-// viewAccountBar 渲染底部账号栏：头像 26 + 展开占位；登录后附连接控制。
+// viewAccountBar 渲染底部账号栏：头像 26 + 外观设置入口（T-B，原"展开账
+// 号菜单"占位启用）；登录后附连接控制。
 func (a *App) viewAccountBar(c *ui.Context, state nativeState) {
 	ui.Column(c).Gap(4).Shrink(0).Children(func() {
 		ui.Row(c).Height(36).Gap(8).Center().Children(func() {
 			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, AccountAvatarSize, true)
 			ui.Column(c).Grow(1).Children(func() {
-				ui.Text(c, navDisplayName(state)).FontSize(12).TextColor(ui.Hex(ColorTextPrimary)).SingleLine().Ellipsis("…")
+				ui.Text(c, navDisplayName(state)).FontSize(12).TextColor(pal(c).TextPrimary).SingleLine().Ellipsis("…")
 			})
-			expand := ui.ButtonBase(c).Size(20, 20).Label("展开账号菜单").Radius(4).Center().Shrink(0).Disabled(true).Opacity(0.45)
-			expand.Children(func() { ui.Icon(c, IconChevronDown).FontSize(12).TextColor(ui.Hex(ColorTextSecondary)) })
+			gear := ui.ButtonBase(c).Size(20, 20).Label("外观设置").Radius(4).Center().Shrink(0)
+			gear.Children(func() { ui.Icon(c, IconChevronDown).FontSize(12).TextColor(pal(c).TextSecondary) })
+			if gear.Clicked() {
+				a.settingsOpen = !a.settingsOpen
+			}
 		})
 		if state.signedIn {
 			ui.Row(c).Gap(6).Children(func() {
 				connect := ui.ButtonBase(c).Height(22).Radius(6).Center().Shrink(0).PaddingX(8).
 					Disabled(state.busy || state.connected)
-				connect.Children(func() { ui.Text(c, "连接").FontSize(11).TextColor(ui.Hex(ColorTextSecondary)) })
+				connect.Children(func() { ui.Text(c, "连接").FontSize(11).TextColor(pal(c).TextSecondary) })
 				if connect.Clicked() {
 					a.connectNow()
 				}
 				disconnect := ui.ButtonBase(c).Height(22).Radius(6).Center().Shrink(0).PaddingX(8).
 					Disabled(!state.connected)
-				disconnect.Children(func() { ui.Text(c, "断开连接").FontSize(11).TextColor(ui.Hex(ColorTextSecondary)) })
+				disconnect.Children(func() { ui.Text(c, "断开连接").FontSize(11).TextColor(pal(c).TextSecondary) })
 				if disconnect.Clicked() {
 					a.disconnectNow()
 				}
 				signOut := ui.ButtonBase(c).Height(22).Radius(6).Center().Shrink(0).PaddingX(8)
-				signOut.Children(func() { ui.Text(c, "退出登录").FontSize(11).TextColor(ui.Hex(ColorTextSecondary)) })
+				signOut.Children(func() { ui.Text(c, "退出登录").FontSize(11).TextColor(pal(c).TextSecondary) })
 				if signOut.Clicked() {
 					a.signOutNow()
 				}

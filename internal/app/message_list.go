@@ -236,12 +236,12 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	}
 	labels := s.cachedTexts(messages)
 	// 消息区直接落在详情背景上，不再绘制边框卡片（需求 R5）。
-	ui.Column(c).Grow(1).Background(ui.Hex(ColorBgDetail)).Children(func() {
+	ui.Column(c).Grow(1).Background(pal(c).BgDetail).Children(func() {
 		// 保留稳定的 RoleStatus 文本节点，让屏幕阅读器宣告完整消息变化；
 		// 零高度且透明不会影响原生列表布局。
 		ui.Text(c, summary).Key("message-list-status").Height(0).Opacity(0).Role(ui.RoleStatus)
 		if len(rows) == 0 {
-			ui.Text(c, "暂无消息").FontSize(13).TextColor(ui.Hex(ColorTextMuted)).Padding(16)
+			ui.Text(c, "暂无消息").FontSize(13).TextColor(pal(c).TextMuted).Padding(16)
 			return
 		}
 		keys := make([]string, len(rows))
@@ -295,14 +295,14 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []coremodel.Message) {
 	if row.separator {
 		ui.Column(c).FillWidth().Padding(10, 0, 4, 0).Center().Children(func() {
-			ui.Text(c, row.dateText).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+			ui.Text(c, row.dateText).FontSize(FontAux).TextColor(pal(c).TextMuted)
 		})
 		return
 	}
 	message := messages[row.index]
 	if message.Kind == coremodel.MessageKindSystem {
 		ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
-			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted)
 		})
 		return
 	}
@@ -386,7 +386,7 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 		}
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			if header {
-				ui.Text(c, sender).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+				ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted)
 			}
 			bubble = s.bubbleBody(c, message, false)
 		})
@@ -400,7 +400,7 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) ui.Element {
 	var bubble ui.Element
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Justify(ui.End).Children(func() {
-		ui.Icon(c, IconReadCheck).FontSize(14).TextColor(ui.Hex(ColorReadCheck))
+		ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			bubble = s.bubbleBody(c, message, true)
 		})
@@ -430,7 +430,7 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 	case coremodel.MessageKindFile:
 		return s.fileCard(c, message)
 	default:
-		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(self, message)).Children(func() {
+		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).Children(func() {
 			if message.ParentID != "" {
 				quoteBar(c)
 			}
@@ -439,27 +439,27 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 	}
 }
 
-// bubbleBackground 返回气泡底色：自己 #1B3B7C（品牌蓝系），他人 #262626
-// （spec §1.1）。
-func bubbleBackground(self bool, message coremodel.Message) ui.Color {
+// bubbleBackground 返回气泡底色：自己 BgBubbleSelf（品牌蓝系），他人
+// BgBubble（spec §1.1；T-B 起按生效主题取表）。
+func bubbleBackground(c *ui.Context, self bool, message coremodel.Message) ui.Color {
 	if self {
-		return ui.Hex(ColorBgBubbleSelf)
+		return pal(c).BgBubbleSelf
 	}
-	return ui.Hex(ColorBgBubble)
+	return pal(c).BgBubble
 }
 
 // bodyContent 渲染气泡正文：纯文本或分段（正文 + 代码块卡片）。
 func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message) {
 	text := message.Text
 	if !strings.Contains(text, "```") {
-		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(ui.Hex(ColorTextPrimary))
+		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 		return
 	}
 	for _, segment := range splitFenceSegments(text) {
 		if segment.code {
 			codeCard(c, segment.lang, segment.body)
 		} else if strings.TrimSpace(segment.text) != "" {
-			ui.Text(c, segment.text).FontSize(FontBody).TextColor(ui.Hex(ColorTextPrimary))
+			ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 		}
 	}
 }
@@ -526,16 +526,16 @@ func codeCard(c *ui.Context, lang, code string) {
 	if title == "" {
 		title = "代码"
 	}
-	ui.Column(c).FillWidth().Radius(RadiusCodeCard).Background(ui.Hex(ColorBgCodeCard)).Gap(0).Children(func() {
-		ui.Row(c).FillWidth().Padding(6, 10).Background(ui.Hex(ColorBgCodeHeader)).Children(func() {
-			ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(ui.Hex(ColorTextOnCode))
+	ui.Column(c).FillWidth().Radius(RadiusCodeCard).Background(pal(c).BgCodeCard).Gap(0).Children(func() {
+		ui.Row(c).FillWidth().Padding(6, 10).Background(pal(c).BgCodeHeader).Children(func() {
+			ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(pal(c).TextOnCode)
 		})
 		ui.Column(c).FillWidth().Padding(8, 10).Gap(0).Children(func() {
 			lines := strings.Split(code, "\n")
 			for i, line := range lines {
 				line := line
 				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(ui.Hex(ColorTextCodeLineNo)).AlignSelf(ui.End)
+					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(pal(c).TextCodeLineNo).AlignSelf(ui.End)
 					codeLineRich(c, line)
 				})
 			}
@@ -548,9 +548,9 @@ func codeLineRich(c *ui.Context, line string) {
 	if line == "" {
 		line = " "
 	}
-	base := ui.Hex(ColorTextOnCode)
-	comment := ui.Hex(ColorTextCodeComment)
-	keyColor := ui.Hex(ColorCodeKey)
+	base := pal(c).TextOnCode
+	comment := pal(c).TextCodeComment
+	keyColor := pal(c).CodeKey
 	trimmed := strings.TrimSpace(line)
 	switch {
 	case strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";"):
@@ -568,8 +568,8 @@ func codeLineRich(c *ui.Context, line string) {
 // quoteBar 渲染引用缩略条。
 func quoteBar(c *ui.Context) {
 	ui.Row(c).Gap(6).PaddingY(2).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Width(2).Height(12).Background(ui.Hex(ColorAccent)).Shrink(0)
-		ui.Text(c, "引用了一条消息").FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+		ui.Box(c).Width(2).Height(12).Background(pal(c).Accent).Shrink(0)
+		ui.Text(c, "引用了一条消息").FontSize(FontAux).TextColor(pal(c).TextMuted)
 	})
 }
 
@@ -584,9 +584,9 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 	}
 	ui.Row(c).Gap(4).PaddingX(2).Children(func() {
 		for _, reaction := range list {
-			ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(ui.Hex(ColorBgBubble)).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgBubble).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, reaction.emoji).FontSize(FontAux)
-				ui.Text(c, reaction.names).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+				ui.Text(c, reaction.names).FontSize(FontAux).TextColor(pal(c).TextMuted)
 			})
 		}
 	})
@@ -596,25 +596,25 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 // 卡片取图片展示宽度 300 + 内缩 8 的定宽，保证媒体按钮几何确定，供
 // 懒加载视口判定使用。
 func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {
-	return ui.Column(c).Width(308).Radius(RadiusRow).Padding(4).Background(bubbleBackground(self, message)).Children(func() {
+	return ui.Column(c).Width(308).Radius(RadiusRow).Padding(4).Background(bubbleBackground(c, self, message)).Children(func() {
 		if s.Media != nil {
 			s.Media.imageRow(c, message, s.Media.row(message))
 			return
 		}
-		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(ui.Hex(ColorTextPrimary))
+		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 	})
 }
 
 // fileCard 渲染文件附件卡（BgFileCard）；定宽 320，文件名超长省略。
 func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message) ui.Element {
-	return ui.Row(c).Width(320).Gap(10).Padding(10).Radius(RadiusRow).Background(ui.Hex(ColorBgFileCard)).AlignItems(ui.Center).Children(func() {
+	return ui.Row(c).Width(320).Gap(10).Padding(10).Radius(RadiusRow).Background(pal(c).BgFileCard).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
 			name := strings.TrimSpace(message.FileName)
 			if name == "" {
 				name = "未命名文件"
 			}
-			ui.Text(c, name).FontSize(FontBody).TextColor(ui.Hex(ColorTextPrimary)).SingleLine()
-			ui.Text(c, messageFileSize(message.FileSize)).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+			ui.Text(c, name).FontSize(FontBody).TextColor(pal(c).TextPrimary).SingleLine()
+			ui.Text(c, messageFileSize(message.FileSize)).FontSize(FontAux).TextColor(pal(c).TextMuted)
 		})
 		ui.Spacer(c)
 		if s.Media != nil {

@@ -109,13 +109,14 @@ func TestNewWithControllerRejectsNil(t *testing.T) {
 	}
 }
 
-// TestApplyNativeAppearanceSetsDarkSource 钉住 R4：Run 路径声明深色外观
-// （Windows 原生标题栏随深色渲染）。SetSource 先在锁内写入来源、再向主
-// 线程投递应用动作；无事件循环的 headless 测试中投递不会被消化，调用
-// goroutine 可能停在主线程投递上，因此以独立 goroutine 调用并轮询来源
-// 可见性（来源写入先于投递），不等待其返回。
+// TestApplyNativeAppearanceSetsDarkSource 钉住 R4+T-B：Run 路径以当前外
+// 观设置向系统声明生效外观（深色设置下 Windows 原生标题栏随深色渲染）。
+// SetSource 先在锁内写入来源、再向主线程投递应用动作；无事件循环的
+// headless 测试中投递不会被消化，调用 goroutine 可能停在主线程投递上，
+// 因此以独立 goroutine 调用并轮询来源可见性（来源写入先于投递），不等待
+// 其返回。完整三态映射见 theme_state_test.go。
 func TestApplyNativeAppearanceSetsDarkSource(t *testing.T) {
-	go applyNativeAppearance()
+	go applyNativeAppearance(AppearanceDark)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if source := mygo.Theme.Source(); source == mygo.ThemeDark {
@@ -123,5 +124,5 @@ func TestApplyNativeAppearanceSetsDarkSource(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	t.Fatalf("applyNativeAppearance 后 Theme.Source() = %q，want %q", mygo.Theme.Source(), mygo.ThemeDark)
+	t.Fatalf("applyNativeAppearance(dark) 后 Theme.Source() = %q，want %q", mygo.Theme.Source(), mygo.ThemeDark)
 }

@@ -35,11 +35,12 @@ func hoverMessages() []coremodel.Message {
 }
 
 // newHoverTester 构造消息流 headless 测试窗：zoom 默认 1、固定时钟、
-// 关闭动效，保证坐标断言确定。
+// 关闭动效、固定暗色外观（T-B 起组件经 pal(c) 按生效主题取表，分隔线
+// 像素断言按暗表 HoverDivider 采样），保证坐标断言确定。
 func newHoverTester(messages []coremodel.Message, reactions map[string][]messageReaction) (*ui.Tester, *messageListState) {
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me", reactions: reactions}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
-		ui.TesterOptions{Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
+		ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	return tester, state
 }
 

@@ -67,21 +67,24 @@ func TestChatHeaderMoreMenuActions(t *testing.T) {
 	}
 }
 
-// TestComposerSendButtonTwoStates 表驱动发送按钮两态配色（空灰 #525252 /
-// 非空蓝 Accent）。
+// TestComposerSendButtonTwoStates 表驱动发送按钮两态配色（空灰 SendIdle /
+// 非空蓝 Accent），T-B 起双主题：暗表取暗值、明表取明值。
 func TestComposerSendButtonTwoStates(t *testing.T) {
 	cases := []struct {
 		draft string
+		pal   palette
 		want  ui.Color
 	}{
-		{"", ui.Hex(ColorSendIdle)},
-		{"   ", ui.Hex(ColorSendIdle)},
-		{"你好", ui.Hex(ColorAccent)},
-		{"\n hi \n", ui.Hex(ColorAccent)},
+		{"", darkPalette, ui.Hex(ColorSendIdle)},
+		{"   ", darkPalette, ui.Hex(ColorSendIdle)},
+		{"你好", darkPalette, ui.Hex(ColorAccent)},
+		{"\n hi \n", darkPalette, ui.Hex(ColorAccent)},
+		{"", lightPalette, ui.Hex(ColorLightSendIdle)},
+		{"你好", lightPalette, ui.Hex(ColorAccent)},
 	}
 	for _, tc := range cases {
-		if got := composerSendColor(tc.draft); got != tc.want {
-			t.Fatalf("composerSendColor(%q) = %v，want %v", tc.draft, got, tc.want)
+		if got := composerSendColor(tc.pal, tc.draft); got != tc.want {
+			t.Fatalf("composerSendColor(%v, %q) = %v，want %v", tc.pal == darkPalette, tc.draft, got, tc.want)
 		}
 	}
 }

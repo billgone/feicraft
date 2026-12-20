@@ -82,18 +82,18 @@ func chatRowTitleStyle(unread int) (size float32, weight int) {
 
 // viewRail 渲染图标栏：竖排 24px 图标 + 激活药丸（需求 R4）。
 func (a *App) viewRail(c *ui.Context) {
-	ui.Column(c).Width(RailWidth).FillHeight().Shrink(0).Background(ui.Hex(ColorBgRail)).Gap(2).PaddingY(6).AlignItems(ui.Center).Children(func() {
+	ui.Column(c).Width(RailWidth).FillHeight().Shrink(0).Background(pal(c).BgRail).Gap(2).PaddingY(6).AlignItems(ui.Center).Children(func() {
 		for _, item := range railItems {
 			item := item
 			active := item.name == "消息"
 			pill := ui.ButtonBase(c).Size(RailPillSize, RailPillSize).Radius(RadiusPill).Label(item.name).Center().Shrink(0)
 			if active {
-				pill.Background(ui.Hex(ColorBgSelected))
+				pill.Background(pal(c).BgSelected)
 			} else {
 				pill.Disabled(true).Opacity(0.45)
 			}
 			pill.Children(func() {
-				ui.Icon(c, item.icon).FontSize(RailIconSize).TextColor(ui.Hex(ColorTextSecondary))
+				ui.Icon(c, item.icon).FontSize(RailIconSize).TextColor(pal(c).TextSecondary)
 			})
 			if active && pill.Clicked() {
 				a.selectSection(sectionChats)
@@ -105,10 +105,10 @@ func (a *App) viewRail(c *ui.Context) {
 // viewChatList 渲染会话列表列：头部标题 + 滚动行列表（需求 R4）。
 func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect func(chatID string)) {
 	now := s.clock()
-	ui.Column(c).Width(ChatListWidth).FillHeight().Shrink(0).Background(ui.Hex(ColorBgList)).Gap(0).Padding(10, 8, 4, 8).Children(func() {
-		ui.Text(c, "消息").FontSize(FontDetailTitle).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary)).Padding(2, 6, 8, 6)
+	ui.Column(c).Width(ChatListWidth).FillHeight().Shrink(0).Background(pal(c).BgList).Gap(0).Padding(10, 8, 4, 8).Children(func() {
+		ui.Text(c, "消息").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary).Padding(2, 6, 8, 6)
 		if len(chats) == 0 {
-			ui.Text(c, "暂无会话").FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted)).Padding(12, 6)
+			ui.Text(c, "暂无会话").FontSize(FontAux).TextColor(pal(c).TextMuted).Padding(12, 6)
 			return
 		}
 		ui.Scroll(c).Grow(1).Children(func() {
@@ -125,7 +125,7 @@ func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect 
 func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect func(chatID string)) {
 	row := ui.ButtonBase(c).Height(64).FillWidth().MarginY(2).Radius(RadiusRow).Shrink(0)
 	if chat.Active {
-		row.Background(ui.Hex(ColorBgSelected))
+		row.Background(pal(c).BgSelected)
 	}
 	row.Children(func() {
 		ui.Row(c).FillWidth().PaddingX(12).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -133,7 +133,7 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 			ui.Column(c).Grow(1).Gap(3).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					size, weight := chatRowTitleStyle(chat.Unread)
-					ui.Text(c, chat.Name).FontSize(size).FontWeight(weight).TextColor(ui.Hex(ColorTextPrimary)).SingleLine()
+					ui.Text(c, chat.Name).FontSize(size).FontWeight(weight).TextColor(pal(c).TextPrimary).SingleLine()
 					if chat.AllMembers {
 						allMembersBadge(c)
 					}
@@ -141,14 +141,14 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 						botBadge(c)
 					}
 					if chat.Muted {
-						ui.Icon(c, IconBellOff).FontSize(14).TextColor(ui.Hex(ColorTextMuted)).Label("静音")
+						ui.Icon(c, IconBellOff).FontSize(14).TextColor(pal(c).TextMuted).Label("静音")
 					}
 				})
-				ui.Text(c, chat.LastMessage).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted)).SingleLine().Ellipsis("…")
+				ui.Text(c, chat.LastMessage).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
 			})
 			ui.Column(c).Gap(4).AlignItems(ui.End).Shrink(0).Children(func() {
 				if text := chatListTimeText(now, chat.LastActive); text != "" {
-					ui.Text(c, text).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted)).SingleLine()
+					ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
 				}
 				if chat.AtMe {
 					atMeBadge(c)
@@ -167,20 +167,20 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 // allMembersBadge 渲染"全员"徽标：品牌蓝半透明底 + 渐变亮端字（spec §1.2）。
 func allMembersBadge(c *ui.Context) {
 	ui.Box(c).Height(16).Radius(4).PaddingX(4).Background(ui.RGBA(51, 112, 255, 0.25)).Center().Shrink(0).Children(func() {
-		ui.Text(c, "全员").FontSize(10).TextColor(ui.Hex(ColorAccentHover)).SingleLine()
+		ui.Text(c, "全员").FontSize(10).TextColor(pal(c).AccentHover).SingleLine()
 	})
 }
 
 // botBadge 渲染"机器人"徽标：品牌橙描边药丸（spec §1.2 BadgeBot）。
 func botBadge(c *ui.Context) {
-	ui.Box(c).Height(16).Radius(8).PaddingX(6).Border(1, ui.Hex(ColorBadgeBot)).Center().Shrink(0).Children(func() {
-		ui.Text(c, "机器人").FontSize(10).TextColor(ui.Hex(ColorBadgeBot)).SingleLine()
+	ui.Box(c).Height(16).Radius(8).PaddingX(6).Border(1, pal(c).BadgeBot).Center().Shrink(0).Children(func() {
+		ui.Text(c, "机器人").FontSize(10).TextColor(pal(c).BadgeBot).SingleLine()
 	})
 }
 
 // atMeBadge 渲染 @我 徽标：品牌橙底深墨字（spec §1.2）。
 func atMeBadge(c *ui.Context) {
-	ui.Box(c).Height(16).Radius(4).PaddingX(4).Background(ui.Hex(ColorDanger)).Center().Shrink(0).Children(func() {
-		ui.Text(c, "@我").FontSize(10).TextColor(ui.Hex(ColorTextOnEmphasis)).SingleLine()
+	ui.Box(c).Height(16).Radius(4).PaddingX(4).Background(pal(c).Danger).Center().Shrink(0).Children(func() {
+		ui.Text(c, "@我").FontSize(10).TextColor(pal(c).TextOnEmphasis).SingleLine()
 	})
 }

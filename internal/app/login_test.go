@@ -468,3 +468,92 @@ func TestQrLoginSessionExpiresAfterRefreshBudget(t *testing.T) {
 		t.Fatal("刷新预算用尽后不应写入凭据")
 	}
 }
+
+// T-B 覆盖率门禁补齐（iter-008）：Complete/Fail 终态族、重复 Start、非手动
+// 节奏的 Poll/pacer 直通、阶段文案 default 档与构造 panic。全部用内存桩，
+// 完成以 Result 阻塞判定，无固定等待。
+func TestQrLoginSessionCompleteFailAndGuards(t *testing.T) {
+	// 构造缺少 Login 必 panic。
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("缺少 Login 实现应 panic")
+			}
+		}()
+		app.NewQrLoginSession(app.LoginSessionOptions{})
+	}()
+
+	// 阶段文案 default 档。
+	if text := app.LoginPhaseText(app.LoginPhase(99)); text != "" {
+		t.Fatalf("未知阶段文案 = %q，want 空", text)
+	}
+
+	// 非 ManualPacing：Poll 为无操作，pacer 为 nil（直通底层默认节奏）。
+	auto := app.NewQrLoginSession(app.LoginSessionOptions{
+		Login: func(ctx context.Context, hooks *auth.LoginHooks, pace func(context.Context)) (model.SessionData, error) {
+			if pace != nil {
+				t.Error("非手动节奏下 pace 应为 nil")
+			}
+			return model.SessionData{User: model.User{ID: "ou_auto", Name: "Auto"}}, nil
+		},
+	})
+	auto.Start(context.Background())
+	if _, err := auto.Result(); err != nil {
+		t.Fatalf("直通登录失败: %v", err)
+	}
+	auto.Poll() // 非 ManualPacing：无操作，不 panic。
+
+	// DeferSuccess：认证成功不直接展示成功，由 Complete 确认；Fail 前置守卫。
+	deferred := app.NewQrLoginSession(app.LoginSessionOptions{
+		Login: func(ctx context.Context, hooks *auth.LoginHooks, pace func(context.Context)) (model.SessionData, error) {
+			return model.SessionData{User: model.User{ID: "ou_defer", Name: "Defer"}}, nil
+		},
+		DeferSuccess: true,
+		OnFinish:     func(err error) {},
+	})
+	deferred.Start(context.Background())
+	deferred.Start(context.Background()) // 重复 Start 无效
+	data, err := deferred.Result()
+	if err != nil || data.User.ID != "ou_defer" {
+		t.Fatalf("延迟成功会话结果错误: %+v %v", data, err)
+	}
+	if snap := deferred.Snapshot(); snap.Phase == app.LoginSuccess {
+		t.Fatal("DeferSuccess 下认证成功不应直接展示成功")
+	}
+	// Fail(nil)/Fail(context.Canceled) 均为无操作。
+	deferred.Fail(nil)
+	deferred.Fail(context.Canceled)
+	if snap := deferred.Snapshot(); snap.Phase == app.LoginFailed {
+		t.Fatal("空错误/取消错误不应置失败")
+	}
+	// Complete 确认展示成功；重复 Complete 无效。
+	deferred.Complete()
+	if snap := deferred.Snapshot(); snap.Phase != app.LoginSuccess {
+		t.Fatalf("Complete 后阶段 = %v，want LoginSuccess", snap.Phase)
+	}
+	deferred.Complete()
+
+	// Fail 把成功终态改为失败；不重复触发 OnFinish（此处计数经 wrap 验证
+	// Fail 自身不回调）。
+	finishes := 0
+	failing := app.NewQrLoginSession(app.LoginSessionOptions{
+		Login: func(ctx context.Context, hooks *auth.LoginHooks, pace func(context.Context)) (model.SessionData, error) {
+			return model.SessionData{User: model.User{ID: "ou_fail", Name: "Fail"}}, nil
+		},
+		DeferSuccess: true,
+		OnFinish:     func(err error) { finishes++ },
+	})
+	failing.Start(context.Background())
+	if _, err := failing.Result(); err != nil {
+		t.Fatalf("失败改造前登录失败: %v", err)
+	}
+	installErr := errors.New("控制器安装失败")
+	failing.Fail(installErr)
+	if snap := failing.Snapshot(); snap.Phase != app.LoginFailed {
+		t.Fatalf("Fail 后阶段 = %v，want LoginFailed", snap.Phase)
+	}
+	failing.Fail(installErr) // 已失败：不重复变更
+	if finishes != 1 {
+		t.Fatalf("OnFinish 次数 = %d，want 1（Fail 不重复触发）", finishes)
+	}
+}

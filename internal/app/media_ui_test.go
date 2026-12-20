@@ -338,3 +338,133 @@ func TestMediaRowStateSurvivesListIndexShift(t *testing.T) {
 		t.Fatalf("行键稳定时索引位移不应重新下载: %d", got)
 	}
 }
+
+// chooserFunc 是测试用可编程保存位置选择器。
+type chooserFunc func(string) (string, error)
+
+func (f chooserFunc) ChooseSaveFile(name string) (string, error) { return f(name) }
+
+// T-B 覆盖率门禁补齐（iter-008）：save() 不可用/取消/空目的地/元数据非法
+// 分支（保存相关文案即时同步返回，断言确定无等待）。
+func TestMediaSaveBranches(t *testing.T) {
+	newFileMessages := func(key string) []coremodel.Message {
+		return []coremodel.Message{{ID: "om_f1", ChatID: "oc_1", Kind: coremodel.MessageKindFile, ImageKey: key, FileName: "方案.pdf"}}
+	}
+	// saver 为 nil：保存不可用。
+	tester, _, _ := mediaTester(newFakeMediaStore(t), newFileMessages("file_ok"), nil, nil, nil)
+	tester.Frame()
+	if err := tester.Click("下载方案.pdf"); err != nil {
+		t.Fatalf("下载按钮应可点: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("保存失败") {
+		t.Fatalf("无 saver 应显示保存失败: %v", tester.Texts())
+	}
+
+	// 选择器取消：显示已取消保存。
+	store := newFakeMediaStore(t)
+	tester, _, _ = mediaTester(store, newFileMessages("file_ok"), nil, &fakeFileSaver{}, chooserFunc(func(string) (string, error) {
+		return "", errors.New("用户取消")
+	}))
+	tester.Frame()
+	if err := tester.Click("下载方案.pdf"); err != nil {
+		t.Fatalf("下载按钮应可点: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("已取消保存") {
+		t.Fatalf("取消保存应显示已取消保存: %v", tester.Texts())
+	}
+
+	// 选择器返回空目的地：显示保存失败。
+	tester, _, _ = mediaTester(newFakeMediaStore(t), newFileMessages("file_ok"), nil, &fakeFileSaver{}, chooserFunc(func(string) (string, error) {
+		return "", nil
+	}))
+	tester.Frame()
+	if err := tester.Click("下载方案.pdf"); err != nil {
+		t.Fatalf("下载按钮应可点: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("保存失败") {
+		t.Fatalf("空目的地应显示保存失败: %v", tester.Texts())
+	}
+
+	// 元数据非法（缺对象键）：保存静默返回，不进入处理中。
+	tester, _, _ = mediaTester(newFakeMediaStore(t), []coremodel.Message{{ID: "om_f2", ChatID: "oc_1", Kind: coremodel.MessageKindFile, FileName: "坏键.pdf"}}, nil, &fakeFileSaver{}, nil)
+	tester.Frame()
+	if err := tester.Click("下载坏键.pdf"); err != nil {
+		t.Fatalf("下载按钮应可点: %v", err)
+	}
+	tester.Frame()
+	if tester.HasText("处理中…") {
+		t.Fatalf("元数据非法不应进入处理中: %v", tester.Texts())
+	}
+}
+
+// T-B 覆盖率门禁补齐（iter-008）：坏图缓存（下载成功但解码失败）的可观
+// 察行为是自动重载循环（下载次数持续增长）+ 解码失败路径执行；点击失败行
+// 走"失败重试"入口；缺失缓存文件直接解码报错。
+func TestMediaImageCorruptCacheRetries(t *testing.T) {
+	store := newFakeMediaStore(t)
+	garbage := filepath.Join(t.TempDir(), "garbage.bin")
+	if err := os.WriteFile(garbage, []byte("not-a-png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	store.data, store.path = []byte("not-a-png"), garbage
+	store.mu.Unlock()
+	tester, _, mediaUI := mediaTester(store, mediaMessages(1), nil, nil, nil)
+	tester.Frame()
+	before := store.callCount("img_000")
+	// 坏缓存行每帧"下载→解码失败→重载"，观察为下载次数持续增长。
+	waitMedia(t, tester, func() bool { return store.callCount("img_000") > before })
+	// 点击失败行：走 !loaded && err 的重试入口分支。
+	_ = tester.Click("预览图片")
+	tester.Frame()
+	tester.Frame()
+	// 缺失缓存文件：decodedImage 直接报错（读文件失败分支）。
+	if _, err := mediaUI.decodedImage(media.Entry{Path: filepath.Join(t.TempDir(), "missing.png"), Size: 3}); err == nil {
+		t.Fatal("缺失缓存文件应解码失败")
+	}
+}
+
+// T-B 覆盖率门禁补齐（iter-008）：图片加载成功后点击打开预览；原生预览
+// 器返回错误时提示即时置错并展示预览对话框。
+func TestMediaImagePreviewErrorShowsDialog(t *testing.T) {
+	store := newFakeMediaStore(t)
+	failingPreview := &failingFakePreview{}
+	tester, _, mediaUI := mediaTester(store, mediaMessages(1), failingPreview, nil, nil)
+	tester.Frame()
+	// 解码完成（decodes ≥1）即 loaded 稳定为真，此时点击必走打开预览分支。
+	waitMedia(t, tester, func() bool { return mediaUI.decodes() >= 1 })
+	if err := tester.Click("预览图片"); err != nil {
+		t.Fatalf("图片行应可点: %v", err)
+	}
+	waitMedia(t, tester, func() bool {
+		tester.Frame()
+		return tester.HasText("图片预览失败")
+	})
+	if !tester.HasText("图片预览") {
+		t.Fatalf("预览对话框未展开: %v", tester.Texts())
+	}
+}
+
+// failingFakePreview 是 ShowImage 总是失败的预览器。
+type failingFakePreview struct {
+	mu      sync.Mutex
+	entries int
+}
+
+func (p *failingFakePreview) ShowImage(_ context.Context, _ media.Entry) error {
+	p.mu.Lock()
+	p.entries++
+	p.mu.Unlock()
+	return errors.New("预览窗口打开失败")
+}
+
+func (p *failingFakePreview) Close() error { return nil }
+
+func (p *failingFakePreview) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.entries
+}

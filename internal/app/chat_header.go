@@ -46,9 +46,9 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 	ui.Column(c).FillWidth().Shrink(0).Gap(0).Padding(8, 12, 0, 12).Children(func() {
 		ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
 			avatarBox(c, data.name, DetailAvatarSize, true)
-			ui.Text(c, data.name).FontSize(FontDetailTitle).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary)).SingleLine()
+			ui.Text(c, data.name).FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary).SingleLine()
 			if n := memberCountText(data.memberCount); n != "" {
-				ui.Text(c, n).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+				ui.Text(c, n).FontSize(FontAux).TextColor(pal(c).TextMuted)
 			}
 			if data.allMembers {
 				allMembersBadge(c)
@@ -60,7 +60,7 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 			headerIconButton(c, "会话搜索", IconSearch)
 			headerIconButton(c, "音视频通话", IconNavMeeting)
 			more := ui.ButtonBase(c).Size(28, 28).Label("更多").Radius(6).Center().Shrink(0)
-			more.Children(func() { ui.Icon(c, IconToolMore).FontSize(18).TextColor(ui.Hex(ColorTextSecondary)) })
+			more.Children(func() { ui.Icon(c, IconToolMore).FontSize(18).TextColor(pal(c).TextSecondary) })
 			if more.Clicked() {
 				a.headerMoreOpen = !a.headerMoreOpen
 				a.invalidateWindow()
@@ -71,19 +71,19 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 			for _, tab := range headerTabs {
 				tab := tab
 				if tab == "消息" {
-					ui.Box(c).Height(24).Radius(8).Background(ui.Hex(ColorBgSelected)).PaddingX(10).Center().Shrink(0).Children(func() {
-						ui.Text(c, tab).FontSize(FontTabs).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
+					ui.Box(c).Height(24).Radius(8).Background(pal(c).BgSelected).PaddingX(10).Center().Shrink(0).Children(func() {
+						ui.Text(c, tab).FontSize(FontTabs).FontWeight(600).TextColor(pal(c).TextPrimary)
 					})
 					continue
 				}
 				ui.Box(c).Height(24).Radius(8).PaddingX(10).Center().Shrink(0).Disabled(true).Opacity(0.45).Children(func() {
-					ui.Text(c, tab).FontSize(FontTabs).TextColor(ui.Hex(ColorTextMuted))
+					ui.Text(c, tab).FontSize(FontTabs).TextColor(pal(c).TextMuted)
 				})
 			}
 		})
 		// "更多"菜单面板：本轮工具区仅此菜单内项目生效。
 		if a.headerMoreOpen {
-			ui.Column(c).FillWidth().Radius(RadiusRow).Background(ui.Hex(ColorBgComposer)).Padding(4).Gap(0).Children(func() {
+			ui.Column(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgComposer).Padding(4).Gap(0).Children(func() {
 				menuItem(c, "退出登录", a.menuAction(a.signOutNow))
 				menuItem(c, "连接", a.menuAction(a.connectNow))
 				menuItem(c, "断开连接", a.menuAction(a.disconnectNow))
@@ -106,13 +106,13 @@ func (a *App) menuAction(fn func()) func() {
 // headerIconButton 渲染一枚置灰工具图标占位。
 func headerIconButton(c *ui.Context, name string, icon *ui.SVG) {
 	button := ui.ButtonBase(c).Size(28, 28).Label(name).Radius(6).Center().Shrink(0).Disabled(true).Opacity(0.45)
-	button.Children(func() { ui.Icon(c, icon).FontSize(18).TextColor(ui.Hex(ColorTextSecondary)) })
+	button.Children(func() { ui.Icon(c, icon).FontSize(18).TextColor(pal(c).TextSecondary) })
 }
 
 // menuItem 渲染"更多"菜单面板的一枚可点项。
 func menuItem(c *ui.Context, label string, onClick func()) {
 	item := ui.ButtonBase(c).Height(28).FillWidth().Radius(6).PaddingX(10)
-	item.Children(func() { ui.Text(c, label).FontSize(13).TextColor(ui.Hex(ColorTextPrimary)) })
+	item.Children(func() { ui.Text(c, label).FontSize(13).TextColor(pal(c).TextPrimary) })
 	if onClick != nil && item.Clicked() {
 		onClick()
 	}

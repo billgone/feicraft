@@ -199,6 +199,13 @@ type App struct {
 	zoom    float32
 	zoomDir string
 
+	// appearance 是外观三态设置（T-B，零值=跟随系统）；appearanceDir 同
+	// zoomDir 模式；settingsOpen 是外观面板展开态（仅视图线程读写）。
+	appearanceMu  sync.Mutex
+	appearance    appearanceSetting
+	appearanceDir string
+	settingsOpen  bool
+
 	stateMu          sync.RWMutex
 	section          nativeSection
 	notifications    NotificationService
@@ -694,23 +701,26 @@ func (a *App) shutdownWave3() error {
 	return err
 }
 
-// applyNativeAppearance 在事件循环启动前向系统声明深色外观，使 Windows
-// 原生标题栏与按钮随深色渲染（DWM UseImmersiveDarkMode，vendor system.go）。
-// 提炼为独立函数以便无窗口测试钉住 Run 路径的深色来源声明（R4）。
-func applyNativeAppearance() {
+// applyNativeAppearance 在事件循环启动前以当前外观设置向系统声明生效外
+// 观（T-B：三态设置映射 mygo.ThemeSource，Windows 原生标题栏随设置/系统
+// 渲染；iter-007 R4 的硬编码 ThemeDark 由此参数化）。提炼为独立函数以便
+// 无窗口测试钉住 Run 路径的外观来源声明。
+func applyNativeAppearance(setting appearanceSetting) {
 	// SetSource 在 Run 前只记录来源（Run 时应用），headless 测试可读取
 	// mygo.Theme.Source 断言；主线程投递由事件循环启动后消化。
-	mygo.Theme.SetSource(mygo.ThemeDark)
+	mygo.Theme.SetSource(themeSource(setting))
 }
 
 // Run starts MyGo's native event loop. It must be called by the main goroutine.
 func (a *App) Run() error {
-	applyNativeAppearance()
 	mygo.App.SetName(AppName)
-	// R5：从用户数据目录恢复整体缩放（窗口几何仍由窗口 StateKey 记忆）。
+	// T-B：先从用户数据目录恢复外观设置与整体缩放，再以恢复后的设置向系
+	// 统声明生效外观（原生标题栏随设置/系统渲染；窗口几何仍由 StateKey 记忆）。
 	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+		a.loadAppearanceState(dir)
 		a.loadZoomState(dir)
 	}
+	applyNativeAppearance(a.Appearance())
 	mygo.App.SetVersion(Version)
 	mygo.App.WhenReady(func() {
 		window := mygo.NewWindow(mygo.WindowOptions{
@@ -737,13 +747,17 @@ func (a *App) Run() error {
 	return mygo.App.Run()
 }
 
-// view 渲染官方飞书深色主题的主窗口（iter-006 复刻，iter-007 起 Windows
-// 原生标题栏）：三栏骨架（导航列 195 / 图标栏 53 + 会话列表 375 / 详情伸缩）
-// 直接从客户区顶部开始。
+// view 渲染官方飞书品牌主题的主窗口（iter-006 复刻骨架，iter-007 起
+// Windows 原生标题栏，iter-008 T-B 起明/暗双主题）：三栏骨架（导航列 195 /
+// 图标栏 53 + 会话列表 375 / 详情伸缩）直接从客户区顶部开始。
 func (a *App) view(c *ui.Context) {
 	state := a.nativeState()
 	a.messageList.reset(state.activeChatID)
-	theme := feishuTheme()
+	// T-B：帧首、任何 Themed 之前 c.Theme() 为 mygo 默认主题，其 Dark 位即
+	// 生效系统外观（生产含 Theme.SetSource 覆盖；headless 由 Tester.SetDark
+	// 驱动）。据此每帧重估生效主题并选令牌表（设计 §9.2）。
+	dark := effectiveDark(a.Appearance(), c.Theme().Dark)
+	theme := feishuTheme(dark)
 	inChats := a.currentSection() == sectionChats
 	// R5：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 重置；ui.Context.Shortcut 对全
 	// 窗口键盘焦点生效（模态打开时等待），无需窗口级快捷键注册入口。先于
@@ -759,7 +773,7 @@ func (a *App) view(c *ui.Context) {
 	// 整体缩放每帧应用；1（100%）时 vendor 侧为无操作。
 	c.SetZoom(a.Zoom())
 	ui.Themed(c, theme).Fill().Children(func() {
-		ui.Column(c).Fill().Gap(0).Background(ui.Hex(ColorBgDetail)).Children(func() {
+		ui.Column(c).Fill().Gap(0).Background(pal(c).BgDetail).Children(func() {
 			ui.Row(c).Grow(1).FillHeight().Gap(0).Children(func() {
 				a.viewNav(c, state)
 				// 导航列与消息栏之间 4px 可拖分隔（需求 R2；本轮定宽视觉呈现）。
@@ -778,6 +792,8 @@ func (a *App) view(c *ui.Context) {
 			if !state.signedIn {
 				ui.Text(c, state.identity).Key("controller-identity").Height(0).Opacity(0).Role(ui.RoleStatus)
 			}
+			// T-B：生效外观隐藏状态行（设置面板 E2E 与人工核对断言口）。
+			ui.Text(c, appearanceMarker(dark)).Key("appearance-state").Height(0).Opacity(0).Role(ui.RoleStatus)
 		})
 	})
 }
@@ -834,6 +850,52 @@ func (a *App) setZoomDir(dir string) {
 	a.zoomMu.Unlock()
 }
 
+// Appearance 返回当前外观三态设置（T-B）；并发安全。
+func (a *App) Appearance() appearanceSetting {
+	a.appearanceMu.Lock()
+	defer a.appearanceMu.Unlock()
+	return a.appearance
+}
+
+// setAppearance 应用新的外观设置：立即持久化（appearanceDir 为空时只改
+// 内存状态），并在生产窗口存在时向 mygo 声明来源（独立 goroutine 投递，
+// 使原生标题栏/登录窗/webview 随设置同步；headless 无窗口不投递，避免
+// 无事件循环时的主线程阻塞）。
+func (a *App) setAppearance(setting appearanceSetting) {
+	a.appearanceMu.Lock()
+	a.appearance = setting
+	dir := a.appearanceDir
+	a.appearanceMu.Unlock()
+	if dir != "" {
+		_ = saveAppearanceState(dir, setting)
+	}
+	a.windowMu.RLock()
+	hasWindow := a.windowOps != nil
+	a.windowMu.RUnlock()
+	if hasWindow {
+		go mygo.Theme.SetSource(themeSource(setting))
+	}
+}
+
+// setAppearanceDir 设置外观持久化目录（生产为用户数据目录；测试注入临时
+// 目录）。
+func (a *App) setAppearanceDir(dir string) {
+	a.appearanceMu.Lock()
+	a.appearanceDir = dir
+	a.appearanceMu.Unlock()
+}
+
+// loadAppearanceState 从目录恢复外观设置；缺失、损坏或非法值回退跟随系
+// 统，并登记该目录为后续持久化目标。
+func (a *App) loadAppearanceState(dir string) {
+	setting, err := readAppearanceState(dir)
+	if err != nil {
+		setting = AppearanceSystem
+	}
+	a.setAppearanceDir(dir)
+	a.setAppearance(setting)
+}
+
 // loadZoomState 从目录恢复整体缩放；缺失或损坏回退 100%，并登记该目录为
 // 后续持久化目标。
 func (a *App) loadZoomState(dir string) {
@@ -853,9 +915,9 @@ func (a *App) viewDetail(c *ui.Context, state nativeState) {
 	if modules != nil && modules.manager() == nil {
 		_ = a.ensureModules()
 	}
-	ui.Column(c).Grow(1).FillHeight().Gap(0).Background(ui.Hex(ColorBgDetail)).Children(func() {
+	ui.Column(c).Grow(1).FillHeight().Gap(0).Background(pal(c).BgDetail).Children(func() {
 		if a.waveErr != nil {
-			ui.Text(c, "媒体缓存初始化失败，消息仍可查看。").FontSize(12).TextColor(ui.Hex(ColorDanger)).Role(ui.RoleAlert)
+			ui.Text(c, "媒体缓存初始化失败，消息仍可查看。").FontSize(12).TextColor(pal(c).DangerText).Role(ui.RoleAlert)
 		}
 		switch section {
 		case sectionContacts:
@@ -883,7 +945,7 @@ func (a *App) viewDetail(c *ui.Context, state nativeState) {
 // detailPlaceholder 渲染详情区空态占位。
 func (a *App) detailPlaceholder(c *ui.Context, text string) {
 	ui.Column(c).Grow(1).Center().Children(func() {
-		ui.Text(c, text).FontSize(13).TextColor(ui.Hex(ColorTextMuted))
+		ui.Text(c, text).FontSize(13).TextColor(pal(c).TextMuted)
 	})
 }
 
@@ -911,7 +973,7 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 			})
 		} else {
 			ui.Row(c).Height(44).PaddingX(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-				ui.Text(c, "选择一个会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(ui.Hex(ColorTextPrimary))
+				ui.Text(c, "选择一个会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary)
 			})
 		}
 		// 历史加载入口：是否还有更早位置由控制器判定；已到最早位置时加载为
@@ -929,7 +991,7 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 			return 36
 		}()).Center().Gap(10).Shrink(0).Children(func() {
 			if !state.signedIn {
-				ui.Text(c, "扫码登录后开始使用").FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
+				ui.Text(c, "扫码登录后开始使用").FontSize(FontAux).TextColor(pal(c).TextMuted)
 				if ui.PrimaryButton(c, "登录").Disabled(state.busy).Clicked() {
 					a.loginNow()
 				}
