@@ -306,7 +306,7 @@ func avatarBoxWithURL(c *ui.Context, loader *avatarLoader, accountID, name, rawU
 		})
 		return
 	}
-	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(name)).Center().Shrink(0).Children(func() {
+	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(c, name)).Center().Shrink(0).Children(func() {
 		ui.Text(c, avatarInitialWithFallback(name, "友")).FontSize(size * 0.42).FontWeight(600).
 			TextColor(ui.RGB(255, 255, 255)).SingleLine()
 	})

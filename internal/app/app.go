@@ -199,8 +199,9 @@ type App struct {
 	zoom    float32
 	zoomDir string
 
-	// appearance 是外观三态设置（T-B，零值=跟随系统）；appearanceDir 同
-	// zoomDir 模式；settingsOpen 是外观面板展开态（仅视图线程读写）。
+	// appearance 是外观四态设置（T-B 三态 + §10 官方深色，零值=跟随系统）；
+	// appearanceDir 同 zoomDir 模式；settingsOpen 是外观面板展开态（仅视图
+	// 线程读写）。
 	appearanceMu  sync.Mutex
 	appearance    appearanceSetting
 	appearanceDir string
@@ -753,11 +754,13 @@ func (a *App) Run() error {
 func (a *App) view(c *ui.Context) {
 	state := a.nativeState()
 	a.messageList.reset(state.activeChatID)
-	// T-B：帧首、任何 Themed 之前 c.Theme() 为 mygo 默认主题，其 Dark 位即
-	// 生效系统外观（生产含 Theme.SetSource 覆盖；headless 由 Tester.SetDark
-	// 驱动）。据此每帧重估生效主题并选令牌表（设计 §9.2）。
-	dark := effectiveDark(a.Appearance(), c.Theme().Dark)
-	theme := feishuTheme(dark)
+	// T-B/§10：帧首、任何 Themed 之前 c.Theme() 为 mygo 默认主题，其 Dark 位
+	// 即生效系统外观（生产含 Theme.SetSource 覆盖；headless 由 Tester.SetDark
+	// 驱动）。据此每帧重估生效主题并三表分发选令牌表（设计 §9.2/§10：
+	// official 固定官方复刻深色表，system/light/dark 沿品牌双表）。
+	setting := a.Appearance()
+	dark := effectiveDark(setting, c.Theme().Dark)
+	theme := feishuThemeFor(setting, dark)
 	inChats := a.currentSection() == sectionChats
 	// R5：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 重置；ui.Context.Shortcut 对全
 	// 窗口键盘焦点生效（模态打开时等待），无需窗口级快捷键注册入口。先于
@@ -850,7 +853,7 @@ func (a *App) setZoomDir(dir string) {
 	a.zoomMu.Unlock()
 }
 
-// Appearance 返回当前外观三态设置（T-B）；并发安全。
+// Appearance 返回当前外观四态设置（T-B 三态 + §10 官方深色）；并发安全。
 func (a *App) Appearance() appearanceSetting {
 	a.appearanceMu.Lock()
 	defer a.appearanceMu.Unlock()
@@ -859,8 +862,8 @@ func (a *App) Appearance() appearanceSetting {
 
 // setAppearance 应用新的外观设置：立即持久化（appearanceDir 为空时只改
 // 内存状态），并在生产窗口存在时向 mygo 声明来源（独立 goroutine 投递，
-// 使原生标题栏/登录窗/webview 随设置同步；headless 无窗口不投递，避免
-// 无事件循环时的主线程阻塞）。
+// 使原生标题栏/登录窗/webview 随设置同步，官方深色声明深色；headless 无
+// 窗口不投递，避免无事件循环时的主线程阻塞）。
 func (a *App) setAppearance(setting appearanceSetting) {
 	a.appearanceMu.Lock()
 	a.appearance = setting

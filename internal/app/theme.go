@@ -5,12 +5,13 @@ import (
 )
 
 // 本文件是设计令牌唯一实现层（iter-006 建立，iter-008 UI 色系品牌化 +
-// T-B 双主题）。
+// T-B 双主题 + §10 官方深色第四主题）。
 // 每个常量的值与注释来源必须与 docs/spec/ui.md 保持一致：修改任何令牌必须
 // 先改 spec 表并注明依据（实测/推断/用户补充截图/品牌化裁定），再同步
 // theme_anchor_test.go。令牌按语义命名：无前缀常量为深色（暗列）值，
-// ColorLight* 前缀为明色（明列）值；同值族双表共用同一常量。运行时组件
-// 经 pal(c) 取 palette 令牌组（暗/明二选一），不直接引用常量。
+// ColorLight* 前缀为明色（明列）值，ColorOfficial* 前缀为官方深色列值（仅
+// 列与暗表不同的令牌，官方复刻旧值）；同值族各表共用同一常量。运行时组件
+// 经 pal(c) 取 palette 令牌组（暗/明/官方深色三选一），不直接引用常量。
 
 // 颜色令牌（spec §1，iter-006 官方飞书 Windows 7.65.x 深色主题实测渲染值；
 // iter-008 起按品牌标识色系（branding/feicraft-mark.svg：蓝渐变 #3370FF→
@@ -68,6 +69,22 @@ const (
 	ColorTextOnTip      = "#EBEBEB" // tooltip 深气泡上的浅字（双主题同值）
 	ColorLightTextOnTip = "#EBEBEB" // 明列同值（spec §1.2 TextOnTip"同左"）
 
+	// 官方深色令牌（spec §1 官方深色列，iter-008 §10 第四主题）：T-A 品牌化
+	// 之前的原飞书复刻深色色系保留。仅列出与品牌暗表不同的 10 个令牌 +
+	// TextOnEmphasis 推导值；其余官方值与暗表常量共用（未品牌化的官方实测
+	// 中性令牌，见 officialPalette）。旧值依据 = 设计 §8.2 旧值列；无旧值的
+	// 新增语义令牌按官方复刻原则推导（依据逐条见设计 §10.3）。
+	ColorOfficialBgNavActive    = "#535B62" // 导航激活行（官方实测旧值）
+	ColorOfficialBgBubbleSelf   = "#133063" // 自己消息气泡（官方实测旧值）
+	ColorOfficialBgCodeHeader   = "#F0F2F5" // 代码卡头栏（官方实测旧值）
+	ColorOfficialAccentHover    = "#3370FF" // 主色悬停（官方旧=与 Accent 同值）
+	ColorOfficialBadgeBot       = "#D8A516" // "机器人"徽标描边+文字（官方实测旧黄）
+	ColorOfficialDanger         = "#F54A45" // 未读/@我徽标底（官方实测旧红）
+	ColorOfficialDangerText     = "#F54A45" // 警示文字（官方旧红作文字，对详情底 5.2:1）
+	ColorOfficialTextOnEmphasis = "#FFFFFF" // 徽标底上的文字（官方旧=硬编码白）
+	ColorOfficialCodeKey        = "#1C5EA8" // 代码卡高亮键色（官方实测旧值）
+	ColorOfficialTabFile        = "#D8A516" // 页签"文件"黄小图标（官方系黄，同旧徽标黄）
+
 	// 明色令牌（spec §1 明列；T-B 推断设计——官方无明色主题截图。推导规则
 	// 与逐项对比度核对见 docs/design/iter-008-brand-logo-and-icons.md §9.3：
 	// 中性底亮度反转、层级档位对齐暗色；品牌色（Accent/Danger 橙底/靛紫
@@ -98,8 +115,13 @@ const (
 
 // avatarPalette 头像/作者底色板（spec §1.2 AvatarPalette，nav.go avatarColor
 // 按名字散列取色）。iter-008 以品牌靛紫 #4B32D9 替换 #B05FC4 作"作者色/
-// 特殊标记"点缀，其余七色保持多用户区分度。
+// 特殊标记"点缀，其余七色保持多用户区分度；官方深色表用官方复刻板
+// officialAvatarPalette（设计 §8.2 旧值列）。
 var avatarPalette = []string{"#3370FF", "#00B96B", "#D07A2A", "#ED6A45", "#4B32D9", "#2AA5BF", "#9C6BFF", "#6B8A2A"}
+
+// officialAvatarPalette 官方深色作者板（spec §1 官方深色列 = 设计 §8.2 旧值
+// 列 8 色板）：官方紫 #B05FC4 在板、无品牌靛紫 #4B32D9，其余七色同官方板。
+var officialAvatarPalette = []string{"#3370FF", "#00B96B", "#D07A2A", "#ED6A45", "#9C6BFF", "#2AA5BF", "#B05FC4", "#6B8A2A"}
 
 // 版式令牌（spec §2，UIA 树实测 bounds）。iter-007 起窗口标题栏由 Windows
 // 原生提供，自绘标题栏行与按钮热区令牌（原 标题栏高 28 / 按钮热区 34×26）
@@ -154,9 +176,10 @@ const (
 )
 
 // palette 是一套生效主题的颜色令牌组（T-B）：组件经 pal(c) 按当前帧主题
-// 取用，暗表=spec §1 暗列（theme.go 常量），明表=spec §1 明列（T-B 推断）。
-// 双主题同值族（代码卡白卡内色、品牌主色、橙强调底、tooltip 深气泡等）
-// 两表填同值，见 theme_anchor_test.go 的同值/异值清单。
+// 取用，暗表=spec §1 暗列（theme.go 常量），明表=spec §1 明列（T-B 推断），
+// 官方深色表=spec §1 官方深色列（§10，官方复刻旧值）。
+// 同值族（代码卡白卡内色、品牌主色、橙强调底、tooltip 深气泡等）各表填
+// 同值，见 theme_anchor_test.go 的同值/异值清单。
 type palette struct {
 	BgNav           ui.Color
 	BgNavSearch     ui.Color
@@ -194,6 +217,16 @@ type palette struct {
 	CodeKey         ui.Color
 	TabFile         ui.Color // 页签"文件"黄小图标（iter-009，双主题同值）
 	TabCloud        ui.Color // 页签"云文档"蓝小图标（iter-009，双主题同值）
+}
+
+// avatarPaletteFor 按帧首主题单选作者板（§10 三表）：官方深色单例 → 官方
+// 复刻板（#B05FC4 系）；品牌暗/明表共用 avatarPalette（含品牌靛紫点缀）。
+// 作者板不入 palette 结构体，保持令牌组可比较（chat_header 等既有 == 用法）。
+func avatarPaletteFor(t *ui.Theme) []string {
+	if t == officialDarkUITheme {
+		return officialAvatarPalette
+	}
+	return avatarPalette
 }
 
 // darkPalette 深色令牌表：全部由暗色常量构建（锚定测试保证与 spec 一致）。
@@ -277,23 +310,77 @@ var lightPalette = palette{
 	TabCloud:        tokenColor(ColorTabCloud),
 }
 
-// pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即
-// 本应用品牌主题，其 Dark 位即帧首选定的生效侧（设计 §9.1 观察口 2）。
-func pal(c *ui.Context) palette {
-	if c.Theme().Dark {
-		return darkPalette
-	}
-	return lightPalette
+// officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
+// 官方实测中性令牌与品牌暗表共用常量（§8.2 B 保持项），T-A 品牌化的令牌
+// 回落官方旧值（§8.2 旧值列），作者板用官方复刻板；tooltip 深气泡、悬停
+// 叠加白 8% 与暗表同值。
+var officialPalette = palette{
+	BgNav:           tokenColor(ColorBgNav),
+	BgNavSearch:     tokenColor(ColorBgNavSearch),
+	BgNavActive:     tokenColor(ColorOfficialBgNavActive),
+	BgRail:          tokenColor(ColorBgRail),
+	BgList:          tokenColor(ColorBgList),
+	BgDetail:        tokenColor(ColorBgDetail),
+	BgSelected:      tokenColor(ColorBgSelected),
+	BgBubble:        tokenColor(ColorBgBubble),
+	BgBubbleSelf:    tokenColor(ColorOfficialBgBubbleSelf),
+	BgComposer:      tokenColor(ColorBgComposer),
+	BgFileCard:      tokenColor(ColorBgFileCard),
+	BgCodeCard:      tokenColor(ColorBgCodeCard),
+	BgCodeHeader:    tokenColor(ColorOfficialBgCodeHeader),
+	HoverBar:        tokenColor(ColorHoverBar),
+	HoverLine:       tokenColor(ColorHoverLine),
+	HoverDivider:    tokenColor(ColorHoverDivider),
+	HoverTip:        tokenColor(ColorHoverTip),
+	HoverFill:       hoverWhite(),
+	TextPrimary:     tokenColor(ColorTextPrimary),
+	TextSecondary:   tokenColor(ColorTextSecondary),
+	TextMuted:       tokenColor(ColorTextMuted),
+	TextOnCode:      tokenColor(ColorTextOnCode),
+	TextCodeLineNo:  tokenColor(ColorTextCodeLineNo),
+	TextCodeComment: tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:  tokenColor(ColorOfficialTextOnEmphasis),
+	TextOnTip:       tokenColor(ColorTextOnTip),
+	Accent:          tokenColor(ColorAccent),
+	AccentHover:     tokenColor(ColorOfficialAccentHover),
+	BadgeBot:        tokenColor(ColorOfficialBadgeBot),
+	Danger:          tokenColor(ColorOfficialDanger),
+	DangerText:      tokenColor(ColorOfficialDangerText),
+	ReadCheck:       tokenColor(ColorReadCheck),
+	SendIdle:        tokenColor(ColorSendIdle),
+	CodeKey:         tokenColor(ColorOfficialCodeKey),
+	TabFile:         tokenColor(ColorOfficialTabFile),
+	TabCloud:        tokenColor(ColorTabCloud),
 }
 
-// feishuTheme 构建官方飞书品牌主题的 MyGo 主题：按生效暗色以 DarkTheme/
-// LightTheme 为基底，用对应令牌表覆盖背景、表面、文字与强调色。
-func feishuTheme(dark bool) *ui.Theme {
-	p := darkPalette
-	t := ui.DarkTheme()
-	if !dark {
-		p = lightPalette
-		t = ui.LightTheme()
+// pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即
+// 帧首传入的主题单例（设计 §9.1 观察口 2），paletteFor 据此三表分发。
+func pal(c *ui.Context) palette {
+	return paletteFor(c.Theme())
+}
+
+// paletteFor 按帧首主题单例选令牌表（§10 三表）：官方深色单例 → 官方复刻
+// 深色表；其余深色 → 品牌暗表；浅色（含 nil 安全回退）→ 品牌明表。ui.Themed
+// 子树内 Context.Theme() 恰为传入的 *ui.Theme 指针（vendor 不克隆），官方深
+// 色复用 DarkTheme 基座、Dark 位为真，仅以单例指针区分品牌/官方两张深色表
+// ——与 vendor 自身（followedTheme、match.go）按主题指针判等的机制一致。
+func paletteFor(t *ui.Theme) palette {
+	if t == nil || !t.Dark {
+		return lightPalette
+	}
+	if t == officialDarkUITheme {
+		return officialPalette
+	}
+	return darkPalette
+}
+
+// buildFeishuTheme 用令牌表构建官方飞书品牌主题的 MyGo 主题：dark 为真以
+// DarkTheme 为基底（否则 LightTheme），用令牌表覆盖背景、表面、文字与强调
+// 色。仅初始化三张主题单例时调用；构建后只读，可跨帧/跨 Tester 复用。
+func buildFeishuTheme(p palette, dark bool) *ui.Theme {
+	t := ui.LightTheme()
+	if dark {
+		t = ui.DarkTheme()
 	}
 	t.Background = p.BgDetail
 	t.Surface = p.BgComposer
@@ -309,6 +396,33 @@ func feishuTheme(dark bool) *ui.Theme {
 	t.Danger = p.Danger
 	t.DisableAutoDimming = true
 	return t
+}
+
+// 三张生效主题单例（§9/§10）：每帧 view 按设置选其一传入 ui.Themed，
+// paletteFor 以指针识别官方深色。构建后不写（vendor 只读 Theme 字段；
+// WithPreferences 亦在副本上操作）。
+var (
+	darkUITheme         = buildFeishuTheme(darkPalette, true)
+	lightUITheme        = buildFeishuTheme(lightPalette, false)
+	officialDarkUITheme = buildFeishuTheme(officialPalette, true)
+)
+
+// feishuTheme 返回品牌双主题单例（system/light/dark 三态路径，T-B 行为不
+// 变）；官方深色单例经 feishuThemeFor 选取。
+func feishuTheme(dark bool) *ui.Theme {
+	if dark {
+		return darkUITheme
+	}
+	return lightUITheme
+}
+
+// feishuThemeFor 每帧选表（§10）：official 固定官方复刻深色单例（原生壳
+// themeSource 仍声明深色，Dark 位恒真）；system/light/dark 沿品牌双表。
+func feishuThemeFor(setting appearanceSetting, dark bool) *ui.Theme {
+	if setting == AppearanceOfficial {
+		return officialDarkUITheme
+	}
+	return feishuTheme(dark)
 }
 
 // hoverWhite 是暗色悬停叠加 rgba(255,255,255,0.08)（推断，官方未截图）。

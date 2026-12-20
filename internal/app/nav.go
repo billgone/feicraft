@@ -98,17 +98,24 @@ func (a *App) viewNav(c *ui.Context, state nativeState) {
 		ui.Box(c).Height(1).FillWidth().MarginY(4).Background(pal(c).HoverFill)
 		a.viewNavItem(c, navItem{name: "审批", icon: IconNavApprove})
 		ui.Spacer(c)
-		// 外观设置面板（T-B）：展开时内嵌于账号栏上方（推断设计，spec §1.3）。
+		// 底部账号栏（外观面板锚定其上方展开）。
+		accountBar := a.viewAccountBar(c, state)
+		// 外观设置面板（T-B 内嵌展开；§10 扩为四态选项后超出最小窗口高度的
+		// 导航列高，改为锚定账号栏上方的窗口覆盖层，不占布局：账号栏与入口
+		// 按钮常驻可点、选项不被窗口底边裁剪。仍非 popover：无外部点击/
+		// Escape 关闭语义，仅由入口按钮开关；面板样式与选项行高亮不变）。
 		if a.settingsOpen {
-			a.viewAppearancePanel(c)
+			ui.Overlay(c, func() {
+				panel := a.viewAppearancePanel(c)
+				panel.AttachTo(accountBar, ui.AnchorTopStart, ui.AnchorBottomStart).MarginBottom(4)
+			})
 		}
-		// 底部账号栏。
-		a.viewAccountBar(c, state)
 	})
 }
 
-// appearanceOptions 是外观面板的三态选项顺序（跟随系统居首=默认）。
-var appearanceOptions = []appearanceSetting{AppearanceSystem, AppearanceLight, AppearanceDark}
+// appearanceOptions 是外观面板的四态选项顺序（跟随系统居首=默认；官方深
+// 色为第四主题，§10）。
+var appearanceOptions = []appearanceSetting{AppearanceSystem, AppearanceLight, AppearanceDark, AppearanceOfficial}
 
 // appearanceLabel 返回外观选项的中文文案（同时是无障碍名）。
 func appearanceLabel(setting appearanceSetting) string {
@@ -117,18 +124,23 @@ func appearanceLabel(setting appearanceSetting) string {
 		return "浅色"
 	case AppearanceDark:
 		return "深色"
+	case AppearanceOfficial:
+		return "官方深色"
 	default:
 		return "跟随系统"
 	}
 }
 
-// viewAppearancePanel 渲染外观设置面板：标题 + 三行单选（当前项 BgSelected
+// viewAppearancePanel 渲染外观设置面板：标题 + 四行单选（当前项 BgSelected
 // 高亮 + Accent 文字 + 选中圆点）。选择立即经 setAppearance 生效并持久化；
-// 面板保持展开便于观察切换结果，再次点击入口按钮收起（设计 §9.4）。
-func (a *App) viewAppearancePanel(c *ui.Context) {
+// 面板保持展开便于观察切换结果，再次点击入口按钮收起（设计 §9.4/§10）。
+// 面板经 Overlay 锚定在账号栏上方（见 viewNav）：定宽与内嵌时一致
+// （NavWidth − 16），不参与列布局。
+func (a *App) viewAppearancePanel(c *ui.Context) ui.Element {
 	p := pal(c)
-	ui.Column(c).FillWidth().Shrink(0).MarginY(4).Padding(6).Gap(2).
-		Background(p.BgComposer).Border(1, p.HoverLine).Radius(8).Children(func() {
+	panel := ui.Column(c).Width(NavWidth-16).Shrink(0).Padding(6).Gap(2).
+		Background(p.BgComposer).Border(1, p.HoverLine).Radius(8)
+	panel.Children(func() {
 		ui.Row(c).PaddingX(8).Height(24).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "外观").FontSize(FontAux).TextColor(p.TextMuted)
 		})
@@ -137,6 +149,7 @@ func (a *App) viewAppearancePanel(c *ui.Context) {
 			a.viewAppearanceOption(c, p, current, setting)
 		}
 	})
+	return panel
 }
 
 // viewAppearanceOption 渲染一行外观单选项：左侧自绘单选点（外圈圆环，
@@ -215,9 +228,10 @@ func unreadBadgePill(c *ui.Context, text string) {
 }
 
 // viewAccountBar 渲染底部账号栏：头像 26 + 外观设置入口（T-B，原"展开账
-// 号菜单"占位启用）；登录后附连接控制。
-func (a *App) viewAccountBar(c *ui.Context, state nativeState) {
-	ui.Column(c).Gap(4).Shrink(0).Children(func() {
+// 号菜单"占位启用）；登录后附连接控制。返回栏元素供外观面板 Overlay 锚定。
+func (a *App) viewAccountBar(c *ui.Context, state nativeState) ui.Element {
+	bar := ui.Column(c).Gap(4).Shrink(0)
+	bar.Children(func() {
 		ui.Row(c).Height(36).Gap(8).Center().Children(func() {
 			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, AccountAvatarSize, true)
 			ui.Column(c).Grow(1).Children(func() {
@@ -251,6 +265,7 @@ func (a *App) viewAccountBar(c *ui.Context, state nativeState) {
 			})
 		}
 	})
+	return bar
 }
 
 // navDisplayName 返回账号栏与头像使用的显示名；未登录显示"未登录"。
@@ -268,7 +283,7 @@ func avatarBox(c *ui.Context, name string, size float32, round bool) {
 		radius = size / 2
 	}
 	initial := avatarInitial(name)
-	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(name)).Center().Shrink(0).Children(func() {
+	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(c, name)).Center().Shrink(0).Children(func() {
 		ui.Text(c, initial).FontSize(size * 0.42).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).SingleLine()
 	})
 }
@@ -278,10 +293,12 @@ func avatarInitial(name string) string {
 	return avatarInitialWithFallback(name, "飞")
 }
 
-// avatarColor 按名字散列从头像/作者色板（theme.go avatarPalette，含品牌
-// 靛紫点缀）取头像底色。
-func avatarColor(name string) ui.Color {
+// avatarColor 按名字散列从当前主题的作者板（theme.go avatarPaletteFor：
+// 品牌暗/明表用 avatarPalette 含品牌靛紫点缀，官方深色表用官方复刻板，
+// §10）取头像底色；调用点均在 ui.Themed 子树内。
+func avatarColor(c *ui.Context, name string) ui.Color {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(name))
-	return ui.Hex(avatarPalette[h.Sum32()%uint32(len(avatarPalette))])
+	colors := avatarPaletteFor(c.Theme())
+	return ui.Hex(colors[h.Sum32()%uint32(len(colors))])
 }
