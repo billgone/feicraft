@@ -66,8 +66,9 @@ func TestChatHeaderMoreMenuNoPanelByDefault(t *testing.T) {
 	}
 }
 
-// TestComposerSendButtonTwoStates 表驱动发送按钮两态配色（空灰 SendIdle /
-// 非空蓝 Accent），T-B 起双主题：暗表取暗值、明表取明值。
+// TestComposerSendButtonTwoStates 表驱动发送箭头图标两态配色（iter-009 C-2
+// 起色变在图标不在底色：空灰 SendIdle / 非空蓝 Accent），T-B 起双主题：暗
+// 表取暗值、明表取明值。
 func TestComposerSendButtonTwoStates(t *testing.T) {
 	cases := []struct {
 		draft string
@@ -82,8 +83,8 @@ func TestComposerSendButtonTwoStates(t *testing.T) {
 		{"你好", lightPalette, ui.Hex(ColorAccent)},
 	}
 	for _, tc := range cases {
-		if got := composerSendColor(tc.pal, tc.draft); got != tc.want {
-			t.Fatalf("composerSendColor(%v, %q) = %v，want %v", tc.pal == darkPalette, tc.draft, got, tc.want)
+		if got := composerSendIconColor(tc.pal, tc.draft); got != tc.want {
+			t.Fatalf("composerSendIconColor(%v, %q) = %v，want %v", tc.pal == darkPalette, tc.draft, got, tc.want)
 		}
 	}
 }
