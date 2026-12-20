@@ -306,18 +306,19 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 		})
 		return
 	}
-	// 行容器：悬停工具条画进窗口覆盖层（不参与行布局，行高稳定）；
-	// 回应 pill 常驻消息下方。
+	// 行容器：悬停工具条与时间标签画进窗口覆盖层（不参与行布局，行高
+	// 稳定）；回应 pill 常驻消息下方。
 	ui.Column(c).FillWidth().Padding(2, 12).Gap(2).Children(func() {
 		body := ui.Box(c).FillWidth()
+		var bubble ui.Element
 		body.Children(func() {
 			if row.self {
-				s.selfMessageRow(c, message, row.avatar)
+				bubble = s.selfMessageRow(c, message, row.avatar)
 			} else {
-				s.otherMessageRow(c, message, row.avatar, row.header)
+				bubble = s.otherMessageRow(c, message, row.avatar, row.header)
 			}
 		})
-		s.hoverToolbarOverlay(c, s.hoverKey(row, message), row.self, body)
+		s.hoverActionsOverlay(c, s.hoverKey(row, message), row.self, row.avatar, bubble, message.CreatedAt)
 		s.reactionRow(c, message.ID)
 	})
 }
@@ -331,47 +332,52 @@ func (s *messageListState) hoverKey(row displayRow, message coremodel.Message) s
 	return fmt.Sprintf("%s:%d:%d", s.chatID, message.Position, row.index)
 }
 
-// hoverToolbarOverlay 在气泡或工具条自身被悬停时，把悬停工具条画进窗口
-// 覆盖层并挂在 body 正下方（贴不下时 vendor 自动翻到上方），自身不占行
-// 布局——真机缺陷正是工具条进流使行高突变，虚拟列表按锚点重排导致消息
-// 跳动与新旧两帧叠影。指针从气泡移到工具条上时由 hoverKeep 保持可见；
-// 两者都移出时先整帧隐藏（保留节点，不与同帧对话框等覆盖层竞争指针与
-// 离场动画），下一帧再撤除。整条规则只依赖帧内 Hovered 读数，确定性、
-// 无定时器。
-func (s *messageListState) hoverToolbarOverlay(c *ui.Context, key string, self bool, body ui.Element) {
+// hoverActionsOverlay 在气泡或覆盖层自身（工具条/时间标签）被悬停时，
+// 把分段图标工具条（气泡侧旁垂直居中）与时间标签画进窗口覆盖层，自身
+// 不占行布局——真机缺陷正是工具条进流使行高突变，虚拟列表按锚点重排
+// 导致消息跳动与新旧两帧叠影。指针从气泡移到工具条或时间标签上时由
+// hoverKeep 保持可见；全部移出时先整帧隐藏（保留节点，不与同帧对话框
+// 等覆盖层竞争指针与离场动画），下一帧再撤除。整条规则只依赖帧内
+// Hovered 读数，确定性、无定时器。
+func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, first bool, bubble ui.Element, at time.Time) {
 	if s.Media != nil && s.Media.previewOpen {
-		// 对话框打开时不构建工具条：覆盖层药丸与模态同帧竞争指针会
-		// 吞掉对话框按钮的点击（真机与 headless 一致复现）。
+		// 对话框打开时不构建工具条：覆盖层与模态同帧竞争指针会吞掉
+		// 对话框按钮的点击（真机与 headless 一致复现）。
 		s.hoverKeep = ""
 		return
 	}
-	bodyHovered := body.Hovered()
-	if !bodyHovered && s.hoverKeep != key {
+	bubbleHovered := bubble.Hovered()
+	if !bubbleHovered && s.hoverKeep != key {
 		return
 	}
 	ui.Overlay(c, func() {
-		// 对齐沿用原工具条语义：他人消息药丸挂行右端，自己消息镜像
-		// 左端；上下贴合由 AttachTo 表达。
-		at, selfAt := ui.AnchorBottomEnd, ui.AnchorTopEnd
-		if self {
-			at, selfAt = ui.AnchorBottomStart, ui.AnchorTopStart
-		}
+		label := hoverTimeLabel(c, key, self, first, bubble, at)
 		bar := hoverToolbar(c)
-		bar.Key("hover-toolbar:" + key).Absolute().AttachTo(body, at, selfAt)
-		if bodyHovered || bar.Hovered() {
+		bar.Key("hover-toolbar:" + key)
+		if self {
+			// 自己消息：工具条在气泡左侧（官方无截图，镜像推断）。
+			bar.AttachTo(bubble, ui.AnchorLeft, ui.AnchorRight).MarginEnd(hoverGap)
+		} else {
+			// 他人消息：工具条在气泡右侧，AttachTo 侧锚点自带垂直居中。
+			bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
+		}
+		if bubbleHovered || bar.Hovered() || label.Hovered() {
 			s.hoverKeep = key
 			return
 		}
 		bar.Hidden(true)
+		label.Hidden(true)
 		s.hoverKeep = ""
 		c.Invalidate()
 	})
 }
 
 // otherMessageRow 渲染他人消息：头像 32 + 名字（组首）+ 左对齐气泡。
-// 内容列直接挂在定宽行下并按行宽上限收缩（≈详情区宽 − 96）。
-func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Message, avatar, header bool) {
+// 内容列直接挂在定宽行下并按行宽上限收缩（≈详情区宽 − 96）。返回气泡
+// 元素供悬停覆盖层锚定。
+func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Message, avatar, header bool) ui.Element {
 	sender := messageListSender(message)
+	var bubble ui.Element
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
 		if avatar {
 			avatarBoxWithURL(c, s.avatars, s.selfID, sender, message.SenderAvatar, DetailAvatarSize, true)
@@ -382,18 +388,21 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 			if header {
 				ui.Text(c, sender).FontSize(FontAux).TextColor(ui.Hex(ColorTextMuted))
 			}
-			s.bubbleBody(c, message, false)
+			bubble = s.bubbleBody(c, message, false)
 		})
 	})
+	return bubble
 }
 
 // selfMessageRow 渲染自己消息：右对齐气泡 + 头像在右 + 已读单勾左下外侧
-// （官方为纯图标无文字，iter-006 曾误加“已读”标签）。
-func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) {
+// （官方为纯图标无文字，iter-006 曾误加“已读”标签）。返回气泡元素供
+// 悬停覆盖层锚定。
+func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) ui.Element {
+	var bubble ui.Element
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Justify(ui.End).Children(func() {
 		ui.Icon(c, IconReadCheck).FontSize(14).TextColor(ui.Hex(ColorReadCheck))
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
-			s.bubbleBody(c, message, true)
+			bubble = s.bubbleBody(c, message, true)
 		})
 		if avatar {
 			name := strings.TrimSpace(s.selfName)
@@ -409,17 +418,19 @@ func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Messa
 			ui.Box(c).Size(DetailAvatarSize, DetailAvatarSize).Shrink(0)
 		}
 	})
+	return bubble
 }
 
 // bubbleBody 渲染气泡或消息卡片容器；宽度由外层内容列按行宽上限约束。
-func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, self bool) {
+// 返回容器元素供悬停覆盖层锚定。
+func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, self bool) ui.Element {
 	switch message.Kind {
 	case coremodel.MessageKindImage:
-		s.imageCard(c, message, self)
+		return s.imageCard(c, message, self)
 	case coremodel.MessageKindFile:
-		s.fileCard(c, message)
+		return s.fileCard(c, message)
 	default:
-		ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(self, message)).Children(func() {
+		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(self, message)).Children(func() {
 			if message.ParentID != "" {
 				quoteBar(c)
 			}
@@ -561,23 +572,6 @@ func quoteBar(c *ui.Context) {
 	})
 }
 
-// hoverToolbar 构建消息悬停工具条药丸：BgComposer 圆角药丸；仅引用入口
-// 可用，其余占位（需求 R5）。作为覆盖层普通子节点构建（可交互、指针不
-// 穿透），左右对齐由调用方以 AttachTo 锚点表达。
-func hoverToolbar(c *ui.Context) ui.Element {
-	return ui.Row(c).Gap(4).Padding(4, 8).Radius(14).Background(ui.Hex(ColorBgComposer)).Children(func() {
-		ui.Text(c, "点赞").FontSize(11).TextColor(ui.Hex(ColorTextMuted))
-		quote := ui.ButtonBase(c).Padding(2, 4).Radius(6).Center()
-		quote.Children(func() { ui.Text(c, "引用").FontSize(11).TextColor(ui.Hex(ColorTextPrimary)) })
-		if quote.Clicked() {
-			// 引用入口本轮仅可点；回复引用内容组装在后续迭代接入。
-		}
-		ui.Text(c, "转发").FontSize(11).TextColor(ui.Hex(ColorTextMuted))
-		ui.Text(c, "收藏").FontSize(11).TextColor(ui.Hex(ColorTextMuted))
-		ui.Text(c, "更多").FontSize(11).TextColor(ui.Hex(ColorTextMuted))
-	})
-}
-
 // reactionRow 渲染回应 pill（emoji + 名字）。
 func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 	if len(s.reactions) == 0 {
@@ -600,8 +594,8 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 // imageCard 渲染图片圆角卡：复用媒体缓存；自己消息容器 #133063。
 // 卡片取图片展示宽度 300 + 内缩 8 的定宽，保证媒体按钮几何确定，供
 // 懒加载视口判定使用。
-func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) {
-	ui.Column(c).Width(308).Radius(RadiusRow).Padding(4).Background(bubbleBackground(self, message)).Children(func() {
+func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {
+	return ui.Column(c).Width(308).Radius(RadiusRow).Padding(4).Background(bubbleBackground(self, message)).Children(func() {
 		if s.Media != nil {
 			s.Media.imageRow(c, message, s.Media.row(message))
 			return
@@ -611,8 +605,8 @@ func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, s
 }
 
 // fileCard 渲染文件附件卡（BgFileCard）；定宽 320，文件名超长省略。
-func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message) {
-	ui.Row(c).Width(320).Gap(10).Padding(10).Radius(RadiusRow).Background(ui.Hex(ColorBgFileCard)).AlignItems(ui.Center).Children(func() {
+func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message) ui.Element {
+	return ui.Row(c).Width(320).Gap(10).Padding(10).Radius(RadiusRow).Background(ui.Hex(ColorBgFileCard)).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
 			name := strings.TrimSpace(message.FileName)
 			if name == "" {

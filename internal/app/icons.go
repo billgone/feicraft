@@ -63,6 +63,14 @@ var (
 	// 单勾、外侧一圈细圆描边、无文字（captures/ui-iter006/official-read-mark.png）。
 	IconReadCheck = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
 	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
+
+	// 悬停工具条图标（对照官方截图 captures/ui-iter006/official-hover-*.png：
+	// 点赞/引用/转发/收藏/更多，24px 网格 1.8 描边自绘，几何近似）。
+	IconHoverLike    = iconSVG(`<path d="M7.5 10.5 V19.5"/><path d="M7.5 11 l3.1 -6 a1.9 1.9 0 0 1 3.5 1 l-0.9 3.5 h4.3 a2 2 0 0 1 2 2.4 l-1.1 5.2 a2 2 0 0 1 -2 1.4 H7.5"/>`)
+	IconHoverQuote   = iconSVG(`<path d="M4.5 8 a2.5 2.5 0 0 1 2.5 -2.5 h10 a2.5 2.5 0 0 1 2.5 2.5 v6 a2.5 2.5 0 0 1 -2.5 2.5 h-6.5 l-3.5 3 v-3 a2.5 2.5 0 0 1 -2.5 -2.5 z"/><path d="M9 11 v0.1"/><path d="M12 11 v0.1"/><path d="M15 11 v0.1"/>`)
+	IconHoverForward = iconSVG(`<path d="M5.5 19.5 v-4 a5.5 5.5 0 0 1 5.5 -5.5 h7"/><path d="M14.5 6.5 L18 9.9 l-3.5 3.4"/>`)
+	IconHoverMark    = iconSVG(`<rect x="4.5" y="5" width="15" height="14" rx="2.5"/><path d="M8.5 9.5 h7"/><path d="M8.5 13 h4.5"/>`)
+	IconHoverMore    = iconSVG(`<circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none"/>`)
 )
 
 // allIcons 汇集全部自绘图标，供锚定测试与渲染冒烟遍历。
@@ -104,5 +112,10 @@ func allIcons() map[string]*ui.SVG {
 		"compose.chevron":  IconChevronDown,
 		"status.readcheck": IconReadCheck,
 		"status.belloff":   IconBellOff,
+		"hover.like":       IconHoverLike,
+		"hover.quote":      IconHoverQuote,
+		"hover.forward":    IconHoverForward,
+		"hover.mark":       IconHoverMark,
+		"hover.more":       IconHoverMore,
 	}
 }
