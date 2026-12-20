@@ -111,7 +111,8 @@ func TestChatListSelectsChat(t *testing.T) {
 	})
 }
 
-// TestRailShowsDisabledPills 断言图标栏的激活药丸与置灰占位。
+// TestRailShowsDisabledPills 断言图标栏的激活药丸与置灰占位（iter-009 #8
+// 官方 10 枚集合后，占位代表改为第二枚"动态"；"待办"已移除）。
 func TestRailShowsDisabledPills(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
@@ -120,14 +121,14 @@ func TestRailShowsDisabledPills(t *testing.T) {
 	defer a.Controller().Close()
 	tester := newIter006Tester(t, a)
 	tester.Frame()
-	info, ok := tester.Access("待办")
+	info, ok := tester.Access("动态")
 	if !ok {
-		t.Fatalf("图标栏缺少待办占位: %v", tester.Texts())
+		t.Fatalf("图标栏缺少动态占位: %v", tester.Texts())
 	}
 	if !info.Disabled {
-		t.Fatal("待办图标应置灰不可点")
+		t.Fatal("动态图标应置灰不可点")
 	}
 	if rect := info.Bounds; rect.X < NavWidth+NavDividerWidth || rect.X+rect.W > NavWidth+NavDividerWidth+RailWidth {
-		t.Fatalf("待办图标不在图标栏内: %+v", rect)
+		t.Fatalf("动态图标不在图标栏内: %+v", rect)
 	}
 }

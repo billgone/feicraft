@@ -49,6 +49,8 @@ func TestThemeAnchorsSpecColors(t *testing.T) {
 		{"Danger", ColorDanger, "#FFB020"},
 		{"ReadCheck", ColorReadCheck, "#1FA18F"},
 		{"SendIdle", ColorSendIdle, "#525252"},
+		{"TabFile", ColorTabFile, "#FFB020"},
+		{"TabCloud", ColorTabCloud, "#3370FF"},
 	}
 	for _, tc := range cases {
 		if tc.have != tc.want {
@@ -216,6 +218,8 @@ func TestThemeAnchorsPalettesDiffer(t *testing.T) {
 		{"ReadCheck", darkPalette.ReadCheck, lightPalette.ReadCheck},
 		{"Accent", darkPalette.Accent, lightPalette.Accent},
 		{"Danger", darkPalette.Danger, lightPalette.Danger},
+		{"TabFile", darkPalette.TabFile, lightPalette.TabFile},
+		{"TabCloud", darkPalette.TabCloud, lightPalette.TabCloud},
 	}
 	for _, tc := range same {
 		if tc.dark != tc.light {

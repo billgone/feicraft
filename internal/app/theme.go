@@ -51,6 +51,12 @@ const (
 	ColorReadCheck      = "#1FA18F" // 已读单勾（实测，官方语义青绿保持）
 	ColorSendIdle       = "#525252" // 空输入发送纸飞机（实测）
 
+	// iter-009 M4 新增页签彩色小图标令牌（spec §1.2 TabFile/TabCloud，双主题
+	// 同值族：非文字图形件同 ReadCheck 处理；黄暂复用品牌橙值、蓝取品牌主色
+	// 同族，随官方取样校准——推断，官方黄文件夹/蓝云目测）。
+	ColorTabFile  = "#FFB020" // 详情页签"文件"黄色文件夹小图标
+	ColorTabCloud = "#3370FF" // 详情页签"云文档"蓝色云朵小图标（品牌主色同族）
+
 	// 消息悬停覆盖层（官方截图主色统计实测；iter-008 自 hover_actions.go 收编）。
 	ColorHoverBar     = "#1C1C1C" // 工具条底
 	ColorHoverLine    = "#2E2E2E" // 工具条边框
@@ -186,6 +192,8 @@ type palette struct {
 	ReadCheck       ui.Color
 	SendIdle        ui.Color
 	CodeKey         ui.Color
+	TabFile         ui.Color // 页签"文件"黄小图标（iter-009，双主题同值）
+	TabCloud        ui.Color // 页签"云文档"蓝小图标（iter-009，双主题同值）
 }
 
 // darkPalette 深色令牌表：全部由暗色常量构建（锚定测试保证与 spec 一致）。
@@ -224,6 +232,8 @@ var darkPalette = palette{
 	ReadCheck:       tokenColor(ColorReadCheck),
 	SendIdle:        tokenColor(ColorSendIdle),
 	CodeKey:         tokenColor(ColorCodeKey),
+	TabFile:         tokenColor(ColorTabFile),
+	TabCloud:        tokenColor(ColorTabCloud),
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
@@ -263,6 +273,8 @@ var lightPalette = palette{
 	ReadCheck:       tokenColor(ColorReadCheck),
 	SendIdle:        tokenColor(ColorLightSendIdle),
 	CodeKey:         tokenColor(ColorCodeKey),
+	TabFile:         tokenColor(ColorTabFile),
+	TabCloud:        tokenColor(ColorTabCloud),
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即

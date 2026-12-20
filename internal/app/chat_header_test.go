@@ -12,7 +12,8 @@ import (
 
 // iter-006 T5：详情头部与 composer 的 E2E（ui.Tester headless）。
 
-// TestChatHeaderRendersTitleMemberCountAndTabs 断言头部解剖与模块 tabs 占位。
+// TestChatHeaderRendersTitleMemberCountAndTabs 断言头部解剖与模块 tabs
+// （iter-009 #10/N-1 官方形态：页签 消息/文件/云文档/＋，工具 5 枚）。
 func TestChatHeaderRendersTitleMemberCountAndTabs(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
@@ -23,7 +24,7 @@ func TestChatHeaderRendersTitleMemberCountAndTabs(t *testing.T) {
 	tester := ui.NewTesterWith(func(c *ui.Context) { a.viewChatHeader(c, data) }, 660, 200,
 		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	for _, want := range []string{"研发群", "12", "全员", "消息", "任务", "云文档", "群公告", "Pin", "会话搜索", "音视频通话", "更多"} {
+	for _, want := range []string{"研发群", "12", "全员", "消息", "文件", "云文档", "＋", "会话搜索", "音视频通话", "添加成员", "会话日历", "更多"} {
 		if !tester.HasText(want) {
 			t.Fatalf("详情头部缺少 %q: %v", want, tester.Texts())
 		}
@@ -31,15 +32,17 @@ func TestChatHeaderRendersTitleMemberCountAndTabs(t *testing.T) {
 	if _, ok := tester.Access("消息"); !ok {
 		t.Fatal("模块 tabs 缺少激活的\"消息\"")
 	}
-	for _, name := range []string{"任务", "云文档", "群公告", "Pin", "会话搜索", "音视频通话"} {
+	for _, name := range []string{"文件", "云文档", "＋", "会话搜索", "音视频通话", "添加成员", "会话日历"} {
 		if info, ok := tester.Access(name); !ok || !info.Disabled {
 			t.Fatalf("占位模块 %q 应置灰不可点: ok=%v info=%+v", name, ok, info)
 		}
 	}
 }
 
-// TestChatHeaderMoreMenuActions 断言"更多"菜单内项目生效。
-func TestChatHeaderMoreMenuActions(t *testing.T) {
+// TestChatHeaderMoreMenuNoPanelByDefault 断言"更多"菜单官方形态（iter-009
+// N-3）：调试三项移除后本轮无会话功能项，菜单面板不渲染、"更多"点击无
+// 副作用（机制保留，空清单时直接不渲染面板）。
+func TestChatHeaderMoreMenuNoPanelByDefault(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -55,15 +58,11 @@ func TestChatHeaderMoreMenuActions(t *testing.T) {
 	if err := tester.Click("更多"); err != nil {
 		t.Fatalf("更多应可点: %v", err)
 	}
-	if !a.headerMoreOpen {
-		t.Fatal("点击更多后菜单未打开")
-	}
 	tester.Frame()
-	if !tester.HasText("退出登录") {
-		t.Fatalf("更多菜单缺少退出登录项: %v", tester.Texts())
-	}
-	if err := tester.Click("退出登录"); err != nil {
-		t.Fatalf("菜单内退出登录应可点: %v", err)
+	for _, gone := range []string{"退出登录", "连接", "断开连接"} {
+		if tester.HasText(gone) {
+			t.Fatalf("更多菜单不应含调试项 %q: %v", gone, tester.Texts())
+		}
 	}
 }
 

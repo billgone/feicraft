@@ -10,7 +10,9 @@ import (
 )
 
 // iter-006 T3：图标栏与会话列表换肤（需求 R4）。
-// 图标栏：24px 图标竖排、40×40 圆角 10 激活药丸，本轮仅"消息"可用。
+// 图标栏：24px 图标竖排、40×40 圆角 10 激活药丸；iter-009 #8 起为官方
+// 10 枚集合（消息/动态/旗标/@/邮箱/联系人/群组/云文档/便签/已完成），
+// 仅"消息"可点，其余置灰占位，无旗标徽标（非目标）。
 // 会话列表：行节距 68、头像 40 圆形、标题未读加粗、预览单行省略、右上时间、
 // 静音图标、选中行 #202C44 圆角 8。
 
@@ -20,18 +22,18 @@ type railItem struct {
 	icon *ui.SVG // 24px 自绘图标
 }
 
+// railItems 官方 10 枚集合与顺序（iter-009 #8，设计 §2.10；spec §5）。
 var railItems = []railItem{
-	{"待办", IconRailTodo},
 	{"消息", IconRailChat},
-	{"发现", IconRailDiscover},
+	{"动态", IconRailDiscover},
 	{"旗标", IconRailFlag},
 	{"@", IconRailAt},
-	{"视频号", IconRailVideo},
+	{"邮箱", IconRailMail},
 	{"联系人", IconRailPeople},
 	{"群组", IconRailGroup},
-	{"文档", IconRailDoc},
-	{"同步", IconRailSync},
-	{"勾选", IconRailCheck},
+	{"云文档", IconRailDoc},
+	{"便签", IconRailNote},
+	{"已完成", IconRailDone},
 }
 
 // chatListState 保存会话列表的可注入时钟，便于确定性测试。

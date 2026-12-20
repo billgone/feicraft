@@ -31,23 +31,32 @@ var (
 	IconPlus       = iconSVG(`<path d="M12 5 v14"/><path d="M5 12 h14"/>`)
 	IconSearch     = iconSVG(`<circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 L20 20"/>`)
 
-	// 图标栏图标（spec §5：待办/消息/发现/旗标/@/视频号/联系人/群组/文档/
-	// 同步/勾选）。
-	IconRailTodo     = iconSVG(`<path d="M5 6 a2 2 0 0 1 2 -2 h10 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 H7 a2 2 0 0 1 -2 -2 z"/><path d="M8.5 12 l2.5 2.5 L15.5 9.5"/>`)
+	// 图标栏图标（spec §5，iter-009 #8 官方 10 枚：消息/动态/旗标/@/邮箱/
+	// 联系人/群组/云文档/便签/已完成；待办/视频号/勾选移除，同步图形保留
+	// 用于文件卡云上传形状。"发现"重绘为"动态"圆形流形，"文档"重绘为带
+	// 云朵"云文档"，新增邮箱/便签/已完成）。
 	IconRailChat     = IconNavMessage
-	IconRailDiscover = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M14.8 9.2 l-1.8 4.2 -4.2 1.8 1.8 -4.2 z"/>`)
+	IconRailDiscover = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 12 a4.2 4.2 0 1 1 4.2 -4.2"/>`)
 	IconRailFlag     = iconSVG(`<path d="M6 4 v17"/><path d="M6 5 h11 l-2.5 3.5 L17 12 H6"/>`)
 	IconRailAt       = iconSVG(`<circle cx="12" cy="12" r="2.6"/><path d="M14.6 9.4 v4.4 a2.2 2.2 0 0 0 4.4 0 V12 a7 7 0 1 0 -2.8 5.6"/>`)
-	IconRailVideo    = iconSVG(`<path d="M3.5 7 a2 2 0 0 1 2 -2 h13 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-13 a2 2 0 0 1 -2 -2 z"/><path d="M10.5 9.2 L15 12 l-4.5 2.8 z"/>`)
+	IconRailMail     = iconSVG(`<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4.5 7.5 L12 13 L19.5 7.5"/>`)
 	IconRailPeople   = IconNavPeople
 	IconRailGroup    = iconSVG(`<circle cx="9" cy="8.5" r="3"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M4 19.5 a5 5 0 0 1 10 0"/><path d="M16 15.5 a4.2 4.2 0 0 1 4.5 4"/>`)
-	IconRailDoc      = IconNavDocs
+	IconRailDoc      = iconSVG(`<path d="M6.5 18.5 A4.3 4.3 0 0 1 7 10.6 A5.8 5.8 0 0 1 17.9 9.3 A3.7 3.7 0 0 1 17.5 18.5 z"/><path d="M9.2 12.6 h5.6"/><path d="M9.2 15.4 h3.6"/>`)
+	IconRailNote     = iconSVG(`<path d="M19.5 13.5 v-7.5 A1.5 1.5 0 0 0 18 4.5 H6 A1.5 1.5 0 0 0 4.5 6 v12 A1.5 1.5 0 0 0 6 19.5 h8 z"/><path d="M19.5 13.5 L14 19.5 v-6 z"/><path d="M8 8.5 h8"/><path d="M8 11.5 h5"/>`)
+	IconRailDone     = iconSVG(`<circle cx="12" cy="12" r="8.5"/><path d="M8 12.5 l2.8 2.8 L16.3 9.5"/>`)
 	IconRailSync     = iconSVG(`<path d="M6 8.5 a6.5 6.5 0 0 1 11.5 -1.5"/><path d="M17.5 3.5 V7 H14"/><path d="M18 15.5 a6.5 6.5 0 0 1 -11.5 1.5"/><path d="M6.5 20.5 V17 H10"/>`)
-	IconRailCheck    = iconSVG(`<path d="M5 12.5 l4.5 4.5 L19 7.5"/>`)
 
-	// 详情头部工具图标（spec §5：搜索/视频/加人/日历/…）。
-	IconToolAdd  = iconSVG(`<circle cx="10" cy="8.5" r="3"/><path d="M4.5 19 a5.5 5.5 0 0 1 11 0"/><path d="M17.5 8 v6"/><path d="M14.5 11 h6"/>`)
-	IconToolMore = iconSVG(`<circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/>`)
+	// 详情头部工具图标（spec §5，iter-009 N-1 补齐 5 枚：搜索/音视频/
+	// 添加成员/日历·叠加当天日期/…）。
+	IconAddMember    = iconSVG(`<circle cx="9.5" cy="8.5" r="3.2"/><path d="M4 19.5 a5.5 5.5 0 0 1 11 0"/><path d="M18 8.5 v5"/><path d="M15.5 11 h5"/>`)
+	IconToolCalendar = iconSVG(`<rect x="4" y="5.5" width="16" height="14" rx="2"/><path d="M8 3.5 v3.5"/><path d="M16 3.5 v3.5"/><path d="M4 10 h16"/>`)
+	IconToolMore     = iconSVG(`<circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/>`)
+
+	// 详情页签小图标（spec §5，iter-009 #10 静态骨架：文件=黄文件夹、
+	// 云文档=蓝云朵，颜色经 theme.go TabFile/TabCloud 注入）。
+	IconTabFile  = iconSVG(`<path d="M3.5 7 a2 2 0 0 1 2 -2 h4.2 l2 2.4 h6.8 a2 2 0 0 1 2 2 V16.5 a2 2 0 0 1 -2 2 h-13 a2 2 0 0 1 -2 -2 z"/>`)
+	IconTabCloud = iconSVG(`<path d="M6.8 17.5 A4 4 0 0 1 7.2 10.3 A5.2 5.2 0 0 1 17 9.2 A3.4 3.4 0 0 1 16.7 17.5 z"/>`)
 
 	// Composer 图标（spec §5：Aa/表情/@/截图/⊕/展开/发送/下拉箭头）。
 	IconComposeFont   = iconSVG(`<path d="M6.5 17 L10 7.5 L13.5 17"/><path d="M7.8 13.8 h4.4"/><path d="M17 17 c-1.3 0 -2.3 -0.9 -2.3 -2.2 s1 -2.2 2.3 -2.2 s2.3 0.9 2.3 2.2 V17"/>`)
@@ -94,19 +103,22 @@ func allIcons() map[string]*ui.SVG {
 		"nav.approve":      IconNavApprove,
 		"nav.plus":         IconPlus,
 		"nav.search":       IconSearch,
-		"rail.todo":        IconRailTodo,
 		"rail.chat":        IconRailChat,
 		"rail.discover":    IconRailDiscover,
 		"rail.flag":        IconRailFlag,
 		"rail.at":          IconRailAt,
-		"rail.video":       IconRailVideo,
+		"rail.mail":        IconRailMail,
 		"rail.people":      IconRailPeople,
 		"rail.group":       IconRailGroup,
 		"rail.doc":         IconRailDoc,
-		"rail.sync":        IconRailSync,
-		"rail.check":       IconRailCheck,
-		"tool.add":         IconToolAdd,
+		"rail.note":        IconRailNote,
+		"rail.done":        IconRailDone,
+		"file.cloudsync":   IconRailSync,
+		"tool.addmember":   IconAddMember,
+		"tool.calendar":    IconToolCalendar,
 		"tool.more":        IconToolMore,
+		"tab.file":         IconTabFile,
+		"tab.cloud":        IconTabCloud,
 		"compose.font":     IconComposeFont,
 		"compose.emoji":    IconComposeEmoji,
 		"compose.at":       IconComposeAt,
