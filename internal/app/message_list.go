@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -33,7 +34,7 @@ type displayRow struct {
 	self      bool
 }
 
-// messageListDateText 日期分隔文案（spec §4）：同年 M月D日、跨年
+// messageListDateText 绝对日期文案（spec §4）：同年 M月D日、跨年
 // YYYY年M月D日。
 func messageListDateText(now, at time.Time) string {
 	if at.IsZero() {
@@ -46,9 +47,53 @@ func messageListDateText(now, at time.Time) string {
 	return fmt.Sprintf("%d年%d月%d日", local.Year(), int(local.Month()), local.Day())
 }
 
+// messageListWeekdayNames 是星期X 档的星期名，下标对应 time.Weekday
+// （Sunday=0 … Saturday=6，spec §4：周一…周日）。
+var messageListWeekdayNames = [...]string{"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"}
+
+// messageListDayDiff 返回 at 相对 now 的本地日历日差（今天 − 消息日）：
+// 同日 0、昨天 1。两端各取当地正午再按 24h 四舍五入，规避夏令时造成的
+// 23/25 小时天；判定基于日历日而非 24h 差值近似（spec §4）。
+func messageListDayDiff(now, at time.Time) int {
+	loc := now.Location()
+	local := at.In(loc)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, loc).UTC()
+	day := time.Date(local.Year(), local.Month(), local.Day(), 12, 0, 0, 0, loc).UTC()
+	return int(math.Round(today.Sub(day).Hours() / 24))
+}
+
+// messageListSameNaturalWeek 判断两时刻是否同一自然周（周一为首日）且同一
+// 日历年；跨年即视为不同周，走绝对日期分支（spec §4）。
+func messageListSameNaturalWeek(a, b time.Time) bool {
+	aw, awy := a.ISOWeek()
+	bw, bwy := b.ISOWeek()
+	return aw == bw && awy == bwy && a.Year() == b.Year()
+}
+
+// messageListRelativeDateText 消息流日期分隔四级文案（spec §4，AC-7）：
+// 今天/昨天/同一自然周内星期X/更早绝对日期。now 由调用方注入（生产为
+// time.Now，测试注入固定时钟），换算统一到 now 的时区。
+func messageListRelativeDateText(at, now time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	local := at.In(now.Location())
+	switch d := messageListDayDiff(now, local); {
+	case d == 0:
+		return "今天"
+	case d == 1:
+		return "昨天"
+	case d >= 2 && d <= 7 && messageListSameNaturalWeek(local, now):
+		return messageListWeekdayNames[int(local.Weekday())]
+	default:
+		return messageListDateText(now, at)
+	}
+}
+
 // buildDisplayRows 生成消息流行模型：日期分隔行 + 消息行（组首与 self 标记）。
-// 无 CreatedAt 的消息不产生分隔行，行序与消息切片一一对应。
-func buildDisplayRows(messages []coremodel.Message, selfID string) []displayRow {
+// 无 CreatedAt 的消息不产生分隔行，行序与消息切片一一对应；now 为注入时钟
+// （相对日期分隔文案的判定基准）。
+func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time) []displayRow {
 	rows := make([]displayRow, 0, len(messages)+4)
 	var lastDate time.Time
 	lastSender := ""
@@ -62,7 +107,7 @@ func buildDisplayRows(messages []coremodel.Message, selfID string) []displayRow 
 	for i, message := range messages {
 		if !message.CreatedAt.IsZero() {
 			if lastDate.IsZero() || !sameDay(message.CreatedAt, lastDate) {
-				rows = append(rows, displayRow{separator: true, dateText: messageListDateText(message.CreatedAt, message.CreatedAt)})
+				rows = append(rows, displayRow{separator: true, dateText: messageListRelativeDateText(message.CreatedAt, now)})
 				started = false
 			}
 			lastDate = message.CreatedAt
@@ -70,9 +115,13 @@ func buildDisplayRows(messages []coremodel.Message, selfID string) []displayRow 
 		self := selfID != "" && message.SenderID == selfID
 		isSystem := message.Kind == coremodel.MessageKindSystem
 		groupStart := !isSystem && (!started || message.SenderID != lastSender || self != lastSelf)
+		// #11（AC-6）：P2P 会话对方消息不渲染名字标签（官方"头像+气泡"，
+		// 头像保留）；群聊与话题群维持组首名字。未知会话形态（旧夹具/旧
+		// 数据）回退群聊行为，既有钉住用例不回退。
+		isGroupChat := message.ChatType != coremodel.ChatTypeP2P
 		rows = append(rows, displayRow{
 			index: i, avatar: groupStart, self: self,
-			header: groupStart && !self,
+			header: groupStart && !self && isGroupChat,
 		})
 		started = true
 		lastSender, lastSelf = message.SenderID, self
@@ -86,6 +135,9 @@ type messageListState struct {
 	list     ui.ListState
 	chatID   string
 	revealID string
+	// Now 返回当前时间（相对日期分隔文案的判定基准）；nil 使用 time.Now，
+	// 测试注入固定时钟保证确定性。
+	Now func() time.Time
 	// selfID 是当前账号 ID，用于区分自己与他人气泡；每次渲染前由视图写入。
 	selfID   string
 	selfName string
@@ -111,6 +163,22 @@ type messageListState struct {
 	labelRebuildNn int
 	labelRows      []displayRow
 	labelSelfID    string
+	// labelNowDay 记录标签缓存构建时的本地日历日键（YYYYMMDD）：相对日期
+	// 分隔文案（今天/昨天）随时间推移而变化，跨天后必须重建缓存。
+	labelNowDay int
+}
+
+// clock 返回当前时间；未注入时使用 time.Now。
+func (s *messageListState) clock() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// messageListDayKey 把时刻压缩成本地日历日键，用于跨天缓存失效判定。
+func messageListDayKey(at time.Time) int {
+	return at.Year()*10000 + int(at.Month())*100 + at.Day()
 }
 
 // labelRebuilds 返回标签缓存重建次数，供确定性测试观察。
@@ -186,12 +254,15 @@ func (s *messageListState) revealMessage(chatID, messageID string) {
 	s.reset(chatID)
 }
 
-// cachedModel 返回无障碍摘要与行模型缓存；指纹或 selfID 变化时重建。
+// cachedModel 返回无障碍摘要与行模型缓存；指纹、selfID 或本地日历日变化时
+// 重建（相对日期分隔文案跨天要刷新）。
 func (s *messageListState) cachedModel(messages []coremodel.Message) (string, []displayRow) {
 	print := messageListFingerprint(messages)
+	now := s.clock()
+	nowDay := messageListDayKey(now)
 	s.labelMu.Lock()
 	defer s.labelMu.Unlock()
-	if s.labelPrint == print && s.labelTexts != nil && s.labelSelfID == s.selfID {
+	if s.labelPrint == print && s.labelTexts != nil && s.labelSelfID == s.selfID && s.labelNowDay == nowDay {
 		return s.labelSummary, s.labelRows
 	}
 	labels := make([]string, len(messages))
@@ -199,12 +270,13 @@ func (s *messageListState) cachedModel(messages []coremodel.Message) (string, []
 		labels[i] = messageListLabel(messages[i])
 	}
 	summary := strings.Join(labels, "\n")
-	rows := buildDisplayRows(messages, s.selfID)
+	rows := buildDisplayRows(messages, s.selfID, now)
 	s.labelTexts = labels
 	s.labelSummary = summary
 	s.labelPrint = print
 	s.labelRows = rows
 	s.labelSelfID = s.selfID
+	s.labelNowDay = nowDay
 	s.labelRebuildNn++
 	return summary, rows
 }
@@ -623,6 +695,20 @@ func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message) ui
 	})
 }
 
+// messageFilePreviewText FILE 消息的"[文件]"占位派生（N-2，AC-8）：文件名
+// 可得时 "[文件]"+文件名（无空格、无大小，与官方列表预览一致），否则回退
+// "[文件]"。优先模型 FileName；缺失时回提 wire 解码文本（"[文件]"+名字
+// 形式）中的名字——列表预览与消息体占位共用 wire 的同一解析。
+func messageFilePreviewText(message coremodel.Message) string {
+	if name := strings.TrimSpace(message.FileName); name != "" {
+		return "[文件]" + name
+	}
+	if name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(message.Text), "[文件]")); name != "" {
+		return "[文件]" + name
+	}
+	return "[文件]"
+}
+
 func messageListSender(message coremodel.Message) string {
 	if name := strings.TrimSpace(message.SenderName); name != "" {
 		return name
@@ -635,12 +721,7 @@ func messageListBody(message coremodel.Message) string {
 	case coremodel.MessageKindImage:
 		return "[图片]"
 	case coremodel.MessageKindFile:
-		body := "[文件]"
-		if name := strings.TrimSpace(message.FileName); name != "" {
-			body += " " + name
-		}
-		body += " (" + messageFileSize(message.FileSize) + ")"
-		return body
+		return messageFilePreviewText(message)
 	case coremodel.MessageKindAudio:
 		return messageListPlaceholder("语音", message.Duration)
 	case coremodel.MessageKindVideo:

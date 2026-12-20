@@ -452,7 +452,10 @@ func decodeMessageText(m *pbentities.Message) (string, error) {
 	case pbentities.Message_IMAGE:
 		return placeholderImage, nil
 	case pbentities.Message_FILE:
-		return placeholderFile, nil
+		// N-2（AC-8）：文件名可解时占位带文件名（"[文件]"+名字，无空格，
+		// 与官方列表预览一致）；解不开回退固定占位。列表预览（lastMessage
+		// 消费 Text）与消息体占位共用本函数输出。
+		return placeholderFile + decodeFileContentName(m.GetContent()), nil
 	case pbentities.Message_AUDIO:
 		return placeholderAudio, nil
 	case pbentities.Message_MEDIA:
@@ -469,6 +472,16 @@ func decodeMessageText(m *pbentities.Message) (string, error) {
 		// 占位，不误报为文本。
 		return placeholderUnkown, nil
 	}
+}
+
+// decodeFileContentName 尝试从 FILE 消息 content 解出文件名
+// （FileContent.name=2）：解不开或无名字返回空串，由调用方回退占位。
+func decodeFileContentName(b []byte) string {
+	var content pbentities.FileContent
+	if err := goproto.Unmarshal(b, &content); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(content.GetName())
 }
 
 // decodePostContent 解 PostContent（title=1、rich_text=6）：标题与富文本

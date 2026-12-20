@@ -44,10 +44,11 @@ func TestMessageListDateText(t *testing.T) {
 	}
 }
 
-// TestBuildDisplayRows 断言发送者分组标记与日期分隔行生成。
+// TestBuildDisplayRows 断言发送者分组标记与日期分隔行生成（iter-009 #12
+// 起分隔文案为注入时钟的四级相对词：昨天/今天）。
 func TestBuildDisplayRows(t *testing.T) {
 	messages := bubbleMessages()
-	rows := buildDisplayRows(messages, "ou_me")
+	rows := buildDisplayRows(messages, "ou_me", bubbleNow)
 	var separators []string
 	var headers []string
 	for _, row := range rows {
@@ -59,7 +60,7 @@ func TestBuildDisplayRows(t *testing.T) {
 			headers = append(headers, messages[row.index].SenderName)
 		}
 	}
-	if len(separators) != 2 || separators[0] != "12月18日" || separators[1] != "12月19日" {
+	if len(separators) != 2 || separators[0] != "昨天" || separators[1] != "今天" {
 		t.Fatalf("日期分隔行错误: %v", separators)
 	}
 	// 组首条：张三(d1、d2 跨分隔后重新分组)、李四(d3)；自己消息不显示名字。
@@ -77,15 +78,15 @@ func TestBuildDisplayRows(t *testing.T) {
 	}
 }
 
-// TestMessageListBubbleLayout 断言气泡布局：日期分隔、组首名字一次、
-// 自己消息已读单勾（无文字标签）与无名。
+// TestMessageListBubbleLayout 断言气泡布局：日期分隔（相对词）、组首名字
+// 一次、自己消息已读单勾（无文字标签）与无名。
 func TestMessageListBubbleLayout(t *testing.T) {
 	messages := bubbleMessages()
-	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me", Now: func() time.Time { return bubbleNow }}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
 		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	for _, want := range []string{"12月18日", "12月19日", "张三: 早上好", "张三: 吃了吗", "李四: 吃饭去", "李四: 走吧"} {
+	for _, want := range []string{"昨天", "今天", "张三: 早上好", "张三: 吃了吗", "李四: 吃饭去", "李四: 走吧"} {
 		if !tester.HasText(want) {
 			t.Fatalf("消息流缺少 %q: %v", want, tester.Texts())
 		}

@@ -192,6 +192,46 @@ func TestMessageFromMessageDecodesNonTextPlaceholders(t *testing.T) {
 	}
 }
 
+// iter-009 N-2（AC-8）：FILE 消息 content 可解出文件名时，占位文本带文件名
+// （"[文件]文件名"，无空格）；解不出回退 "[文件]"。文件名来自
+// FileContent.name=2，纯函数路径，不依赖控制器。
+func TestMessageFromMessageDecodesFileNameForFileMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content func(t *testing.T) []byte
+		want    string
+	}{
+		{"文件名可解", func(t *testing.T) []byte {
+			return mustMarshal(t, &pbentities.FileContent{Name: goproto.String("admin-xinai-需求.md")})
+		}, "[文件]admin-xinai-需求.md"},
+		{"文件名去空白", func(t *testing.T) []byte {
+			return mustMarshal(t, &pbentities.FileContent{Name: goproto.String("  方案.pdf  ")})
+		}, "[文件]方案.pdf"},
+		{"无名回退占位", func(t *testing.T) []byte {
+			return mustMarshal(t, &pbentities.FileContent{Key: goproto.String("file_key_1")})
+		}, "[文件]"},
+		{"坏形内容回退占位", func(*testing.T) []byte { return []byte{0xff} }, "[文件]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &pbentities.Message{
+				Id:       goproto.String("om_file"),
+				Type:     pbentities.Message_FILE.Enum(),
+				FromId:   goproto.String("ou_peer"),
+				Content:  tc.content(t),
+				ChatId:   goproto.String("oc_group"),
+				ChatType: pbentities.Message_GROUP.Enum(),
+			}
+			got, ok, err := MessageFromMessage("om_file", m, false)
+			if err != nil || !ok {
+				t.Fatalf("MessageFromMessage ok=%v err=%v", ok, err)
+			}
+			if got.Text != tc.want {
+				t.Fatalf("文件占位文本 = %q, want %q", got.Text, tc.want)
+			}
+		})
+	}
+}
+
 // 群聊富文本里的 AT/锚点叶子必须计入纯文本提取（@某人显示为属性内容）。
 func TestDecodeRichTextIncludesAtAndAnchorLeaves(t *testing.T) {
 	rich := &pbentities.RichText{

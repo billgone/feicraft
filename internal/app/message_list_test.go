@@ -34,7 +34,7 @@ func TestMessageListRendersTextAndPlaceholderRows(t *testing.T) {
 	})
 	tester.UseScreenReader()
 	tester.Frame()
-	for _, want := range []string{"张三: 你好", "ou_2: [图片]", "李四: [文件] 方案.pdf", "ou_3: [语音] 12秒", "ou_4: [卡片] 周会纪要", "你已加入群聊"} {
+	for _, want := range []string{"张三: 你好", "ou_2: [图片]", "李四: [文件]方案.pdf", "ou_3: [语音] 12秒", "ou_4: [卡片] 周会纪要", "你已加入群聊"} {
 		if !tester.HasText(want) {
 			t.Fatalf("消息列表缺少 %q: %v", want, tester.Texts())
 		}
