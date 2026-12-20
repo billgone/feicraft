@@ -705,6 +705,12 @@ func ChatInfosFromChats(chats map[string]*pbentities.Chat) []model.ChatInfo {
 			// 单聊（P2P）的名字常为空，owner_id 是对端用户 id，供控制器经
 			// cmd 46 用户解析补名（R1/T8）。
 			OwnerID: chat.GetOwnerId(),
+			// iter-009 M5 徽标接线（#2/#5）：两个全员群候选字段的原始观察值
+			// 透传，由控制器记入 Debug 日志留真机证据；徽标按固化形状派生。
+			GroupTypeTenant: chatGroupTypeTenant(chat),
+			IsTenant:        chat.GetIsTenant(),
+			AllMembers:      entryIsAllMembers(chat),
+			Muted:           entryIsMuted(chat),
 		}
 		if info.ID == "" {
 			info.ID = id
@@ -720,6 +726,32 @@ func ChatInfosFromChats(chats map[string]*pbentities.Chat) []model.ChatInfo {
 		infos = append(infos, info)
 	}
 	return infos
+}
+
+// chatGroupTypeTenant 返回 cmd 64 Chat.GroupType（field 138）中 TENANT=6 的
+// 观察值；map 或键缺失均按 false 处理。
+func chatGroupTypeTenant(chat *pbentities.Chat) bool {
+	if chat == nil {
+		return false
+	}
+	return chat.GetGroupType()[int32(pbentities.GroupType_TENANT)]
+}
+
+// entryIsAllMembers 是全员徽标的固化形状映射（iter-009 #2，AC-2，设计
+// §2.2）：GroupType[TENANT=6]==true 视为租户全员群（显式枚举表达，语义窄
+// 于 IsTenant）；仅 IsTenant=true 不派生。推断置信度：两候选字段的观察值经
+// ChatInfo 透传、控制器记 Debug 日志，待真机复验后固化；如需切换形状只改
+// 本函数与对应 UT。
+func entryIsAllMembers(chat *pbentities.Chat) bool {
+	return chatGroupTypeTenant(chat)
+}
+
+// entryIsMuted 是免打扰徽标的固化形状映射（iter-009 #5，AC-3）：cmd 64
+// Chat.IsRemind（field 27，缺省 true）为 false 即免打扰；缺省按非静音处理
+// （GetIsRemind 对缺席指针返回 proto 默认 true）。推断置信度：IsRemind 语义
+// 与 UserAutoMuteSetting(150) 的组合待真机复验。
+func entryIsMuted(chat *pbentities.Chat) bool {
+	return !chat.GetIsRemind()
 }
 
 // ParsePutMessageResponse 用生成类型解码 cmd 5 响应，返回服务端确认的

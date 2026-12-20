@@ -112,3 +112,91 @@ func TestChatInfosFromChatsCarriesOwnerID(t *testing.T) {
 		t.Fatalf("owner_id 未映射进会话概要: %#v", infos)
 	}
 }
+
+// iter-009 M5（#2 全员徽标接线，AC-2）：按设计 §2.2 固化形状，经真实
+// cmd 64 信封编解码锚定——GroupType（field 138）携带 TENANT=6 的群派生
+// AllMembers=true；仅 IsTenant（field 42）=true 不派生（语义疑为租户属性）。
+// 两个候选字段的原始观察值必须透传进 ChatInfo，供控制器记入 Debug 日志
+// 为真机复验保留证据。
+func TestChatInfosFromChatsMapsAllMembersBadge(t *testing.T) {
+	resp := &pbchats.PullChatsByIdsResponse{
+		Chats: map[string]*pbentities.Chat{
+			"oc_tenant": {
+				Id:        goproto.String("oc_tenant"),
+				Name:      goproto.String("上海全员群"),
+				Type:      pbentities.Chat_GROUP.Enum(),
+				GroupType: map[int32]bool{int32(pbentities.GroupType_TENANT): true},
+			},
+			"oc_flag_only": {
+				Id:       goproto.String("oc_flag_only"),
+				Name:     goproto.String("租户属性群"),
+				Type:     pbentities.Chat_GROUP.Enum(),
+				IsTenant: goproto.Bool(true),
+			},
+			"oc_plain": {
+				Id:        goproto.String("oc_plain"),
+				Name:      goproto.String("普通群"),
+				Type:      pbentities.Chat_GROUP.Enum(),
+				GroupType: map[int32]bool{int32(pbentities.GroupType_PUBLIC): true},
+				IsTenant:  goproto.Bool(true),
+			},
+		},
+	}
+	payload, err := goproto.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := MarshalPacket(Packet{PayloadType: PayloadPB, Command: CommandPullChatsByIds, Payload: payload})
+	infos, err := ParsePullChatsByIdsResponse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]model.ChatInfo{}
+	for _, info := range infos {
+		byID[info.ID] = info
+	}
+	tenant := byID["oc_tenant"]
+	if !tenant.AllMembers || !tenant.GroupTypeTenant {
+		t.Fatalf("GroupType[TENANT] 群应按固化形状派生全员徽标: %+v", tenant)
+	}
+	if tenant.IsTenant {
+		t.Fatalf("未携带 is_tenant 的群观察值应为 false: %+v", tenant)
+	}
+	flagOnly := byID["oc_flag_only"]
+	if flagOnly.AllMembers || flagOnly.GroupTypeTenant {
+		t.Fatalf("仅 is_tenant=true 不按固化形状派生全员徽标: %+v", flagOnly)
+	}
+	if !flagOnly.IsTenant {
+		t.Fatalf("is_tenant 观察值未透传: %+v", flagOnly)
+	}
+	plain := byID["oc_plain"]
+	if plain.AllMembers || plain.GroupTypeTenant {
+		t.Fatalf("非 TENANT 群不应派生全员徽标: %+v", plain)
+	}
+	if !plain.IsTenant {
+		t.Fatalf("is_tenant 观察值未透传: %+v", plain)
+	}
+}
+
+// iter-009 M5（#5 静音徽标接线，AC-3）：cmd 64 Chat.IsRemind（field 27，
+// 缺省 true）为 false 即免打扰；缺省与 true 都按非静音处理。
+func TestChatInfosFromChatsMapsMutedBadge(t *testing.T) {
+	infos := ChatInfosFromChats(map[string]*pbentities.Chat{
+		"oc_muted":   {Id: goproto.String("oc_muted"), IsRemind: goproto.Bool(false)},
+		"oc_loud":    {Id: goproto.String("oc_loud"), IsRemind: goproto.Bool(true)},
+		"oc_default": {Id: goproto.String("oc_default")},
+	})
+	byID := map[string]model.ChatInfo{}
+	for _, info := range infos {
+		byID[info.ID] = info
+	}
+	if !byID["oc_muted"].Muted {
+		t.Fatalf("IsRemind=false 应派生免打扰: %+v", byID["oc_muted"])
+	}
+	if byID["oc_loud"].Muted {
+		t.Fatalf("IsRemind=true 不派生免打扰: %+v", byID["oc_loud"])
+	}
+	if byID["oc_default"].Muted {
+		t.Fatalf("IsRemind 缺省（默认 true）不派生免打扰: %+v", byID["oc_default"])
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	"github.com/qiangyt/FeiCraft/internal/logging"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	"github.com/qiangyt/FeiCraft/internal/store"
 )
 
@@ -114,8 +115,10 @@ type ChatEntry struct {
 	LastActive time.Time
 	// MemberCount 是群成员数（派生展示字段，cmd 64 解析后填充；0 表示未知）。
 	MemberCount int32
-	// Muted/Bot/AllMembers 是行徽标的派生展示字段；当前协议层尚未提供
-	// 静音、机器人与全员群标记，恒为 false，仅预留渲染路径。
+	// Muted/Bot/AllMembers 是行徽标的派生展示字段（iter-009 M5 已接线）：
+	// Muted 来自 cmd 64 IsRemind=false（缺省 true=非静音）；Bot 来自 cmd 46
+	// 资料 Type==BOT（群内成员与 P2P 对端）；AllMembers 按固化形状取 cmd 64
+	// GroupType[TENANT]。三项均为推断置信度，待真机复验固化。
 	Muted      bool
 	Bot        bool
 	AllMembers bool
@@ -152,6 +155,13 @@ type chatRecord struct {
 	tailKind       coremodel.MessageKind
 	// memberCount 是 cmd 64 解析出的群成员数（派生展示字段）。
 	memberCount int32
+	// bot/allMembers/muted 是行徽标的协议接线状态（iter-009 M5）：bot 由
+	// cmd 46 资料 Type==BOT 派生（成员入库与 P2P 对端链路时单向置位）；
+	// allMembers/muted 由 cmd 64 会话概要透传（GroupType[TENANT] 固化形状 /
+	// IsRemind=false）。派生字段不落库，会话注册表重置时随项清空。
+	bot        bool
+	allMembers bool
+	muted      bool
 	// hasEarlier 表示数据库中存在当前显示窗口之前的游标。
 	hasEarlier bool
 	// historyBefore 是独立于展示窗口的数据库分页游标，避免满 200 条时重复取同一页。
@@ -338,6 +348,7 @@ func (c *Controller) commitLocked() {
 		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
+			Bot: rec.bot, AllMembers: rec.allMembers, Muted: rec.muted,
 			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -564,11 +575,14 @@ func (c *Controller) resolveChat(id string, client Client, accountID string, gen
 	infos, err := client.PullChats(c.ctx, []string{id})
 	name := ""
 	var memberCount int32
+	var resolved coremodel.ChatInfo
+	hasResolved := false
 	if err == nil {
 		for _, info := range infos {
 			if info.ID == id {
 				name = strings.TrimSpace(info.Name)
 				memberCount = info.MemberCount
+				resolved, hasResolved = info, true
 			}
 		}
 	}
@@ -582,11 +596,17 @@ func (c *Controller) resolveChat(id string, client Client, accountID string, gen
 	if err == nil && current {
 		// 名称解析成功即缓存（空名也缓存，回退显示 id），避免重复拉取。
 		c.resolvedNames[id] = name
-		if rec, ok := c.chats[id]; ok {
+		rec := c.chats[id]
+		if rec != nil {
 			if name != "" {
 				rec.name = name
 			}
 			rec.memberCount = memberCount
+		}
+		// iter-009 M5：徽标派生字段（全员/静音）随概要入库；候选字段观察值
+		// 记 Debug 日志留真机证据。
+		if hasResolved {
+			c.applyChatBadgesLocked(id, resolved, rec)
 		}
 		c.commitLocked()
 	}
@@ -681,6 +701,9 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 						// 库把单聊写成 Group(2) 后自锁，单聊对端补名（cmd 46）
 						// 永不触发，列表行只能显示数字 id。
 						rec.chatType = chatType
+						// iter-009 M5：徽标派生字段（全员/静音）随概要入库；
+						// 候选字段观察值记 Debug 日志留真机证据。
+						c.applyChatBadgesLocked(id, info, rec)
 					}
 					if info.ID == id {
 						// 空名会话也要把修正后的 chatType 落库（自愈历史坏数
@@ -704,6 +727,12 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	for _, id := range pending {
 		delete(c.resolving, id)
 	}
+	// iter-009 M5 适配：对端补名候选取注册表全部会话而非仅本批 pending——
+	// 实时消息路径的按需解析（resolveChat）可能已把单聊空名缓存进
+	// resolvedNames，pending 之外的单聊同样要走 owner→cmd 46 链路，否则其
+	// 对端资料（名字与机器人徽标数据源）永不解析。resolveP2PPeerNames 内部
+	// 按已解析名/会话形态/防重标记过滤，集合扩大不产生重复请求。
+	registered := append([]string(nil), c.chatOrder...)
 	c.mu.Unlock()
 	if len(updates) > 0 && c.store != nil && c.ctx.Err() == nil {
 		for _, update := range updates {
@@ -715,7 +744,7 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	}
 	// R1/T8：cmd 64 对单聊返回的名字为空（单聊名在对端用户资料）。对空名
 	// 单聊取对端用户 id 经 cmd 46 补名；仍拿不到保持显示 id。
-	c.resolveP2PPeerNames(client, accountID, generation, allInfos, pending)
+	c.resolveP2PPeerNames(client, accountID, generation, allInfos, registered)
 }
 
 // chatTypeOfInfo 从 cmd 64 的会话概要派生会话形态；未知形态回退 P2P。
@@ -727,6 +756,45 @@ func chatTypeOfInfo(info coremodel.ChatInfo) coremodel.ChatType {
 		return coremodel.ChatTypeGroup
 	default:
 		return coremodel.ChatTypeP2P
+	}
+}
+
+// entryIsBot 是机器人徽标的纯映射（iter-009 #1，AC-1，设计 §2.1）：cmd 46
+// 资料 Chatter.Type==ChatterType_BOT(2) 视为机器人；USER/UNKNOWN/AI 等一律
+// 非机器人。推断置信度：徽标行与 Type 的对应关系待真机复验。
+func entryIsBot(profileType pbentities.ChatterType) bool {
+	return profileType == pbentities.ChatterType_BOT
+}
+
+// applyChatBadgesLocked 把 cmd 64 会话概要的徽标派生字段写入会话登记项
+// （iter-009 #2/#5，AC-2/AC-3）。全员徽标两个候选字段（GroupType[TENANT]/
+// IsTenant）的观察值与派生结果记入 Debug 日志，为真机复验固化映射形状保留
+// 证据（设计 §2.2）；静音按 IsRemind=false（缺省 true=非静音）。调用方必须
+// 持有 c.mu。
+func (c *Controller) applyChatBadgesLocked(chatID string, info coremodel.ChatInfo, rec *chatRecord) {
+	c.logger.Debug("会话徽标字段观察", "chat_id", chatID,
+		"group_type_tenant", info.GroupTypeTenant, "is_tenant", info.IsTenant,
+		"all_members", info.AllMembers, "muted", info.Muted)
+	if rec == nil {
+		return
+	}
+	rec.allMembers = info.AllMembers
+	rec.muted = info.Muted
+}
+
+// refreshChatBotLocked 按当前资料解析缓存重算会话的机器人徽标（iter-009
+// #1，AC-1）：会话消息的任一发送者资料 Type==BOT 即置位（群 bot 成员；
+// P2P 对端经 owner→cmd 46 链路解析后同样落在 resolvedProfiles）。置位单向：
+// 会话含机器人成员后不回退。调用方必须持有 c.mu。
+func (c *Controller) refreshChatBotLocked(rec *chatRecord) {
+	if rec == nil || rec.bot {
+		return
+	}
+	for i := range rec.log {
+		if profile, ok := c.resolvedProfiles[strings.TrimSpace(rec.log[i].SenderID)]; ok && entryIsBot(profile.Type) {
+			rec.bot = true
+			return
+		}
 	}
 }
 
@@ -887,8 +955,14 @@ func (c *Controller) backfillCachedSenderNamesLocked(rec *chatRecord, accountID 
 			queried[sender] = struct{}{}
 			user, ok, err := c.store.GetUser(c.ctx, accountID, sender)
 			if err == nil && ok {
-				profile := feishu.Profile{ID: user.UserID, Name: user.DisplayName, AvatarKey: user.AvatarKey, AvatarURL: user.AvatarURL}
+				// Type 一并恢复（iter-009 M5）：离线 hydrate 也能按缓存资料
+				// 置位机器人徽标，重启不必等连接后的 cmd 46。
+				profile := feishu.Profile{ID: user.UserID, Name: user.DisplayName, AvatarKey: user.AvatarKey, AvatarURL: user.AvatarURL,
+					Type: pbentities.ChatterType(user.UserType)}
 				c.resolvedProfiles[sender] = profile
+				if entryIsBot(profile.Type) {
+					rec.bot = true
+				}
 				if name := strings.TrimSpace(user.DisplayName); name != "" {
 					c.resolvedNames[sender] = name
 				}
@@ -1391,6 +1465,9 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 				if rec == nil {
 					continue
 				}
+				// iter-009 M5（AC-1）：本会话任一已解析成员是机器人即置位
+				// 行徽标（含此前轮次解析出的资料，按缓存重算）。
+				c.refreshChatBotLocked(rec)
 				for i := range rec.log {
 					if name, ok := names[rec.log[i].SenderID]; ok && name != "" {
 						rec.log[i].SenderName = name
@@ -1539,6 +1616,10 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 			if name := c.resolvedNames[peer]; name != "" {
 				c.resolvedNames[chatID] = name
 				rec.name = name
+				// iter-009 M5（AC-1）：复用的对端资料是机器人时同样置位徽标。
+				if profile, ok := c.resolvedProfiles[peer]; ok && entryIsBot(profile.Type) {
+					rec.bot = true
+				}
 				updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
 				continue
 			}
@@ -1585,6 +1666,11 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 				c.resolvedNames[peer] = name
 				if profile, ok := profilesByID[peer]; ok {
 					c.resolvedProfiles[peer] = profile
+					// iter-009 M5（AC-1）：P2P 对端资料 Type=BOT → 该单聊行
+					// 置位机器人徽标（owner→cmd 46 链路的数据落地）。
+					if rec, ok := c.chats[peerToChat[peer]]; ok && entryIsBot(profile.Type) {
+						rec.bot = true
+					}
 				}
 				chatID := peerToChat[peer]
 				if rec, ok := c.chats[chatID]; ok {

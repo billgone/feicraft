@@ -126,6 +126,17 @@ type ChatInfo struct {
 	// OwnerID 是 cmd 64 返回的 chat owner_id；单聊（P2P）场景为对端用户
 	// id，供会话名空缺时经 cmd 46 用户解析补名。
 	OwnerID string
+	// GroupTypeTenant/IsTenant 是 iter-009 #2 全员群两个候选字段的原始观察
+	// 值（group_type field 138 的 TENANT=6 键 / is_tenant field 42），由控制
+	// 器记入 Debug 日志为真机复验保留证据；两者语义未经真机证实。
+	GroupTypeTenant bool
+	IsTenant        bool
+	// AllMembers 是"租户全员群"徽标派生（iter-009 #2 固化形状：取
+	// GroupTypeTenant；仅 IsTenant=true 不派生，待真机复验后固化）。
+	AllMembers bool
+	// Muted 是免打扰徽标派生（iter-009 #5：is_remind field 27 缺省 true，
+	// false=免打扰；待真机复验）。
+	Muted bool
 }
 
 // ConnectionState is safe to display; it contains no endpoint query or credentials.
