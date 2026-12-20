@@ -62,6 +62,7 @@ func (f *p2pBatchChat) chatterCalls() [][]string {
 func TestBatchResolutionFillsP2PChatNamesFromPeerProfiles(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := newP2PBatchChat()
 	chat.state = coremodel.Connected
 	// oc_p1 的 cmd 64 只给 ownerId（名字为空）；oc_p2 缺席 cmd 64 响应，
@@ -126,6 +127,7 @@ func TestBatchResolutionFillsP2PChatNamesFromPeerProfiles(t *testing.T) {
 func TestBatchP2PResolutionFailureKeepsChatID(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := newP2PBatchChat()
 	chat.state = coremodel.Connected
 	chat.chatterE = errors.New("gateway unavailable")
@@ -175,6 +177,7 @@ func TestBatchP2PResolutionFailureKeepsChatID(t *testing.T) {
 func TestSelectChatResolvesHistoricalSenderNames(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	for _, row := range []store.Message{
 		{AccountID: "ou_self", ChatID: "oc_hist", MessageID: "om_h1", SenderID: "ou_hist",
 			TextSummary: "历史一", Position: 1, Origin: store.OriginHistory, CreatedAt: time.Now().UTC().Add(-2 * time.Minute)},
@@ -225,6 +228,7 @@ func TestSelectChatResolvesHistoricalSenderNames(t *testing.T) {
 func TestSelectChatWithoutConnectionSkipsMemberResolution(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	if _, err := messageStore.Append(ctx, store.Message{
 		AccountID: "ou_self", ChatID: "oc_off", MessageID: "om_o1", SenderID: "ou_off",
 		TextSummary: "离线消息", Position: 1, Origin: store.OriginHistory, CreatedAt: time.Now().UTC(),

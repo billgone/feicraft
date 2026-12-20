@@ -87,8 +87,12 @@ type messageListState struct {
 	chatID   string
 	revealID string
 	// selfID 是当前账号 ID，用于区分自己与他人气泡；每次渲染前由视图写入。
-	selfID string
-	Media  *MediaUI
+	selfID   string
+	selfName string
+	// selfAvatarURL 是当前登录用户头像；为空时按 selfName 回退首字。
+	selfAvatarURL string
+	avatars       *avatarLoader
+	Media         *MediaUI
 	// reactions 是回应 pill 的派生展示数据，键为消息 ID。协议层暂未提供
 	// 回应事件，集成层可后续填充。
 	reactions map[string][]messageReaction
@@ -318,7 +322,7 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 	sender := messageListSender(message)
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
 		if avatar {
-			avatarBox(c, sender, DetailAvatarSize, true)
+			avatarBoxWithURL(c, s.avatars, s.selfID, sender, message.SenderAvatar, DetailAvatarSize, true)
 		} else {
 			ui.Box(c).Size(DetailAvatarSize, DetailAvatarSize).Shrink(0)
 		}
@@ -340,7 +344,15 @@ func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Messa
 			s.bubbleBody(c, message, true)
 		})
 		if avatar {
-			avatarBox(c, messageListSender(message), DetailAvatarSize, true)
+			name := strings.TrimSpace(s.selfName)
+			if name == "" {
+				name = "我"
+			}
+			avatarURL := strings.TrimSpace(s.selfAvatarURL)
+			if avatarURL == "" {
+				avatarURL = strings.TrimSpace(message.SenderAvatar)
+			}
+			avatarBoxWithURL(c, s.avatars, s.selfID, name, avatarURL, DetailAvatarSize, true)
 		} else {
 			ui.Box(c).Size(DetailAvatarSize, DetailAvatarSize).Shrink(0)
 		}

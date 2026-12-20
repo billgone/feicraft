@@ -85,14 +85,16 @@ type ControllerConfig struct {
 // State is an immutable, safe-to-display snapshot. It never contains cookies,
 // tickets, endpoint URLs, or other credentials.
 type State struct {
-	Status       string
-	Identity     string
-	Transcript   string
-	Draft        string
-	Busy         bool
-	SignedIn     bool
-	Connection   coremodel.ConnectionState
-	ActiveChatID string
+	Status        string
+	Identity      string
+	SelfAvatarURL string
+	SelfAvatarKey string
+	Transcript    string
+	Draft         string
+	Busy          bool
+	SignedIn      bool
+	Connection    coremodel.ConnectionState
+	ActiveChatID  string
 	// CanLoadEarlier 表示活动会话缓存中存在更早 position 可供加载。
 	CanLoadEarlier bool
 	// Chats 是会话列表快照（按最近活动排序），供原生聊天列表栏渲染。
@@ -184,10 +186,11 @@ type Controller struct {
 	accountID  string
 	generation uint64
 	// chats 是会话注册表；chatOrder 按最近活动排序（索引 0 最新）。
-	chats         map[string]*chatRecord
-	chatOrder     []string
-	resolvedNames map[string]string
-	resolving     map[string]bool
+	chats            map[string]*chatRecord
+	chatOrder        []string
+	resolvedNames    map[string]string
+	resolvedProfiles map[string]feishu.Profile
+	resolving        map[string]bool
 	// namesBatchGeneration 记录已完成批量名解析触发的 generation，保证每轮
 	// 连接（R1）最多触发一轮批量解析。
 	namesBatchGeneration uint64
@@ -208,12 +211,13 @@ func NewController(cfg ControllerConfig) *Controller {
 		auth: cfg.Authenticator, factory: cfg.NewClient, logger: cfg.Logger, onChange: cfg.OnChange,
 		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
-		state:          State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
-		chats:          map[string]*chatRecord{},
-		resolvedNames:  map[string]string{},
-		resolving:      map[string]bool{},
-		memberAttempts: map[string]struct{}{},
-		consuming:      map[Client]struct{}{},
+		state:            State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
+		chats:            map[string]*chatRecord{},
+		resolvedNames:    map[string]string{},
+		resolvedProfiles: map[string]feishu.Profile{},
+		resolving:        map[string]bool{},
+		memberAttempts:   map[string]struct{}{},
+		consuming:        map[Client]struct{}{},
 	}
 	return c
 }
@@ -339,10 +343,13 @@ func (c *Controller) resetChatsLocked() {
 	c.chats = map[string]*chatRecord{}
 	c.chatOrder = nil
 	c.resolvedNames = map[string]string{}
+	c.resolvedProfiles = map[string]feishu.Profile{}
 	c.resolving = map[string]bool{}
 	c.memberAttempts = map[string]struct{}{}
 	c.state.Chats = nil
 	c.state.CanLoadEarlier = false
+	c.state.SelfAvatarURL = ""
+	c.state.SelfAvatarKey = ""
 }
 
 // chatLocked 取（或建）会话登记项；新登记项以已缓存名称（否则回退会话 id）
@@ -411,6 +418,7 @@ func (c *Controller) messageLineLocked(accountID string, message coremodel.Messa
 
 // rebuildChatLinesLocked 按最新解析缓存重建会话展示行。调用方必须持有 c.mu。
 func (c *Controller) rebuildChatLinesLocked(rec *chatRecord, accountID string) {
+	c.backfillResolvedProfilesLocked(rec)
 	rec.lines = make([]string, 0, len(rec.log))
 	for _, message := range rec.log {
 		rec.lines = append(rec.lines, c.messageLineLocked(accountID, message, false))
@@ -789,10 +797,10 @@ func (c *Controller) hydrateStore(accountID string) ([]hydratedChat, bool) {
 	return result, failed
 }
 
-// backfillCachedSenderNamesLocked 用 store 用户缓存预填会话消息的发送者名：
+// backfillCachedSenderNamesLocked 用 store 用户缓存预填会话消息的发送者资料：
 // 对去重后的发送者逐个 GetUser（本地 SQLite，量级可控，小 map 防重复查询），
-// 命中且名字非空时写 resolvedNames 并回填消息 SenderName。调用方必须持有
-// c.mu。离线（未连接）状态下转录即可显示缓存名字，无需等待 cmd 46。
+// 命中且名字或头像非空时写 resolvedNames/resolvedProfiles 并回填消息。
+// 调用方必须持有 c.mu。离线（未连接）状态下转录与头像均可显示缓存资料。
 func (c *Controller) backfillCachedSenderNamesLocked(rec *chatRecord, accountID string) {
 	if c.store == nil || len(rec.log) == 0 {
 		return
@@ -800,20 +808,84 @@ func (c *Controller) backfillCachedSenderNamesLocked(rec *chatRecord, accountID 
 	queried := make(map[string]struct{}, len(rec.log))
 	for i := range rec.log {
 		sender := strings.TrimSpace(rec.log[i].SenderID)
-		if sender == "" || sender == accountID {
-			continue // 本人消息固定显示 "You"，不查缓存。
+		if sender == "" {
+			continue
 		}
 		if _, done := queried[sender]; !done {
 			queried[sender] = struct{}{}
 			user, ok, err := c.store.GetUser(c.ctx, accountID, sender)
 			if err == nil && ok {
+				profile := feishu.Profile{ID: user.UserID, Name: user.DisplayName, AvatarKey: user.AvatarKey, AvatarURL: user.AvatarURL}
+				c.resolvedProfiles[sender] = profile
 				if name := strings.TrimSpace(user.DisplayName); name != "" {
 					c.resolvedNames[sender] = name
 				}
 			}
 		}
-		if name := c.resolvedNames[sender]; name != "" {
+		if profile, ok := c.resolvedProfiles[sender]; ok {
+			if name := strings.TrimSpace(profile.Name); name != "" {
+				rec.log[i].SenderName = name
+			}
+			if avatar := strings.TrimSpace(profile.AvatarURL); avatar != "" {
+				rec.log[i].SenderAvatar = avatar
+			}
+		}
+	}
+}
+
+// backfillCachedSelfProfileLocked 从用户缓存恢复本人头像，供离线账号栏与
+// 自己消息使用；缓存缺失时保持空串并等待连接后的 cmd 46。
+func (c *Controller) backfillCachedSelfProfileLocked(accountID string) {
+	if c.store == nil || accountID == "" {
+		return
+	}
+	user, ok, err := c.store.GetUser(c.ctx, accountID, accountID)
+	if err != nil || !ok {
+		return
+	}
+	profile := feishu.Profile{ID: user.UserID, Name: user.DisplayName, AvatarKey: user.AvatarKey, AvatarURL: user.AvatarURL}
+	c.resolvedProfiles[accountID] = profile
+	if name := strings.TrimSpace(profile.Name); name != "" {
+		c.resolvedNames[accountID] = name
+	}
+	c.state.SelfAvatarURL = strings.TrimSpace(profile.AvatarURL)
+	c.state.SelfAvatarKey = strings.TrimSpace(profile.AvatarKey)
+}
+
+// profileUserCache 把 cmd 46 资料转换为用户缓存，保留头像、类型与部门信息。
+func profileUserCache(accountID string, profile feishu.Profile) store.UserCache {
+	departments := make([]string, 0, len(profile.Departments))
+	for _, department := range profile.Departments {
+		if department != nil && strings.TrimSpace(department.GetId()) != "" {
+			departments = append(departments, department.GetId())
+		}
+	}
+	return store.UserCache{
+		AccountID: accountID, UserID: profile.ID, DisplayName: strings.TrimSpace(profile.Name),
+		AvatarKey: strings.TrimSpace(profile.AvatarKey), AvatarURL: strings.TrimSpace(profile.AvatarURL),
+		UserType: int(profile.Type), DepartmentIDs: departments,
+	}
+}
+
+// hasProfileCacheValue 判断资料是否包含值得持久化的展示字段；空资料不写缓存。
+func hasProfileCacheValue(profile feishu.Profile) bool {
+	return strings.TrimSpace(profile.Name) != "" || strings.TrimSpace(profile.AvatarKey) != "" ||
+		strings.TrimSpace(profile.AvatarURL) != "" || profile.Type != 0 || len(profile.Departments) != 0
+}
+
+// backfillResolvedProfilesLocked 把已解析资料回填到会话消息，保证跨会话与
+// 后续选中操作都能立即看到最新名字和头像。
+func (c *Controller) backfillResolvedProfilesLocked(rec *chatRecord) {
+	for i := range rec.log {
+		profile, ok := c.resolvedProfiles[strings.TrimSpace(rec.log[i].SenderID)]
+		if !ok {
+			continue
+		}
+		if name := strings.TrimSpace(profile.Name); name != "" {
 			rec.log[i].SenderName = name
+		}
+		if avatar := strings.TrimSpace(profile.AvatarURL); avatar != "" {
+			rec.log[i].SenderAvatar = avatar
 		}
 	}
 }
@@ -877,6 +949,7 @@ func (c *Controller) install(data coremodel.SessionData) error {
 	c.mu.Lock()
 	current := c.client == client && c.generation == generation && c.accountID == accountID
 	if current {
+		c.backfillCachedSelfProfileLocked(accountID)
 		for _, chat := range hydrated {
 			rec := c.chatLocked(chat.id)
 			rec.name = chat.name
@@ -994,10 +1067,12 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 	defer c.catchupWG.Done()
 	catchup, ok := client.(CatchupClient)
 	if !ok || c.store == nil {
-		// 无补收能力（或无存储）：连接就绪即触发一轮批量会话名解析（R1）。
+		// 无补收能力（或无存储）：连接就绪即触发一轮批量会话名解析（R1），
+		// 同时补齐本人资料，供账号栏与自己消息显示头像。
 		c.mu.Lock()
 		if c.catchupCurrentLocked(client, accountID, generation) {
 			c.scheduleChatNamesBatchLocked(client, accountID, generation)
+			c.scheduleSelfProfileLocked(client, accountID, generation)
 		}
 		c.mu.Unlock()
 		return
@@ -1056,6 +1131,12 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 			c.changed()
 		}
 		if attempt == 2 {
+			// 补收最终失败也必须补齐本人资料；防重标记保证与成员批次不重复。
+			c.mu.Lock()
+			if c.catchupCurrentLocked(client, accountID, generation) {
+				c.scheduleSelfProfileLocked(client, accountID, generation)
+			}
+			c.mu.Unlock()
 			return
 		}
 		if opts.Sleep == nil {
@@ -1116,9 +1197,9 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		}
 	}
 	c.commitLocked()
-	// R3：收集本批消息的去重发送者 id（排除本人，展示层对本人固定显示
-	// "You"）并登记 resolving 防重；登记受影响会话用于解析后重建消息行。
-	// 无 cmd 46 能力的客户端不收集，避免 resolving 防重标记滞留。
+	// R3：收集本批消息的去重发送者 id（含本人，用于补齐本人头像）并登记
+	// resolving 防重；登记受影响会话用于解析后重建消息行。无 cmd 46 能力的
+	// 客户端不收集，避免 resolving 防重标记滞留。
 	_, hasChatters := client.(ChattersClient)
 	var senderIDs []string
 	chatIDs := make([]string, 0, len(inserted))
@@ -1203,23 +1284,34 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 		var userUpserts []store.UserCache
 		if current {
 			names := make(map[string]string, len(profiles))
+			profilesByID := make(map[string]feishu.Profile, len(profiles))
 			for _, profile := range profiles {
 				names[profile.ID] = strings.TrimSpace(profile.Name)
+				profilesByID[profile.ID] = profile
 			}
-			// F3：解析成功且名字非空才写用户缓存；空名（注销或不可见用户）
-			// 不写，避免缓存空值。落库在解锁后执行，不持锁做 SQLite I/O。
+			// 资料展示字段完整写入用户缓存；空资料不写，避免覆盖已有头像。
 			if c.store != nil {
 				for _, profile := range profiles {
-					if name := names[profile.ID]; name != "" {
-						userUpserts = append(userUpserts, store.UserCache{
-							AccountID: accountID, UserID: profile.ID, DisplayName: name,
-						})
+					if hasProfileCacheValue(profile) {
+						userUpserts = append(userUpserts, profileUserCache(accountID, profile))
 					}
 				}
 			}
 			for _, id := range batch {
 				// 空名也缓存（注销或不可见用户），避免重复请求。
 				c.resolvedNames[id] = names[id]
+				if profile, ok := profilesByID[id]; ok {
+					c.resolvedProfiles[id] = profile
+					if id == accountID {
+						c.state.SelfAvatarURL = strings.TrimSpace(profile.AvatarURL)
+						c.state.SelfAvatarKey = strings.TrimSpace(profile.AvatarKey)
+					}
+				}
+			}
+			if _, selfResolved := profilesByID[accountID]; selfResolved {
+				for _, rec := range c.chats {
+					c.rebuildChatLinesLocked(rec, accountID)
+				}
 			}
 			var renamed []chatNameUpdate
 			for _, chatID := range chatIDs {
@@ -1274,31 +1366,47 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 }
 
 // collectUnresolvedSendersLocked 从消息列表收集未解析且不在解析中的发送者
-// id（去重、排除本人，展示层对本人固定显示 "You"），并登记 resolving 防
-// 重标记（由 resolveMemberNames 统一解除）。
+// id，并始终纳入本人 accountID，供连接后补齐本人头像。登记 resolving 防重标记
+// （由 resolveMemberNames 统一解除），已缓存资料不重复请求。
 func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message, accountID string) []string {
-	ids := make([]string, 0, len(messages))
-	seen := make(map[string]struct{}, len(messages))
-	for _, message := range messages {
-		sender := strings.TrimSpace(message.SenderID)
-		if sender == "" || sender == accountID {
-			continue
+	ids := make([]string, 0, len(messages)+1)
+	seen := make(map[string]struct{}, len(messages)+1)
+	add := func(sender string) {
+		if sender == "" {
+			return
 		}
 		if _, resolved := c.resolvedNames[sender]; resolved {
-			continue
+			return
 		}
 		if c.resolving[sender] {
-			continue
+			return
 		}
 		if _, ok := seen[sender]; ok {
-			continue
+			return
 		}
 		seen[sender] = struct{}{}
 		c.resolving[sender] = true
 		c.memberAttempts[sender] = struct{}{}
 		ids = append(ids, sender)
 	}
+	add(accountID)
+	for _, message := range messages {
+		add(strings.TrimSpace(message.SenderID))
+	}
 	return ids
+}
+
+// scheduleSelfProfileLocked 在无补收/存储路径补齐本人资料，复用成员解析
+// 的防重标记与批处理实现。调用方必须持有 c.mu。
+func (c *Controller) scheduleSelfProfileLocked(client Client, accountID string, generation uint64) {
+	if _, ok := client.(ChattersClient); !ok {
+		return
+	}
+	ids := c.collectUnresolvedSendersLocked(nil, accountID)
+	if len(ids) == 0 {
+		return
+	}
+	go c.resolveMemberNames(client, accountID, generation, ids, nil)
 }
 
 // p2pPeerIDForChat 返回单聊的对端用户 id：优先 cmd 64 的 owner_id，缺失时
@@ -1385,8 +1493,10 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 			continue
 		}
 		names := make(map[string]string, len(profiles))
+		profilesByID := make(map[string]feishu.Profile, len(profiles))
 		for _, profile := range profiles {
 			names[profile.ID] = strings.TrimSpace(profile.Name)
+			profilesByID[profile.ID] = profile
 		}
 		c.mu.Lock()
 		current := c.connectionCurrentLocked(client, accountID, generation)
@@ -1395,19 +1505,23 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 				name := names[peer]
 				// 空名也缓存（注销或不可见用户），避免重复请求。
 				c.resolvedNames[peer] = name
+				if profile, ok := profilesByID[peer]; ok {
+					c.resolvedProfiles[peer] = profile
+				}
 				chatID := peerToChat[peer]
+				if rec, ok := c.chats[chatID]; ok {
+					// 头像或名字任一可用时都重建消息行，活动转录同步刷新。
+					c.rebuildChatLinesLocked(rec, accountID)
+					if c.state.ActiveChatID == chatID {
+						c.state.Transcript = transcriptOf(rec.lines)
+					}
+				}
 				if name != "" {
 					c.resolvedNames[chatID] = name
 					chatType := coremodel.ChatTypeP2P
 					if rec, ok := c.chats[chatID]; ok {
 						rec.name = name
 						chatType = rec.chatType
-						// F4：对端名解析成功后重建消息行并刷新活动转录，
-						// 对端消息行不得停留数字 id。
-						c.rebuildChatLinesLocked(rec, accountID)
-						if c.state.ActiveChatID == chatID {
-							c.state.Transcript = transcriptOf(rec.lines)
-						}
 					}
 					updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: chatType})
 				}
@@ -1415,14 +1529,12 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 			c.commitLocked()
 		}
 		c.mu.Unlock()
-		// F3：对端名持久化到用户缓存（空名不写），重启 hydrate 预填；解锁
-		// 后执行，失败只忽略。
+		// 对端资料持久化到用户缓存（含头像、类型与部门），重启 hydrate 预填；
+		// 解锁后执行，失败只忽略。
 		if current && c.store != nil && c.ctx.Err() == nil {
 			for _, profile := range profiles {
-				if name := names[profile.ID]; name != "" {
-					_ = c.store.UpsertUser(c.ctx, store.UserCache{
-						AccountID: accountID, UserID: profile.ID, DisplayName: name,
-					})
+				if hasProfileCacheValue(profile) {
+					_ = c.store.UpsertUser(c.ctx, profileUserCache(accountID, profile))
 				}
 			}
 		}

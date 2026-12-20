@@ -6,6 +6,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/qiangyt/FeiCraft/internal/media"
@@ -92,6 +94,9 @@ func (c Config) normalized() (Config, error) {
 type nativeState struct {
 	status         string
 	identity       string
+	selfAvatarURL  string
+	selfAvatarKey  string
+	accountID      string
 	messages       string
 	messageRows    []model.Message
 	activeChatID   string
@@ -102,6 +107,19 @@ type nativeState struct {
 	hasChat        bool
 	canLoadEarlier bool
 	chats          []uimodel.ChatEntry
+}
+
+// selfNameFromState 返回当前登录用户的真实显示名；未登录、空白或占位
+// “Signed in”均回退空串，由自己消息头像回退为“我”。
+func selfNameFromState(state nativeState) string {
+	if !state.signedIn {
+		return ""
+	}
+	name := strings.TrimSpace(state.identity)
+	if name == "" || name == "Signed in" {
+		return ""
+	}
+	return name
 }
 
 // activeChatName 返回活动会话的显示名；未知或无活动会话返回空串。
@@ -125,10 +143,11 @@ const (
 
 // Wave3MediaOptions 显式限定媒体缓存与系统动作边界。
 type Wave3MediaOptions struct {
-	Dir        string
-	Downloader media.Downloader
-	Preview    PreviewPresenter
-	Chooser    SaveChooser
+	Dir              string
+	Downloader       media.Downloader
+	AvatarDownloader AvatarDownloader
+	Preview          PreviewPresenter
+	Chooser          SaveChooser
 }
 
 // Wave3Options 将 Wave 3 组件挂载到原生壳；每个边界均可由桌面或测试注入。
@@ -154,6 +173,9 @@ type App struct {
 	waveOptions Wave3Options
 	waveAccount string
 	waveErr     error
+
+	avatarMu sync.RWMutex
+	avatars  *avatarLoader
 
 	// headerMoreOpen 是详情头部"更多"菜单的展开状态（仅视图线程读写）。
 	headerMoreOpen bool
@@ -193,6 +215,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 		return nil, fmt.Errorf("application controller is required")
 	}
 	a := &App{config: normalized, controller: controller, zoom: 1}
+	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))
 	a.login = controller.Login
 	a.refresh(controller.State())
 	controller.SetChangeListener(a.refresh)
@@ -208,6 +231,24 @@ func (a *App) SetLoginHandler(handler func(context.Context) error) {
 }
 
 func (a *App) Controller() *uimodel.Controller { return a.controller }
+
+func (a *App) avatarLoader() *avatarLoader {
+	a.avatarMu.RLock()
+	defer a.avatarMu.RUnlock()
+	return a.avatars
+}
+
+func (a *App) setAvatarDownloader(downloader AvatarDownloader) {
+	if downloader == nil {
+		return
+	}
+	a.avatarMu.Lock()
+	defer a.avatarMu.Unlock()
+	if a.avatars != nil {
+		a.avatars.Close()
+	}
+	a.avatars = newAvatarLoader(downloader)
+}
 
 // NativeWindow 返回已创建的生产窗口；无窗口环境中为 nil。
 func (a *App) NativeWindow() *mygo.Window {
@@ -425,6 +466,7 @@ func (a *App) refresh(state uimodel.State) {
 func (a *App) projectState(state uimodel.State) nativeState {
 	return nativeState{
 		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
+		selfAvatarURL: state.SelfAvatarURL, selfAvatarKey: state.SelfAvatarKey, accountID: a.controller.AccountID(),
 		messageRows: a.controller.ChatMessages(state.ActiveChatID), activeChatID: state.ActiveChatID,
 		busy: state.Busy, signedIn: state.SignedIn,
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
@@ -505,6 +547,7 @@ func (a *App) ConfigureWave3(options Wave3Options) error {
 		}
 		options.Media.Preview, options.Media.Chooser = preview, chooser
 	}
+	a.setAvatarDownloader(options.Media.AvatarDownloader)
 	a.waveOptions = options
 	a.waveAccount = ""
 	a.syncWaveAccountLocked(a.controller.AccountID(), a.nativeState().signedIn)
@@ -624,6 +667,11 @@ func (a *App) shutdownWave3() error {
 		err = a.messageList.Media.Close()
 		a.messageList.Media = nil
 	}
+	a.avatarMu.Lock()
+	if a.avatars != nil {
+		a.avatars.Close()
+	}
+	a.avatarMu.Unlock()
 	if a.modules != nil {
 		if manager := a.modules.manager(); manager != nil {
 			_ = manager.SignOut()
@@ -821,7 +869,13 @@ func (a *App) detailPlaceholder(c *ui.Context, text string) {
 // 消息流容器在无活动会话时也保持挂载，保证消息摘要 live region 的节点
 // 位置稳定、消息变化始终可宣告。
 func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
-	a.messageList.selfID = a.controller.AccountID()
+	a.messageList.selfID = state.accountID
+	if a.messageList.selfID == "" {
+		a.messageList.selfID = a.controller.AccountID()
+	}
+	a.messageList.selfName = selfNameFromState(state)
+	a.messageList.selfAvatarURL = strings.TrimSpace(state.selfAvatarURL)
+	a.messageList.avatars = a.avatarLoader()
 	entry, hasEntry := activeChatEntry(state)
 	ui.Column(c).Grow(1).FillHeight().Gap(0).Children(func() {
 		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟

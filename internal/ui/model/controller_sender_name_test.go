@@ -27,6 +27,10 @@ type capturedUserUpsert struct {
 	accountID   string
 	userID      string
 	displayName string
+	avatarKey   string
+	avatarURL   string
+	userType    int
+	departments []string
 }
 
 func newUserUpsertCapture(t *testing.T) *userUpsertCapture {
@@ -36,7 +40,11 @@ func newUserUpsertCapture(t *testing.T) *userUpsertCapture {
 
 func (s *userUpsertCapture) UpsertUser(ctx context.Context, user store.UserCache) error {
 	s.mu.Lock()
-	s.calls = append(s.calls, capturedUserUpsert{accountID: user.AccountID, userID: user.UserID, displayName: user.DisplayName})
+	s.calls = append(s.calls, capturedUserUpsert{
+		accountID: user.AccountID, userID: user.UserID, displayName: user.DisplayName,
+		avatarKey: user.AvatarKey, avatarURL: user.AvatarURL, userType: user.UserType,
+		departments: append([]string(nil), user.DepartmentIDs...),
+	})
 	s.mu.Unlock()
 	return s.recordingStore.UpsertUser(ctx, user)
 }
@@ -75,6 +83,18 @@ func waitForChatterCalls(t *testing.T, chat *chatterChat, want int) {
 	t.Fatalf("cmd 46 调用次数未达到 %d: %v", want, chat.chatterCalls())
 }
 
+// seedSelfProfileCache 预置本人资料缓存，让不关注本人解析的既有用例
+// 继续专注于成员或 P2P 行为；本人 cmd 46 由专门回归测试覆盖。
+func seedSelfProfileCache(t *testing.T, messageStore store.MessageStore) {
+	t.Helper()
+	if err := messageStore.UpsertUser(context.Background(), store.UserCache{
+		AccountID: "ou_self", UserID: "ou_self", DisplayName: "Test User",
+		AvatarURL: "https://cdn.example.test/self.png",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // seedStoreMessage 向 recordingStore 预置一条消息行。
 func seedStoreMessage(t *testing.T, s *recordingStore, chatID, messageID, senderID, text string, position int64) {
 	t.Helper()
@@ -93,6 +113,7 @@ func seedStoreMessage(t *testing.T, s *recordingStore, chatID, messageID, sender
 func TestMemberResolutionFailureLiftsBlacklistAndRetriesOnReselect(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	seedStoreMessage(t, messageStore, "oc_hist", "om_h1", "ou_hist", "离线消息", 1)
 	chat := newChatterChat()
 	chat.state = coremodel.Connected
@@ -194,6 +215,7 @@ func TestMemberResolutionFailureLogsWarn(t *testing.T) {
 func TestCatchupCompletionResolvesActiveChatSenders(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	seedStoreMessage(t, messageStore, "oc_hist", "om_o1", "ou_off", "离线消息", 1)
 	chat := newChatterChat()
 	chat.profiles = []feishu.Profile{{ID: "ou_off", Name: "离线甲"}}
@@ -233,6 +255,7 @@ func TestCatchupCompletionResolvesActiveChatSenders(t *testing.T) {
 func TestMemberResolutionPersistsUserCacheSkippingEmptyNames(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUserUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := newChatterChat()
 	chat.state = coremodel.Connected
 	chat.profiles = []feishu.Profile{{ID: "ou_a", Name: "张三"}, {ID: "ou_b", Name: "  "}}
@@ -280,6 +303,7 @@ func TestMemberResolutionPersistsUserCacheSkippingEmptyNames(t *testing.T) {
 func TestHydratePrefillsCachedSenderNamesOffline(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUserUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	seedStoreMessage(t, messageStore.recordingStore, "oc_group", "om_g1", "ou_a", "群消息一", 1)
 	seedStoreMessage(t, messageStore.recordingStore, "oc_group", "om_g2", "ou_b", "群消息二", 2)
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "研发群", int(coremodel.ChatTypeGroup)); err != nil {
@@ -333,6 +357,7 @@ func TestHydratePrefillsCachedSenderNamesOffline(t *testing.T) {
 func TestResolvedNameBackfillsAcrossChatsOnSelect(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	seedStoreMessage(t, messageStore, "oc_a", "om_a1", "ou_x", "A消息", 1)
 	seedStoreMessage(t, messageStore, "oc_b", "om_b1", "ou_x", "B消息", 1)
 	chat := newChatterChat()
@@ -372,6 +397,7 @@ func TestResolvedNameBackfillsAcrossChatsOnSelect(t *testing.T) {
 func TestP2PPeerNameShowsInTranscriptAfterPeerResolution(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUserUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	seedStoreMessage(t, messageStore.recordingStore, "oc_p", "om_p1", "ou_peer", "私聊消息", 1)
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_p", "", int(coremodel.ChatTypeP2P)); err != nil {
 		t.Fatal(err)

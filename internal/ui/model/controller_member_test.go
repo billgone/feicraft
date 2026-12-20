@@ -46,6 +46,7 @@ func (f *chatterChat) chatterCalls() [][]string {
 func TestCatchupResolvesMemberNamesForSenders(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := newChatterChat()
 	chat.state = coremodel.Connected
 	chat.profiles = []feishu.Profile{{ID: "7655660149851327450", Name: "张三"}}
@@ -85,6 +86,7 @@ func TestCatchupResolvesMemberNamesForSenders(t *testing.T) {
 func TestCatchupMemberResolutionFailureShowsID(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := newChatterChat()
 	chat.state = coremodel.Connected
 	chat.err = errors.New("gateway unavailable")
@@ -121,10 +123,11 @@ func TestCatchupMemberResolutionFailureShowsID(t *testing.T) {
 	}
 }
 
-// R3：发送者 id 去重且多会话消息合并解析；本人消息不请求资料。
-func TestCatchupMemberResolutionDedupsAndSkipsSelf(t *testing.T) {
+// R3：发送者 id 去重且多会话消息合并解析；已缓存本人资料不重复请求。
+func TestCatchupMemberResolutionDedupsAndSkipsCachedSelf(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := newChatterChat()
 	chat.state = coremodel.Connected
 	chat.profiles = []feishu.Profile{{ID: "ou_a", Name: "甲"}, {ID: "ou_b", Name: "乙"}}
@@ -158,7 +161,7 @@ func TestCatchupMemberResolutionDedupsAndSkipsSelf(t *testing.T) {
 	}
 	ids := map[string]bool{calls[0][0]: true, calls[0][1]: true}
 	if ids["ou_a"] != true || ids["ou_b"] != true || ids["ou_self"] {
-		t.Fatalf("cmd 46 请求 id 应为 [ou_a ou_b]（不含本人）: %v", calls[0])
+		t.Fatalf("cmd 46 请求 id 应为 [ou_a ou_b]（不含已缓存本人）: %v", calls[0])
 	}
 	if got := controller.State().Transcript; got != "甲: 甲一\n甲: 甲二" {
 		t.Fatalf("活动会话转录 = %q", got)

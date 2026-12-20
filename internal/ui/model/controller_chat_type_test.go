@@ -59,6 +59,7 @@ func p2pChatFor() *p2pBatchChat {
 func TestStaleGroupRowCorrectsToP2PAndResolvesNameFromOwner(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	// 复现真机坏数据：chat_type=2 + 空名的单聊库行。
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_p1", "", int(coremodel.ChatTypeGroup)); err != nil {
 		t.Fatal(err)
@@ -121,6 +122,7 @@ func TestStaleGroupRowCorrectsToP2PAndResolvesNameFromOwner(t *testing.T) {
 func TestP2PPeerFallsBackToMessageSenderWhenOwnerEmpty(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_p2", "", int(coremodel.ChatTypeGroup)); err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +209,7 @@ func TestP2PPeerNameReusedWhileResolving(t *testing.T) {
 func TestAuthoritativeCmd64OverridesHydratedChatType(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_h", "", int(coremodel.ChatTypeGroup)); err != nil {
 		t.Fatal(err)
 	}
@@ -334,6 +337,7 @@ func TestBatchInfosAccumulateAcrossBatchesForP2PPeerNames(t *testing.T) {
 func TestEmptyCmd64NamePreservesExistingChatName(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newUpsertCapture(t)
+	seedSelfProfileCache(t, messageStore)
 	chat := p2pChatFor()
 	// cmd 64 对该单聊返回空名（单聊名在对端用户资料）。
 	chat.fakeChat.chats = map[string]coremodel.ChatInfo{

@@ -1,0 +1,313 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	maxAvatarBytes     = 2 << 20
+	maxAvatarDownloads = 4
+	maxCachedAvatars   = 64
+)
+
+// AvatarDownloader 是头像字节下载边界；生产实现限制 HTTPS/CDN，测试可注入假实现。
+type AvatarDownloader interface {
+	DownloadAvatar(context.Context, string) ([]byte, error)
+}
+
+type avatarEntry struct {
+	source  ui.ImageSource
+	loading bool
+	failed  bool
+}
+
+type avatarLoader struct {
+	downloader AvatarDownloader
+	mu         sync.Mutex
+	entries    map[string]*avatarEntry
+	order      []string
+	sem        chan struct{}
+	invalidate func()
+	ctx        context.Context
+	cancel     context.CancelFunc
+}
+
+func newAvatarLoader(downloader AvatarDownloader) *avatarLoader {
+	ctx, cancel := context.WithCancel(context.Background())
+	if downloader == nil {
+		downloader = newHTTPSAvatarDownloader(http.DefaultClient)
+	}
+	return &avatarLoader{
+		downloader: downloader, entries: map[string]*avatarEntry{},
+		sem: make(chan struct{}, maxAvatarDownloads), ctx: ctx, cancel: cancel,
+	}
+}
+
+func avatarCacheKey(accountID, rawURL string) string {
+	return accountID + "\x00" + rawURL
+}
+
+// source 触发异步下载并返回已缓存图片；加载中、失败或并发已满时返回 nil，
+// 由调用方立即渲染首字回退，下载完成后再无效化重绘。
+func (l *avatarLoader) source(accountID, rawURL string, invalidate func()) ui.ImageSource {
+	if l == nil || strings.TrimSpace(rawURL) == "" {
+		return nil
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	key := avatarCacheKey(accountID, rawURL)
+	l.mu.Lock()
+	if invalidate != nil {
+		l.invalidate = invalidate
+	}
+	if entry := l.entries[key]; entry != nil {
+		l.mu.Unlock()
+		return entry.source
+	}
+	l.mu.Unlock()
+
+	select {
+	case l.sem <- struct{}{}:
+	default:
+		return nil
+	}
+
+	l.mu.Lock()
+	if entry := l.entries[key]; entry != nil {
+		l.mu.Unlock()
+		<-l.sem
+		return entry.source
+	}
+	l.entries[key] = &avatarEntry{loading: true}
+	invalidate = l.invalidate
+	l.mu.Unlock()
+	go l.fetch(key, rawURL, invalidate)
+	return nil
+}
+
+func (l *avatarLoader) fetch(key, rawURL string, invalidate func()) {
+	defer func() { <-l.sem }()
+	data, err := l.downloader.DownloadAvatar(l.ctx, rawURL)
+	if err == nil {
+		var source ui.ImageSource
+		source, err = ui.DecodeImage(data)
+		if err == nil {
+			l.mu.Lock()
+			entry := l.entries[key]
+			if entry != nil {
+				entry.source, entry.loading, entry.failed = source, false, false
+			}
+			l.order = append(l.order, key)
+			for len(l.order) > maxCachedAvatars {
+				oldest := l.order[0]
+				l.order = l.order[1:]
+				delete(l.entries, oldest)
+			}
+			l.mu.Unlock()
+			if invalidate != nil {
+				invalidate()
+			}
+			return
+		}
+	}
+	l.mu.Lock()
+	if entry := l.entries[key]; entry != nil {
+		entry.loading, entry.failed = false, true
+	}
+	l.mu.Unlock()
+	if invalidate != nil {
+		invalidate()
+	}
+}
+
+func (l *avatarLoader) cachedImage(accountID, rawURL string) (ui.ImageSource, bool) {
+	if l == nil {
+		return nil, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry := l.entries[avatarCacheKey(accountID, rawURL)]
+	if entry == nil || entry.source == nil {
+		return nil, false
+	}
+	return entry.source, true
+}
+
+func (l *avatarLoader) failedImage(accountID, rawURL string) (ui.ImageSource, bool) {
+	if l == nil {
+		return nil, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry := l.entries[avatarCacheKey(accountID, rawURL)]
+	return entry.source, entry != nil && entry.failed
+}
+
+func (l *avatarLoader) Close() {
+	if l == nil {
+		return
+	}
+	l.cancel()
+	l.mu.Lock()
+	l.entries = map[string]*avatarEntry{}
+	l.order = nil
+	l.mu.Unlock()
+}
+
+// httpsAvatarDownloader 只从飞书/Lark CDN 下载公开头像，不携带 Cookie 或
+// 授权头；限制体积、重定向与并发，避免把资料 URL 变成任意网络访问入口。
+type httpsAvatarDownloader struct {
+	client *http.Client
+}
+
+func newHTTPSAvatarDownloader(client *http.Client) *httpsAvatarDownloader {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return &httpsAvatarDownloader{client: client}
+}
+
+func (d *httpsAvatarDownloader) DownloadAvatar(ctx context.Context, rawURL string) ([]byte, error) {
+	if err := validateAvatarURL(rawURL); err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(rawURL)
+	if err := resolvePublicAvatarHost(ctx, u.Hostname()); err != nil {
+		return nil, err
+	}
+	client := *d.client
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("头像重定向次数过多")
+		}
+		if err := validateAvatarURL(req.URL.String()); err != nil {
+			return err
+		}
+		return resolvePublicAvatarHost(req.Context(), req.URL.Hostname())
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, errors.New("构建头像请求失败")
+	}
+	req.Header.Set("Accept", "image/*")
+	response, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("头像下载失败")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("头像下载返回 HTTP %d", response.StatusCode)
+	}
+	if response.ContentLength > maxAvatarBytes {
+		return nil, errors.New("头像文件超过大小上限")
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxAvatarBytes+1))
+	if err != nil {
+		return nil, errors.New("读取头像失败")
+	}
+	if len(data) > maxAvatarBytes {
+		return nil, errors.New("头像文件超过大小上限")
+	}
+	return data, nil
+}
+
+func validateAvatarURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return errors.New("头像 URL 必须为无凭据的 HTTPS 地址")
+	}
+	if u.Port() != "" && u.Port() != "443" {
+		return errors.New("头像 URL 端口不被允许")
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if !allowedAvatarHost(host) || net.ParseIP(host) != nil {
+		return errors.New("头像 URL 主机不在飞书/Lark CDN 白名单")
+	}
+	return nil
+}
+
+func allowedAvatarHost(host string) bool {
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	for _, root := range []string{"feishucdn.com", "larksuitecdn.com"} {
+		if host == root || strings.HasSuffix(host, "."+root) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePublicAvatarHost(ctx context.Context, host string) error {
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return errors.New("头像域名解析失败")
+	}
+	if len(ips) == 0 {
+		return errors.New("头像域名没有可用地址")
+	}
+	for _, address := range ips {
+		if !publicAvatarIP(address.IP) {
+			return errors.New("头像域名不得指向私有或本地地址")
+		}
+	}
+	return nil
+}
+
+func publicAvatarIP(ip net.IP) bool {
+	return ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
+		!ip.IsLinkLocalMulticast() && !ip.IsMulticast() && !ip.IsUnspecified()
+}
+
+// avatarInitialWithFallback 返回名字首字；空名使用指定回退，纯数字 ID 统一
+// 返回“友”，避免把 SenderID 的数字当成头像首字符。
+func avatarInitialWithFallback(name, fallback string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		if strings.TrimSpace(fallback) == "" {
+			return "友"
+		}
+		return fallback
+	}
+	numeric := true
+	for _, r := range trimmed {
+		if r < '0' || r > '9' {
+			numeric = false
+			break
+		}
+	}
+	if numeric {
+		return "友"
+	}
+	for _, r := range trimmed {
+		return string(r)
+	}
+	return "友"
+}
+
+// avatarBoxWithURL 优先渲染真实头像，URL 为空、下载中或失败时回退首字。
+func avatarBoxWithURL(c *ui.Context, loader *avatarLoader, accountID, name, rawURL string, size float32, round bool) {
+	radius := float32(RadiusAvatarSquare)
+	if round {
+		radius = size / 2
+	}
+	if source := loader.source(accountID, rawURL, c.Invalidate); source != nil {
+		ui.Box(c).Size(size, size).Radius(radius).Clip().Shrink(0).Role(ui.RoleImage).Label(name).Children(func() {
+			ui.Image(c, source).Fit(ui.Cover).Fill()
+		})
+		return
+	}
+	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(name)).Center().Shrink(0).Children(func() {
+		ui.Text(c, avatarInitialWithFallback(name, "友")).FontSize(size * 0.42).FontWeight(600).
+			TextColor(ui.RGB(255, 255, 255)).SingleLine()
+	})
+}

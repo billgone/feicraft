@@ -68,7 +68,7 @@ func (a *App) viewNav(c *ui.Context, state nativeState) {
 	ui.Column(c).Width(NavWidth).FillHeight().Shrink(0).Background(navBg).Gap(0).Padding(12, 8, 8, 8).Children(func() {
 		// 头像 + 新建按钮。
 		ui.Row(c).Height(32).Gap(8).Children(func() {
-			avatarBox(c, navDisplayName(state), NavAvatarSize, false)
+			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, NavAvatarSize, false)
 			ui.Spacer(c)
 			newBtn := ui.ButtonBase(c).Size(NavNewButtonSize, NavNewButtonSize).Label("新建").Radius(6).Center().Shrink(0)
 			newBtn.Children(func() { ui.Icon(c, IconPlus).FontSize(16).TextColor(ui.Hex(ColorTextSecondary)) })
@@ -152,7 +152,7 @@ func unreadBadgePill(c *ui.Context, text string) {
 func (a *App) viewAccountBar(c *ui.Context, state nativeState) {
 	ui.Column(c).Gap(4).Shrink(0).Children(func() {
 		ui.Row(c).Height(36).Gap(8).Center().Children(func() {
-			avatarBox(c, navDisplayName(state), AccountAvatarSize, true)
+			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, AccountAvatarSize, true)
 			ui.Column(c).Grow(1).Children(func() {
 				ui.Text(c, navDisplayName(state)).FontSize(12).TextColor(ui.Hex(ColorTextPrimary)).SingleLine().Ellipsis("…")
 			})
@@ -203,12 +203,9 @@ func avatarBox(c *ui.Context, name string, size float32, round bool) {
 	})
 }
 
-// avatarInitial 返回名字的首个字形；空名回退"飞"。
+// avatarInitial 返回名字的首个字形；空名回退"飞"，纯数字 ID 回退"友"。
 func avatarInitial(name string) string {
-	for _, r := range name {
-		return string(r)
-	}
-	return "飞"
+	return avatarInitialWithFallback(name, "飞")
 }
 
 // avatarColor 按名字散列从深色友好色板取头像底色。
