@@ -123,6 +123,9 @@ type ChatInfo struct {
 	Group       bool // type 为 GROUP/TOPIC_GROUP
 	TopicGroup  bool // chatMode 为 THREAD/THREAD_V2 或 type 为 TOPIC_GROUP
 	MemberCount int32
+	// OwnerID 是 cmd 64 返回的 chat owner_id；单聊（P2P）场景为对端用户
+	// id，供会话名空缺时经 cmd 46 用户解析补名。
+	OwnerID string
 }
 
 // ConnectionState is safe to display; it contains no endpoint query or credentials.

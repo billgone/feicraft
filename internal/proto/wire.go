@@ -689,6 +689,9 @@ func ChatInfosFromChats(chats map[string]*pbentities.Chat) []model.ChatInfo {
 			ID:          chat.GetId(),
 			Name:        chat.GetName(),
 			MemberCount: chat.GetMemberCount(),
+			// 单聊（P2P）的名字常为空，owner_id 是对端用户 id，供控制器经
+			// cmd 46 用户解析补名（R1/T8）。
+			OwnerID: chat.GetOwnerId(),
 		}
 		if info.ID == "" {
 			info.ID = id

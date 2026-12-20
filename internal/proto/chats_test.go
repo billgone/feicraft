@@ -101,3 +101,14 @@ func TestParsePullChatsByIdsResponseRejectsWrongCommand(t *testing.T) {
 		t.Fatal("非 cmd 64 的包不应被当作会话详情响应")
 	}
 }
+
+// R1/T8：cmd 64 概要必须携带 owner_id（单聊对端用户 id），供控制器在单聊
+// 名字为空时经 cmd 46 用户解析补名。
+func TestChatInfosFromChatsCarriesOwnerID(t *testing.T) {
+	infos := ChatInfosFromChats(map[string]*pbentities.Chat{
+		"oc_p2p": {Id: goproto.String("oc_p2p"), OwnerId: goproto.String("ou_peer")},
+	})
+	if len(infos) != 1 || infos[0].OwnerID != "ou_peer" {
+		t.Fatalf("owner_id 未映射进会话概要: %#v", infos)
+	}
+}

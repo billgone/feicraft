@@ -4,6 +4,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"strings"
 
@@ -14,7 +16,25 @@ import (
 )
 
 func main() {
+	// 诊断开关：FEICRAFT_PPROF=<addr> 时开启 pprof（如 127.0.0.1:16181），
+	// 仅用于真机死锁/性能取证；默认关闭，不监听任何端口。
+	if addr := pprofAddrFromEnv(os.Getenv); addr != "" {
+		go func() { _ = startPprof(addr, http.ListenAndServe) }()
+	}
 	os.Exit(runLogged(os.Args[1:], os.Stdout, os.Stderr, start, smoke))
+}
+
+// pprofAddrFromEnv 读取诊断 pprof 监听地址；未设置或全空白返回空串（不监听）。
+// getenv 注入便于测试。
+func pprofAddrFromEnv(getenv func(string) string) string {
+	return strings.TrimSpace(getenv("FEICRAFT_PPROF"))
+}
+
+// startPprof 在 addr 上启动诊断 pprof HTTP 服务；成功时阻塞（服务常驻），
+// 错误上抛由调用方决定处理方式（生产入口在后台 goroutine 中忽略）。
+// listen 注入便于测试；生产传 http.ListenAndServe。
+func startPprof(addr string, listen func(string, http.Handler) error) error {
+	return listen(addr, nil)
 }
 
 // runLogged 初始化应用日志并保证正常返回时关闭文件；os.Exit 只在函数返回后调用。

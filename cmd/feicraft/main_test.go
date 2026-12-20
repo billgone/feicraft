@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -255,5 +256,41 @@ func TestRunReportsApplicationError(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), want.Error()) {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+// T8：诊断 pprof 入口——FEICRAFT_PPROF=<addr> 设置时启动、未设置/空白时
+// 不监听任何端口；辅助函数可注入，便于最小化测试。
+
+func TestPprofAddrFromEnv(t *testing.T) {
+	cases := []struct {
+		name   string
+		getenv func(string) string
+		want   string
+	}{
+		{name: "未设置", getenv: func(string) string { return "" }, want: ""},
+		{name: "空白", getenv: func(string) string { return "   " }, want: ""},
+		{name: "设置并去空白", getenv: func(string) string { return " 127.0.0.1:16181 " }, want: "127.0.0.1:16181"},
+	}
+	for _, tc := range cases {
+		if got := pprofAddrFromEnv(tc.getenv); got != tc.want {
+			t.Fatalf("%s: pprofAddrFromEnv = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestStartPprofDelegatesToListen(t *testing.T) {
+	var got string
+	// 生产 ListenAndServe 成功时不返回（服务常驻）；这里以注入桩断言地址
+	// 透传与错误上抛。
+	err := startPprof("127.0.0.1:16181", func(addr string, handler http.Handler) error {
+		got = addr
+		return errors.New("listen refused")
+	})
+	if got != "127.0.0.1:16181" {
+		t.Fatalf("监听地址 = %q", got)
+	}
+	if err == nil || !strings.Contains(err.Error(), "listen refused") {
+		t.Fatalf("错误未上抛: %v", err)
 	}
 }

@@ -191,7 +191,10 @@ type Controller struct {
 	// namesBatchGeneration 记录已完成批量名解析触发的 generation，保证每轮
 	// 连接（R1）最多触发一轮批量解析。
 	namesBatchGeneration uint64
-	consuming            map[Client]struct{}
+	// memberAttempts 记录本 generation 已尝试过 cmd 46 的成员 id：失败不重
+	// 试（R1/R3 失败静默、避免重试风暴），随会话注册表重置清空。
+	memberAttempts map[string]struct{}
+	consuming      map[Client]struct{}
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -203,11 +206,12 @@ func NewController(cfg ControllerConfig) *Controller {
 		auth: cfg.Authenticator, factory: cfg.NewClient, logger: cfg.Logger, onChange: cfg.OnChange,
 		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
-		state:         State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
-		chats:         map[string]*chatRecord{},
-		resolvedNames: map[string]string{},
-		resolving:     map[string]bool{},
-		consuming:     map[Client]struct{}{},
+		state:          State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
+		chats:          map[string]*chatRecord{},
+		resolvedNames:  map[string]string{},
+		resolving:      map[string]bool{},
+		memberAttempts: map[string]struct{}{},
+		consuming:      map[Client]struct{}{},
 	}
 	return c
 }
@@ -334,6 +338,7 @@ func (c *Controller) resetChatsLocked() {
 	c.chatOrder = nil
 	c.resolvedNames = map[string]string{}
 	c.resolving = map[string]bool{}
+	c.memberAttempts = map[string]struct{}{}
 	c.state.Chats = nil
 	c.state.CanLoadEarlier = false
 }
@@ -542,19 +547,20 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	}
 	c.mu.Unlock()
 	updates := make([]chatNameUpdate, 0, len(pending))
+	batchInfos := make([]coremodel.ChatInfo, 0, len(pending))
 	for start := 0; start < len(pending); start += maxNameBatchSize {
 		end := start + maxNameBatchSize
 		if end > len(pending) {
 			end = len(pending)
 		}
 		batch := pending[start:end]
-		infos, err := client.PullChats(c.ctx, batch)
+		batchInfos, err := client.PullChats(c.ctx, batch)
 		if err != nil {
 			// 失败静默：本轮不重试；解除在解析标记，按需路径仍可后续解析。
 			c.logger.Debug("批量会话名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
 		} else {
-			byID := make(map[string]coremodel.ChatInfo, len(infos))
-			for _, info := range infos {
+			byID := make(map[string]coremodel.ChatInfo, len(batchInfos))
+			for _, info := range batchInfos {
 				byID[info.ID] = info
 			}
 			c.mu.Lock()
@@ -606,6 +612,9 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	if len(updates) > 0 {
 		c.changed()
 	}
+	// R1/T8：cmd 64 对单聊返回的名字为空（单聊名在对端用户资料）。对空名
+	// 单聊取对端用户 id 经 cmd 46 补名；仍拿不到保持显示 id。
+	c.resolveP2PPeerNames(client, accountID, generation, batchInfos, pending)
 }
 
 // chatTypeOfInfo 从 cmd 64 的会话概要派生会话形态；未知形态回退 P2P。
@@ -1035,6 +1044,9 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		rec := c.chatLocked(message.ChatID)
 		// R2：补收入库与实时路径一致，必须把会话置顶（最近活动首位）。
 		c.touchChatLocked(message.ChatID)
+		if message.ChatType != coremodel.ChatTypeUnknown {
+			rec.chatType = message.ChatType
+		}
 		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
 		rebuildChatLines(rec, accountID)
 		rec.lastMessage = message.Text
@@ -1051,9 +1063,8 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	}
 	c.commitLocked()
 	// R3：收集本批消息的去重发送者 id（排除本人，展示层对本人固定显示
-	// "You"），供 cmd 46 批量解析；登记受影响会话用于解析后重建消息行。
-	senderIDs := make([]string, 0, len(inserted))
-	seenSenders := make(map[string]struct{}, len(inserted))
+	// "You"）并登记 resolving 防重；登记受影响会话用于解析后重建消息行。
+	senderIDs := c.collectUnresolvedSendersLocked(inserted, accountID)
 	chatIDs := make([]string, 0, len(inserted))
 	seenChats := make(map[string]struct{}, len(inserted))
 	for _, message := range inserted {
@@ -1061,14 +1072,6 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 			seenChats[message.ChatID] = struct{}{}
 			chatIDs = append(chatIDs, message.ChatID)
 		}
-		if message.SenderID == "" || message.SenderID == accountID {
-			continue
-		}
-		if _, ok := seenSenders[message.SenderID]; ok {
-			continue
-		}
-		seenSenders[message.SenderID] = struct{}{}
-		senderIDs = append(senderIDs, message.SenderID)
 	}
 	c.mu.Unlock()
 	c.changed()
@@ -1078,11 +1081,13 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		c.scheduleChatNamesBatchLocked(client, accountID, generation)
 	}
 	c.mu.Unlock()
-	// R3：发送者名解析异步进行；失败静默，行内回退显示 id。
+	// R3：发送者名解析异步进行；失败静默，行内回退显示 id；无 cmd 46 能力
+	// 的客户端跳过（防重标记已由解析函数解除）。
 	c.mu.Lock()
-	current := c.catchupCurrentLocked(client, accountID, generation)
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	_, hasChatters := client.(ChattersClient)
 	c.mu.Unlock()
-	if len(senderIDs) > 0 && current {
+	if len(senderIDs) > 0 && current && hasChatters {
 		go c.resolveMemberNames(client, accountID, generation, senderIDs, chatIDs)
 	}
 }
@@ -1091,6 +1096,14 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 // 写 resolvedNames 并回填消息 SenderName，重建受影响会话的消息行；失败静默
 // （Debug 日志），行内继续显示 id，本轮不再重试。
 func (c *Controller) resolveMemberNames(client Client, accountID string, generation uint64, senderIDs, chatIDs []string) {
+	// 无论成功失败都解除 resolving 防重标记（成功者已进 resolvedNames）。
+	defer func() {
+		c.mu.Lock()
+		for _, id := range senderIDs {
+			delete(c.resolving, id)
+		}
+		c.mu.Unlock()
+	}()
 	chatters, ok := client.(ChattersClient)
 	if !ok {
 		return
@@ -1107,7 +1120,7 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 			continue
 		}
 		c.mu.Lock()
-		current := c.catchupCurrentLocked(client, accountID, generation)
+		current := c.connectionCurrentLocked(client, accountID, generation)
 		if current {
 			names := make(map[string]string, len(profiles))
 			for _, profile := range profiles {
@@ -1117,6 +1130,7 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 				// 空名也缓存（注销或不可见用户），避免重复请求。
 				c.resolvedNames[id] = names[id]
 			}
+			var renamed []chatNameUpdate
 			for _, chatID := range chatIDs {
 				rec := c.chats[chatID]
 				if rec == nil {
@@ -1128,6 +1142,17 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 					}
 				}
 				rebuildChatLines(rec, accountID)
+				// R1/T8：单聊（P2P）会话名空缺时，对端发送者名即会话名；
+				// 直接补名（对端名与发送者名共用 resolvedNames）。
+				if rec.chatType == coremodel.ChatTypeP2P && c.resolvedNames[chatID] == "" {
+					if peer := p2pPeerIDForChat(coremodel.ChatInfo{}, rec.log, accountID); peer != "" {
+						if peerName := c.resolvedNames[peer]; peerName != "" {
+							c.resolvedNames[chatID] = peerName
+							rec.name = peerName
+							renamed = append(renamed, chatNameUpdate{id: chatID, name: peerName, chatType: rec.chatType})
+						}
+					}
+				}
 			}
 			if active := c.state.ActiveChatID; active != "" {
 				if rec := c.chats[active]; rec != nil {
@@ -1135,6 +1160,11 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 				}
 			}
 			c.commitLocked()
+			if len(renamed) > 0 && c.store != nil {
+				for _, update := range renamed {
+					_ = c.store.UpsertChat(c.ctx, accountID, update.id, update.name, int(update.chatType))
+				}
+			}
 		}
 		c.mu.Unlock()
 		if current {
@@ -1143,6 +1173,157 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 		if c.ctx.Err() != nil {
 			return
 		}
+	}
+}
+
+// collectUnresolvedSendersLocked 从消息列表收集未解析且不在解析中的发送者
+// id（去重、排除本人，展示层对本人固定显示 "You"），并登记 resolving 防
+// 重标记（由 resolveMemberNames 统一解除）。
+func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message, accountID string) []string {
+	ids := make([]string, 0, len(messages))
+	seen := make(map[string]struct{}, len(messages))
+	for _, message := range messages {
+		sender := strings.TrimSpace(message.SenderID)
+		if sender == "" || sender == accountID {
+			continue
+		}
+		if _, resolved := c.resolvedNames[sender]; resolved {
+			continue
+		}
+		if c.resolving[sender] {
+			continue
+		}
+		if _, ok := seen[sender]; ok {
+			continue
+		}
+		seen[sender] = struct{}{}
+		c.resolving[sender] = true
+		c.memberAttempts[sender] = struct{}{}
+		ids = append(ids, sender)
+	}
+	return ids
+}
+
+// p2pPeerIDForChat 返回单聊的对端用户 id：优先 cmd 64 的 owner_id，缺失时
+// 回退消息记录里最近的非本人发送者；都没有返回空串。
+func p2pPeerIDForChat(info coremodel.ChatInfo, log []coremodel.Message, accountID string) string {
+	if peer := strings.TrimSpace(info.OwnerID); peer != "" && peer != accountID {
+		return peer
+	}
+	for i := len(log) - 1; i >= 0; i-- {
+		if sender := strings.TrimSpace(log[i].SenderID); sender != "" && sender != accountID {
+			return sender
+		}
+	}
+	return ""
+}
+
+// resolveP2PPeerNames 对名字为空的单聊（P2P）按对端用户 id 批量解析名字
+// （R1/T8：cmd 64 对单聊返回的名字为空，单聊名在对端用户资料）。成功写
+// resolvedNames（会话与对端共用一张表）与 rec.name 并落库；失败静默，行内
+// 保持显示 id。对端名已在别处（如成员解析）解析出的直接复用，不重复请求；
+// peer 为空或已在解析中的会话跳过。
+func (c *Controller) resolveP2PPeerNames(client Client, accountID string, generation uint64, chats []coremodel.ChatInfo, chatIDs []string) {
+	chatters, ok := client.(ChattersClient)
+	if !ok || len(chatIDs) == 0 || c.ctx.Err() != nil {
+		return
+	}
+	infos := make(map[string]coremodel.ChatInfo, len(chats))
+	for _, info := range chats {
+		infos[info.ID] = info
+	}
+	// updates 汇总两条应用路径（复用已有对端名 / 本轮 cmd 46 解析）的补名，
+	// 统一落库与刷新。
+	var updates []chatNameUpdate
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	peers := make([]string, 0, len(chatIDs))
+	peerToChat := make(map[string]string, len(chatIDs))
+	if current {
+		for _, chatID := range chatIDs {
+			if name := c.resolvedNames[chatID]; name != "" {
+				continue // 名字已解析。
+			}
+			rec := c.chats[chatID]
+			if rec == nil || rec.chatType != coremodel.ChatTypeP2P {
+				continue
+			}
+			peer := p2pPeerIDForChat(infos[chatID], rec.log, accountID)
+			if peer == "" || c.resolving[peer] {
+				continue
+			}
+			if name := c.resolvedNames[peer]; name != "" {
+				// 对端名已在别处（如成员解析）解析出：直接补名，不再请求。
+				c.resolvedNames[chatID] = name
+				rec.name = name
+				updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
+				continue
+			}
+			if _, attempted := c.memberAttempts[peer]; attempted {
+				continue // 本 generation 已尝试过 cmd 46，失败不重试。
+			}
+			c.resolving[peer] = true
+			c.memberAttempts[peer] = struct{}{}
+			peers = append(peers, peer)
+			peerToChat[peer] = chatID
+		}
+		c.commitLocked()
+	}
+	c.mu.Unlock()
+	if !current {
+		return
+	}
+	for start := 0; start < len(peers); start += maxNameBatchSize {
+		end := start + maxNameBatchSize
+		if end > len(peers) {
+			end = len(peers)
+		}
+		batch := peers[start:end]
+		profiles, err := chatters.PullChattersByIds(c.ctx, batch)
+		if err != nil {
+			c.logger.Debug("批量单聊对端名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
+			continue
+		}
+		names := make(map[string]string, len(profiles))
+		for _, profile := range profiles {
+			names[profile.ID] = strings.TrimSpace(profile.Name)
+		}
+		c.mu.Lock()
+		if c.connectionCurrentLocked(client, accountID, generation) {
+			for _, peer := range batch {
+				name := names[peer]
+				// 空名也缓存（注销或不可见用户），避免重复请求。
+				c.resolvedNames[peer] = name
+				chatID := peerToChat[peer]
+				if name != "" {
+					c.resolvedNames[chatID] = name
+					chatType := coremodel.ChatTypeP2P
+					if rec, ok := c.chats[chatID]; ok {
+						rec.name = name
+						chatType = rec.chatType
+					}
+					updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: chatType})
+				}
+			}
+			c.commitLocked()
+		}
+		c.mu.Unlock()
+		if c.ctx.Err() != nil {
+			break
+		}
+	}
+	c.mu.Lock()
+	for _, peer := range peers {
+		delete(c.resolving, peer)
+	}
+	c.mu.Unlock()
+	if len(updates) > 0 && c.store != nil && c.ctx.Err() == nil {
+		for _, update := range updates {
+			_ = c.store.UpsertChat(c.ctx, accountID, update.id, update.name, int(update.chatType))
+		}
+	}
+	if len(updates) > 0 {
+		c.changed()
 	}
 }
 
@@ -1327,7 +1508,17 @@ func (c *Controller) SelectChat(chatID string) error {
 		c.state.CanLoadEarlier = hasEarlierMessages(rec)
 	}
 	c.commitLocked()
-	client, accountID := c.client, c.accountID
+	client, accountID, generation := c.client, c.accountID, c.generation
+	// R3/T8：选中会话后对历史消息中未解析的发送者触发一轮成员名解析；
+	// 未连接或无 cmd 46 能力时跳过。防重标记与按需单聊解析共用（resolving），
+	// 解析函数统一解除；resolvedNames 缓存保证重复选中不再请求。
+	var senderIDs []string
+	if client != nil && client.State() == coremodel.Connected &&
+		c.connectionCurrentLocked(client, accountID, generation) {
+		if _, hasChatters := client.(ChattersClient); hasChatters && ok {
+			senderIDs = c.collectUnresolvedSendersLocked(rec.log, accountID)
+		}
+	}
 	c.mu.Unlock()
 	if ok && c.store != nil {
 		position := int64(0)
@@ -1340,6 +1531,9 @@ func (c *Controller) SelectChat(chatID string) error {
 		c.markRead(client, chatID, last)
 	}
 	c.changed()
+	if len(senderIDs) > 0 {
+		go c.resolveMemberNames(client, accountID, generation, senderIDs, []string{chatID})
+	}
 	return nil
 }
 
