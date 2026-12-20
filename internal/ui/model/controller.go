@@ -191,8 +191,10 @@ type Controller struct {
 	// namesBatchGeneration 记录已完成批量名解析触发的 generation，保证每轮
 	// 连接（R1）最多触发一轮批量解析。
 	namesBatchGeneration uint64
-	// memberAttempts 记录本 generation 已尝试过 cmd 46 的成员 id：失败不重
-	// 试（R1/R3 失败静默、避免重试风暴），随会话注册表重置清空。
+	// memberAttempts 记录已成功尝试过 cmd 46 的成员 id（含空名缓存：注销
+	// 或不可见用户），避免重复请求；失败批次由 resolveMemberNames 移除，
+	// 允许下一个触发点（再次选中、下一轮补收）重试（F1）。随会话注册表
+	// 重置清空。
 	memberAttempts map[string]struct{}
 	consuming      map[Client]struct{}
 }
@@ -389,21 +391,29 @@ func transcriptOf(lines []string) string {
 	return strings.Join(lines, "\n")
 }
 
-func messageLine(accountID string, message coremodel.Message, sent bool) string {
+// messageLineLocked 渲染一行消息；发送者名缺失时回查 resolvedNames（F4）：
+// 名字在别的会话解析出后，已加载消息行同样显示名字。调用方必须持有 c.mu。
+func (c *Controller) messageLineLocked(accountID string, message coremodel.Message, sent bool) string {
 	if sent || message.SenderID == accountID {
 		return "You: " + message.Text
 	}
-	// 发送者名已解析（R3）时显示名字；未解析回退显示 id。
-	if name := strings.TrimSpace(message.SenderName); name != "" {
+	// 发送者名已解析（R3）时显示名字；消息元数据缺失则回查解析缓存（F4）；
+	// 都没有回退显示 id。
+	name := strings.TrimSpace(message.SenderName)
+	if name == "" {
+		name = strings.TrimSpace(c.resolvedNames[message.SenderID])
+	}
+	if name != "" {
 		return name + ": " + message.Text
 	}
 	return message.SenderID + ": " + message.Text
 }
 
-func rebuildChatLines(rec *chatRecord, accountID string) {
+// rebuildChatLinesLocked 按最新解析缓存重建会话展示行。调用方必须持有 c.mu。
+func (c *Controller) rebuildChatLinesLocked(rec *chatRecord, accountID string) {
 	rec.lines = make([]string, 0, len(rec.log))
 	for _, message := range rec.log {
-		rec.lines = append(rec.lines, messageLine(accountID, message, false))
+		rec.lines = append(rec.lines, c.messageLineLocked(accountID, message, false))
 	}
 }
 
@@ -779,6 +789,35 @@ func (c *Controller) hydrateStore(accountID string) ([]hydratedChat, bool) {
 	return result, failed
 }
 
+// backfillCachedSenderNamesLocked 用 store 用户缓存预填会话消息的发送者名：
+// 对去重后的发送者逐个 GetUser（本地 SQLite，量级可控，小 map 防重复查询），
+// 命中且名字非空时写 resolvedNames 并回填消息 SenderName。调用方必须持有
+// c.mu。离线（未连接）状态下转录即可显示缓存名字，无需等待 cmd 46。
+func (c *Controller) backfillCachedSenderNamesLocked(rec *chatRecord, accountID string) {
+	if c.store == nil || len(rec.log) == 0 {
+		return
+	}
+	queried := make(map[string]struct{}, len(rec.log))
+	for i := range rec.log {
+		sender := strings.TrimSpace(rec.log[i].SenderID)
+		if sender == "" || sender == accountID {
+			continue // 本人消息固定显示 "You"，不查缓存。
+		}
+		if _, done := queried[sender]; !done {
+			queried[sender] = struct{}{}
+			user, ok, err := c.store.GetUser(c.ctx, accountID, sender)
+			if err == nil && ok {
+				if name := strings.TrimSpace(user.DisplayName); name != "" {
+					c.resolvedNames[sender] = name
+				}
+			}
+		}
+		if name := c.resolvedNames[sender]; name != "" {
+			rec.log[i].SenderName = name
+		}
+	}
+}
+
 func (c *Controller) startConsumeLocked(client Client) {
 	if _, active := c.consuming[client]; active {
 		return
@@ -843,7 +882,11 @@ func (c *Controller) install(data coremodel.SessionData) error {
 			rec.name = chat.name
 			rec.chatType = chat.chatType
 			rec.log = append([]coremodel.Message(nil), chat.log...)
-			rebuildChatLines(rec, accountID)
+			// F3：从用户缓存预填发送者名（distinct sender 去重 GetUser），
+			// 再重建展示行；离线状态下转录即可显示缓存名字，重启不再回退
+			// 数字 id。
+			c.backfillCachedSenderNamesLocked(rec, accountID)
+			c.rebuildChatLinesLocked(rec, accountID)
 			rec.unread = chat.unread
 			rec.hasEarlier = chat.hasEarlier
 			rec.historyBefore = int64(earliestPosition(rec.log))
@@ -1059,7 +1102,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 			rec.chatType = message.ChatType
 		}
 		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
-		rebuildChatLines(rec, accountID)
+		c.rebuildChatLinesLocked(rec, accountID)
 		rec.lastMessage = message.Text
 		rec.atMe = message.AtMe
 		if c.state.ActiveChatID == "" || c.state.ActiveChatID == message.ChatID {
@@ -1075,13 +1118,30 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	c.commitLocked()
 	// R3：收集本批消息的去重发送者 id（排除本人，展示层对本人固定显示
 	// "You"）并登记 resolving 防重；登记受影响会话用于解析后重建消息行。
-	senderIDs := c.collectUnresolvedSendersLocked(inserted, accountID)
+	// 无 cmd 46 能力的客户端不收集，避免 resolving 防重标记滞留。
+	_, hasChatters := client.(ChattersClient)
+	var senderIDs []string
 	chatIDs := make([]string, 0, len(inserted))
 	seenChats := make(map[string]struct{}, len(inserted))
-	for _, message := range inserted {
-		if _, ok := seenChats[message.ChatID]; !ok && message.ChatID != "" {
-			seenChats[message.ChatID] = struct{}{}
-			chatIDs = append(chatIDs, message.ChatID)
+	if hasChatters {
+		senderIDs = c.collectUnresolvedSendersLocked(inserted, accountID)
+		for _, message := range inserted {
+			if _, ok := seenChats[message.ChatID]; !ok && message.ChatID != "" {
+				seenChats[message.ChatID] = struct{}{}
+				chatIDs = append(chatIDs, message.ChatID)
+			}
+		}
+		// F2：补收完成后若已有活动会话（先开会话后连接，或上一轮解析失败
+		// 本轮重试），对其消息补一轮未解析发送者收集；已解析与在途 id 由
+		// resolvedNames/resolving 防重跳过，活动会话纳入名字回填范围。
+		if active := c.state.ActiveChatID; active != "" {
+			if rec := c.chats[active]; rec != nil {
+				senderIDs = append(senderIDs, c.collectUnresolvedSendersLocked(rec.log, accountID)...)
+				if _, ok := seenChats[active]; !ok {
+					seenChats[active] = struct{}{}
+					chatIDs = append(chatIDs, active)
+				}
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -1092,11 +1152,10 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		c.scheduleChatNamesBatchLocked(client, accountID, generation)
 	}
 	c.mu.Unlock()
-	// R3：发送者名解析异步进行；失败静默，行内回退显示 id；无 cmd 46 能力
-	// 的客户端跳过（防重标记已由解析函数解除）。
+	// R3：发送者名解析异步进行；失败可观测（Warn）且行内回退显示 id，
+	// 失败批次解除黑名单后由下一个触发点重试。
 	c.mu.Lock()
 	current := c.connectionCurrentLocked(client, accountID, generation)
-	_, hasChatters := client.(ChattersClient)
 	c.mu.Unlock()
 	if len(senderIDs) > 0 && current && hasChatters {
 		go c.resolveMemberNames(client, accountID, generation, senderIDs, chatIDs)
@@ -1104,8 +1163,8 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 }
 
 // resolveMemberNames 对补收消息的发送者 id 分批调 cmd 46（R3）。成功的名字
-// 写 resolvedNames 并回填消息 SenderName，重建受影响会话的消息行；失败静默
-// （Debug 日志），行内继续显示 id，本轮不再重试。
+// 写 resolvedNames 并回填消息 SenderName，重建受影响会话的消息行；失败可
+// 观测（Warn）且解除本批黑名单，行内回退显示 id，由下一个触发点重试。
 func (c *Controller) resolveMemberNames(client Client, accountID string, generation uint64, senderIDs, chatIDs []string) {
 	// 无论成功失败都解除 resolving 防重标记（成功者已进 resolvedNames）。
 	defer func() {
@@ -1127,15 +1186,36 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 		batch := senderIDs[start:end]
 		profiles, err := chatters.PullChattersByIds(c.ctx, batch)
 		if err != nil {
-			c.logger.Debug("批量成员名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
+			// F1：失败必须可观测（Warn，默认 INFO 级别可见），并解除本批
+			// memberAttempts 黑名单，允许下一个触发点（再次选中、下一轮补
+			// 收）以同批 id 重试；无自动重试循环，频率由触发点天然限流。
+			// 成功（含空名缓存）仍保留黑名单，避免对注销或不可见用户重复请求。
+			c.mu.Lock()
+			for _, id := range batch {
+				delete(c.memberAttempts, id)
+			}
+			c.mu.Unlock()
+			c.logger.Warn("批量成员名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
 			continue
 		}
 		c.mu.Lock()
 		current := c.connectionCurrentLocked(client, accountID, generation)
+		var userUpserts []store.UserCache
 		if current {
 			names := make(map[string]string, len(profiles))
 			for _, profile := range profiles {
 				names[profile.ID] = strings.TrimSpace(profile.Name)
+			}
+			// F3：解析成功且名字非空才写用户缓存；空名（注销或不可见用户）
+			// 不写，避免缓存空值。落库在解锁后执行，不持锁做 SQLite I/O。
+			if c.store != nil {
+				for _, profile := range profiles {
+					if name := names[profile.ID]; name != "" {
+						userUpserts = append(userUpserts, store.UserCache{
+							AccountID: accountID, UserID: profile.ID, DisplayName: name,
+						})
+					}
+				}
 			}
 			for _, id := range batch {
 				// 空名也缓存（注销或不可见用户），避免重复请求。
@@ -1152,7 +1232,7 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 						rec.log[i].SenderName = name
 					}
 				}
-				rebuildChatLines(rec, accountID)
+				c.rebuildChatLinesLocked(rec, accountID)
 				// R1/T8：单聊（P2P）会话名空缺时，对端发送者名即会话名；
 				// 直接补名（对端名与发送者名共用 resolvedNames）。
 				if rec.chatType == coremodel.ChatTypeP2P && c.resolvedNames[chatID] == "" {
@@ -1178,6 +1258,12 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 			}
 		}
 		c.mu.Unlock()
+		// F3：用户缓存落库（解锁后执行，失败只忽略，不影响展示）。
+		if current && len(userUpserts) > 0 && c.store != nil && c.ctx.Err() == nil {
+			for _, user := range userUpserts {
+				_ = c.store.UpsertUser(c.ctx, user)
+			}
+		}
 		if current {
 			c.changed()
 		}
@@ -1260,14 +1346,17 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 				continue
 			}
 			peer := p2pPeerIDForChat(infos[chatID], rec.log, accountID)
-			if peer == "" || c.resolving[peer] {
-				continue
-			}
+			// 对端名已在别处（如成员解析轮）解析出：直接复用补名，不再请求。
+			// 该检查必须先于 resolving 判断——成员轮可能在解锁后、防重标记释
+			// 放前完成名字缓存，此时不能因"在途"跳过，否则单聊会话名永久停
+			// 留数字 id（并发窗口回归，见 TestP2PPeerNameReusedWhileResolving）。
 			if name := c.resolvedNames[peer]; name != "" {
-				// 对端名已在别处（如成员解析）解析出：直接补名，不再请求。
 				c.resolvedNames[chatID] = name
 				rec.name = name
 				updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
+				continue
+			}
+			if peer == "" || c.resolving[peer] {
 				continue
 			}
 			if _, attempted := c.memberAttempts[peer]; attempted {
@@ -1300,7 +1389,8 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 			names[profile.ID] = strings.TrimSpace(profile.Name)
 		}
 		c.mu.Lock()
-		if c.connectionCurrentLocked(client, accountID, generation) {
+		current := c.connectionCurrentLocked(client, accountID, generation)
+		if current {
 			for _, peer := range batch {
 				name := names[peer]
 				// 空名也缓存（注销或不可见用户），避免重复请求。
@@ -1312,6 +1402,12 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 					if rec, ok := c.chats[chatID]; ok {
 						rec.name = name
 						chatType = rec.chatType
+						// F4：对端名解析成功后重建消息行并刷新活动转录，
+						// 对端消息行不得停留数字 id。
+						c.rebuildChatLinesLocked(rec, accountID)
+						if c.state.ActiveChatID == chatID {
+							c.state.Transcript = transcriptOf(rec.lines)
+						}
 					}
 					updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: chatType})
 				}
@@ -1319,6 +1415,17 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 			c.commitLocked()
 		}
 		c.mu.Unlock()
+		// F3：对端名持久化到用户缓存（空名不写），重启 hydrate 预填；解锁
+		// 后执行，失败只忽略。
+		if current && c.store != nil && c.ctx.Err() == nil {
+			for _, profile := range profiles {
+				if name := names[profile.ID]; name != "" {
+					_ = c.store.UpsertUser(c.ctx, store.UserCache{
+						AccountID: accountID, UserID: profile.ID, DisplayName: name,
+					})
+				}
+			}
+		}
 		if c.ctx.Err() != nil {
 			break
 		}
@@ -1431,7 +1538,7 @@ func (c *Controller) consume(client Client) {
 				if len(rec.log) > rec.limit() {
 					rec.log = rec.log[len(rec.log)-rec.limit():]
 				}
-				rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, false), rec.limit())
+				rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, false), rec.limit())
 				rec.lastMessage = stored.Text
 				rec.atMe = stored.AtMe
 				c.touchChatLocked(stored.ChatID)
@@ -1506,6 +1613,9 @@ func (c *Controller) SelectChat(chatID string) error {
 	hasLast := false
 	if ok {
 		rec.unread = 0
+		// F4：选中时按最新解析缓存重建消息行，其他会话解析出的发送者名
+		// 立即反映到本会话转录。
+		c.rebuildChatLinesLocked(rec, c.accountID)
 		c.state.Transcript = transcriptOf(rec.lines)
 		if n := len(rec.log); n > 0 {
 			last = rec.log[n-1]
@@ -1673,7 +1783,7 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 	// 锚点增长窗口：加载更早必须可见，窗口上限随合并结果向上扩大；
 	// 实时消息此后按新上限滑动裁剪，内存仍受本地库内容约束。
 	rec.windowLimit = len(merged)
-	rebuildChatLines(rec, accountID)
+	c.rebuildChatLinesLocked(rec, accountID)
 	if c.store != nil {
 		rec.hasEarlier = hasMore
 		if saveErr == nil {
@@ -1966,7 +2076,7 @@ func (c *Controller) Send(ctx context.Context) error {
 		if len(rec.log) > rec.limit() {
 			rec.log = rec.log[len(rec.log)-rec.limit():]
 		}
-		rec.lines = appendBounded(rec.lines, messageLine(accountID, stored, true), rec.limit())
+		rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, true), rec.limit())
 	}
 	rec.lastMessage = stored.Text
 	rec.atMe = false

@@ -159,6 +159,48 @@ func TestP2PPeerFallsBackToMessageSenderWhenOwnerEmpty(t *testing.T) {
 	}
 }
 
+// UT-C'（并发窗口钉住）：对端正在解析（resolving 在途）但其名字已被成员解
+// 析轮写入缓存时，补名轮必须直接复用缓存补会话名，不得因"在途"跳过导致
+// 单聊会话名永久停留数字 id（UT-B 偶发失败的根因窗口）。
+func TestP2PPeerNameReusedWhileResolving(t *testing.T) {
+	chat := p2pChatFor()
+	chat.fakeChat.chats = map[string]coremodel.ChatInfo{
+		"oc_r": {ID: "oc_r"},
+	}
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         newUpsertCapture(t),
+	})
+	defer controller.Close()
+	if err := controller.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	controller.mu.Lock()
+	rec := controller.chatLocked("oc_r")
+	rec.chatType = coremodel.ChatTypeP2P
+	rec.log = []coremodel.Message{{ID: "om_r", ChatID: "oc_r", SenderID: "ou_peer_r", Text: "私聊", Position: 1}}
+	controller.rebuildChatLinesLocked(rec, "ou_self")
+	// 模拟成员解析轮已写缓存、防重标记尚未释放的并发瞬间。
+	controller.resolvedNames["ou_peer_r"] = "缓存名"
+	controller.resolving["ou_peer_r"] = true
+	controller.commitLocked()
+	controller.scheduleChatNamesBatchLocked(chat, "ou_self", 1)
+	controller.mu.Unlock()
+	// 补名轮直接复用缓存名字补会话名，且不重复请求 cmd 46。
+	waitFor(t, controller, func(s State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_r" {
+				return entry.Name == "缓存名"
+			}
+		}
+		return false
+	})
+	if calls := chat.chatterCalls(); len(calls) != 0 {
+		t.Fatalf("已缓存名字不得重复请求 cmd 46: %v", calls)
+	}
+}
+
 // UT-C：hydrate 为 Group 的会话，cmd 64 返回 P2P 权威 info 时必须无条件
 // 覆盖内存登记项 chatType，并以修正后的 chatType=1 落库（假 store 捕获
 // UpsertChat 参数断言）。

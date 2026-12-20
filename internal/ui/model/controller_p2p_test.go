@@ -120,7 +120,9 @@ func TestBatchResolutionFillsP2PChatNamesFromPeerProfiles(t *testing.T) {
 	}
 }
 
-// R1/T8：对端资料解析失败静默——单聊行保持显示 id，本轮不再重试。
+// R1/T8 + F1：对端资料解析失败静默降级——单聊行保持显示 id；成员解析轮
+// 失败后黑名单解除，同一 generation 内后续补名轮允许以同 id 重试一次（无
+// 自动重试循环，总请求次数有界），全部失败仍回退显示 id。
 func TestBatchP2PResolutionFailureKeepsChatID(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
@@ -155,8 +157,16 @@ func TestBatchP2PResolutionFailureKeepsChatID(t *testing.T) {
 	if len(state.Chats) != 1 || state.Chats[0].Name != "oc_p1" {
 		t.Fatalf("解析失败应回退显示 id: %+v", state.Chats)
 	}
-	if calls := chat.chatterCalls(); len(calls) != 1 {
-		t.Fatalf("失败后本轮不得重复请求: %v", calls)
+	// F1：失败批次解除黑名单后，成员解析轮与补名轮至多各请求一次（有界，
+	// 无重试风暴），且每次都以同批 id 请求。
+	calls := chat.chatterCalls()
+	if len(calls) == 0 || len(calls) > 2 {
+		t.Fatalf("失败重试必须有界（成员轮+补名轮至多两次）: %v", calls)
+	}
+	for i, call := range calls {
+		if len(call) != 1 || call[0] != "ou_peer1" {
+			t.Fatalf("第 %d 次请求 id 错误: %v", i+1, calls)
+		}
 	}
 }
 
