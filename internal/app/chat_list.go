@@ -80,6 +80,16 @@ func chatRowTitleStyle(unread int) (size float32, weight int) {
 	return FontListTitle, 400
 }
 
+// chatPreviewText 拼装预览文本（iter-009 #3，AC-4）：控制器派生的前缀非空
+// 时显示"发送者名：内容"（群聊普通消息；自己发送同样加前缀），空 = 不加
+// 前缀（P2P、系统消息、无发送者），保持原文。
+func chatPreviewText(chat uimodel.ChatEntry) string {
+	if chat.PreviewSender == "" {
+		return chat.LastMessage
+	}
+	return chat.PreviewSender + "：" + chat.LastMessage
+}
+
 // viewRail 渲染图标栏：竖排 24px 图标 + 激活药丸（需求 R4）。
 func (a *App) viewRail(c *ui.Context) {
 	ui.Column(c).Width(RailWidth).FillHeight().Shrink(0).Background(pal(c).BgRail).Gap(2).PaddingY(6).AlignItems(ui.Center).Children(func() {
@@ -140,15 +150,25 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 					if chat.Bot {
 						botBadge(c)
 					}
-					if chat.Muted {
-						ui.Icon(c, IconBellOff).FontSize(14).TextColor(pal(c).TextMuted).Label("静音")
-					}
 				})
-				ui.Text(c, chat.LastMessage).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
+				// 预览行（iter-009 #3/#4）：尾条自己发送（本轮即已读态
+				// 槽位 PreviewRead）在行首渲染绿色圆圈勾（ReadCheck 同款，
+				// 无文字），其后"发送者名：内容"前缀文本；单行省略不变。
+				ui.Row(c).Grow(1).Gap(4).AlignItems(ui.Center).Children(func() {
+					if chat.PreviewRead {
+						ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+					}
+					ui.Text(c, chatPreviewText(chat)).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
+				})
 			})
 			ui.Column(c).Gap(4).AlignItems(ui.End).Shrink(0).Children(func() {
 				if text := chatListTimeText(now, chat.LastActive); text != "" {
 					ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
+				}
+				// 静音铃（iter-009 #5 位置部分）：时间列的时间文字下方，
+				// 灰色半透明、无文字标签；标题行内不再渲染。
+				if chat.Muted {
+					ui.Icon(c, IconBellOff).FontSize(14).TextColor(pal(c).TextMuted).Opacity(0.6)
 				}
 				if chat.AtMe {
 					atMeBadge(c)

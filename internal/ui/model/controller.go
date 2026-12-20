@@ -119,6 +119,15 @@ type ChatEntry struct {
 	Muted      bool
 	Bot        bool
 	AllMembers bool
+	// PreviewSender 是预览发送者前缀（iter-009 #3，AC-4）；空表示不加前缀
+	// （P2P、系统消息、无发送者）。LastMessage 保持原文，前缀由渲染层拼装。
+	PreviewSender string
+	// PreviewSelfSent 表示尾条为自己发送（iter-009 #4，AC-5 绿勾显示条件；
+	// 本轮判据为"自己发送"，已读态为增强路径）。渲染层按它在预览行首绘勾。
+	PreviewSelfSent bool
+	// PreviewRead 是已读态派生槽位：本轮恒等于 PreviewSelfSent，cmd 64
+	// ReadPosition/LastMessagePosition 字段透传后只改派生判据不改结构。
+	PreviewRead bool
 }
 
 // maxChatLogLines 限制每个会话保留的展示行与消息记录条数，避免长会话在
@@ -135,6 +144,12 @@ type chatRecord struct {
 	unread      int
 	atMe        bool
 	chatType    coremodel.ChatType
+	// tailSenderID/tailSenderName/tailKind 是尾条消息的预览派生输入
+	// （#3 前缀 / #4 绿勾），由 noteChatTailLocked 在 lastMessage 赋值点
+	// 统一记录，chatPreview 按当前解析缓存派生；不落库。
+	tailSenderID   string
+	tailSenderName string
+	tailKind       coremodel.MessageKind
 	// memberCount 是 cmd 64 解析出的群成员数（派生展示字段）。
 	memberCount int32
 	// hasEarlier 表示数据库中存在当前显示窗口之前的游标。
@@ -312,20 +327,77 @@ func (c *Controller) update(change func(*State)) {
 // 时间（R2）：最新在上；无消息时间戳的会话保持注册表相对顺序（稳定排序），
 // 纯本地行为（选中、已读）不改变顺序。
 func (c *Controller) commitLocked() {
+	accountID := c.accountID
 	entries := make([]ChatEntry, 0, len(c.chatOrder))
 	for _, id := range c.chatOrder {
 		rec, ok := c.chats[id]
 		if !ok {
 			continue
 		}
+		preview := c.chatPreview(rec, accountID)
 		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
-			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount})
+			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
+			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		return entries[i].LastActive.After(entries[j].LastActive)
 	})
 	c.state.Chats = entries
+}
+
+// noteChatTailLocked 记录尾条消息及其预览派生输入。lastMessage 赋值的 4 处
+// 路径（补收/实时/发送/持久化恢复）统一走它，避免四处重复规则；预览字段由
+// commitLocked 统一派生，发送者名在尾条之后解析成功也随帧刷新。调用方必须
+// 持有 c.mu。
+func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message) {
+	rec.lastMessage = last.Text
+	rec.tailSenderID = last.SenderID
+	rec.tailSenderName = last.SenderName
+	rec.tailKind = last.Kind
+}
+
+// chatPreview 是会话列表预览标记的统一派生结果（iter-009 #3/#4，AC-4/AC-5）。
+type chatPreview struct {
+	// sender 是预览前缀发送者名；空表示不加前缀（P2P、系统消息、无发送者）。
+	sender string
+	// selfSent 表示尾条为自己发送（本轮绿勾显示条件）。
+	selfSent bool
+	// read 是已读态槽位，本轮恒等于 selfSent；已读字段透传后切换判据。
+	read bool
+}
+
+// chatPreview 按尾条派生输入与当前解析缓存统一派生预览标记（设计 §2.4）。
+// 前缀按设计允许清单只加给群聊（GROUP/TOPIC_GROUP）普通消息：P2P 一律不加；
+// 未知形态（如新装首启 cmd 64 解析前的持久化恢复行，可能是单聊）同样不加，
+// 等 cmd 64 解析出群形态后随帧补上前缀。发送者名优先尾条快照，缺失回查
+// 已解析名缓存，再缺失回退发送者 id（与消息流规则一致）；系统消息与空发送
+// 者（名与 id 均缺）不加；自己发送的尾条同样加前缀（官方未提供反证，保持
+// 统一规则，spec §6 注记）。绿勾本轮判据为"尾条自己发送"；已读态（cmd 64
+// ReadPosition/LastMessagePosition 对照）为增强路径，PreviewRead 槽位恒等于
+// selfSent，字段透传后只改本函数。调用方必须持有 c.mu。
+func (c *Controller) chatPreview(rec *chatRecord, accountID string) chatPreview {
+	p := chatPreview{}
+	if accountID != "" && rec.tailSenderID != "" && rec.tailSenderID == accountID {
+		p.selfSent = true
+		p.read = true
+	}
+	if (rec.chatType != coremodel.ChatTypeGroup && rec.chatType != coremodel.ChatTypeTopicGroup) ||
+		rec.tailKind == coremodel.MessageKindSystem {
+		return p
+	}
+	name := strings.TrimSpace(rec.tailSenderName)
+	if name == "" {
+		name = strings.TrimSpace(c.resolvedNames[rec.tailSenderID])
+	}
+	if name == "" {
+		if strings.TrimSpace(rec.tailSenderID) == "" {
+			return p
+		}
+		name = rec.tailSenderID
+	}
+	p.sender = name
+	return p
 }
 
 // chatLastActive 从会话记录尾部派生最近消息时间（派生展示字段，不改存储）。
@@ -965,7 +1037,7 @@ func (c *Controller) install(data coremodel.SessionData) error {
 			rec.historyBefore = int64(earliestPosition(rec.log))
 			if len(rec.log) > 0 {
 				last := rec.log[len(rec.log)-1]
-				rec.lastMessage = last.Text
+				c.noteChatTailLocked(rec, last)
 				rec.atMe = last.AtMe
 			}
 			if chat.name != chat.id {
@@ -1184,7 +1256,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		}
 		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
 		c.rebuildChatLinesLocked(rec, accountID)
-		rec.lastMessage = message.Text
+		c.noteChatTailLocked(rec, message)
 		rec.atMe = message.AtMe
 		if c.state.ActiveChatID == "" || c.state.ActiveChatID == message.ChatID {
 			c.state.ActiveChatID = message.ChatID
@@ -1657,7 +1729,7 @@ func (c *Controller) consume(client Client) {
 					rec.log = rec.log[len(rec.log)-rec.limit():]
 				}
 				rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, false), rec.limit())
-				rec.lastMessage = stored.Text
+				c.noteChatTailLocked(rec, stored)
 				rec.atMe = stored.AtMe
 				c.touchChatLocked(stored.ChatID)
 				// 首条消息或当前会话的新消息：跟随为活动会话并渲染；其余
@@ -2196,7 +2268,7 @@ func (c *Controller) Send(ctx context.Context) error {
 		}
 		rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, true), rec.limit())
 	}
-	rec.lastMessage = stored.Text
+	c.noteChatTailLocked(rec, stored)
 	rec.atMe = false
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)

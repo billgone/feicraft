@@ -47,7 +47,8 @@ func TestChatRowTitleStyle(t *testing.T) {
 	}
 }
 
-// TestChatListRendersRowAnatomy 断言行解剖：头像/标题/徽标/预览/时间/静音/未读。
+// TestChatListRendersRowAnatomy 断言行解剖：头像/标题/徽标/预览/时间/未读。
+// iter-009 #5：静音铃迁到时间列下方，标题行内不再有"静音"文字标签。
 func TestChatListRendersRowAnatomy(t *testing.T) {
 	chats := []uimodel.ChatEntry{
 		{ID: "oc_a", Name: "研发群", LastMessage: "今天要发版", Unread: 2, AllMembers: true, LastActive: chatListNow.Add(-30 * time.Minute)},
@@ -61,11 +62,15 @@ func TestChatListRendersRowAnatomy(t *testing.T) {
 	for _, want := range []string{
 		"研发群", "今天要发版", "09:50", "全员", "2",
 		"张三", "收到", "昨天",
-		"机器人助手", "任务完成", "11月19日", "机器人", "静音",
+		"机器人助手", "任务完成", "11月19日", "机器人",
 	} {
 		if !tester.HasText(want) {
 			t.Fatalf("会话行缺少 %q: %v", want, tester.Texts())
 		}
+	}
+	// 静音铃不再以"静音"文字标签出现在标题行内（spec §6，官方无文字）。
+	if tester.HasText("静音") {
+		t.Fatalf("标题行不应渲染静音文字标签: %v", tester.Texts())
 	}
 }
 
