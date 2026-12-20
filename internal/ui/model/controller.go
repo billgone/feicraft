@@ -547,20 +547,24 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	}
 	c.mu.Unlock()
 	updates := make([]chatNameUpdate, 0, len(pending))
-	batchInfos := make([]coremodel.ChatInfo, 0, len(pending))
+	// allInfos 跨批累积全部 cmd 64 会话概要，最后整体交给 resolveP2PPeerNames；
+	// 此前仅传最后一批（内层 := 遮蔽外层），>100 会话时前面批次的 owner_id
+	// 丢失，对应单聊不参与补名。
+	allInfos := make([]coremodel.ChatInfo, 0, len(pending))
 	for start := 0; start < len(pending); start += maxNameBatchSize {
 		end := start + maxNameBatchSize
 		if end > len(pending) {
 			end = len(pending)
 		}
 		batch := pending[start:end]
-		batchInfos, err := client.PullChats(c.ctx, batch)
+		infos, err := client.PullChats(c.ctx, batch)
 		if err != nil {
 			// 失败静默：本轮不重试；解除在解析标记，按需路径仍可后续解析。
 			c.logger.Debug("批量会话名解析失败", "count", len(batch), "error", logging.RedactText(err.Error()))
 		} else {
-			byID := make(map[string]coremodel.ChatInfo, len(batchInfos))
-			for _, info := range batchInfos {
+			allInfos = append(allInfos, infos...)
+			byID := make(map[string]coremodel.ChatInfo, len(infos))
+			for _, info := range infos {
 				byID[info.ID] = info
 			}
 			c.mu.Lock()
@@ -576,19 +580,26 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 					}
 					// 空名也缓存（回退显示 id），避免对未知会话重复请求。
 					c.resolvedNames[id] = name
-					if rec, ok := c.chats[id]; ok {
-						if name != "" {
-							rec.name = name
-						}
-						if info.ID == id {
-							rec.memberCount = info.MemberCount
-							if rec.chatType == coremodel.ChatTypeUnknown {
-								rec.chatType = chatType
-							}
-						}
+					rec, hasRec := c.chats[id]
+					if hasRec && name != "" {
+						rec.name = name
 					}
-					if name != "" {
-						updates = append(updates, chatNameUpdate{id: id, name: name, memberCount: info.MemberCount, chatType: chatType})
+					if hasRec && info.ID == id {
+						rec.memberCount = info.MemberCount
+						// cmd 64 权威概要无条件覆盖本地 chatType：服务端数据
+						// 权威于本地陈旧默认值。此前仅在 Unknown 时纠正，历史
+						// 库把单聊写成 Group(2) 后自锁，单聊对端补名（cmd 46）
+						// 永不触发，列表行只能显示数字 id。
+						rec.chatType = chatType
+					}
+					if info.ID == id {
+						// 空名会话也要把修正后的 chatType 落库（自愈历史坏数
+						// 据）；新名为空时保留会话现有名，避免空名覆盖已有名。
+						persistedName := name
+						if persistedName == "" && hasRec {
+							persistedName = rec.name
+						}
+						updates = append(updates, chatNameUpdate{id: id, name: persistedName, memberCount: info.MemberCount, chatType: chatType})
 					}
 				}
 				c.commitLocked()
@@ -614,7 +625,7 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	}
 	// R1/T8：cmd 64 对单聊返回的名字为空（单聊名在对端用户资料）。对空名
 	// 单聊取对端用户 id 经 cmd 46 补名；仍拿不到保持显示 id。
-	c.resolveP2PPeerNames(client, accountID, generation, batchInfos, pending)
+	c.resolveP2PPeerNames(client, accountID, generation, allInfos, pending)
 }
 
 // chatTypeOfInfo 从 cmd 64 的会话概要派生会话形态；未知形态回退 P2P。
