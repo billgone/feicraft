@@ -164,23 +164,23 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 	}
 }
 
-// allMembersBadge 渲染"全员"徽标：蓝底半透明 + 蓝字（spec §1.2）。
+// allMembersBadge 渲染"全员"徽标：品牌蓝半透明底 + 渐变亮端字（spec §1.2）。
 func allMembersBadge(c *ui.Context) {
 	ui.Box(c).Height(16).Radius(4).PaddingX(4).Background(ui.RGBA(51, 112, 255, 0.25)).Center().Shrink(0).Children(func() {
-		ui.Text(c, "全员").FontSize(10).TextColor(ui.Hex(ColorAccent)).SingleLine()
+		ui.Text(c, "全员").FontSize(10).TextColor(ui.Hex(ColorAccentHover)).SingleLine()
 	})
 }
 
-// botBadge 渲染"机器人"徽标：黄系描边药丸（spec §1.2）。
+// botBadge 渲染"机器人"徽标：品牌橙描边药丸（spec §1.2 BadgeBot）。
 func botBadge(c *ui.Context) {
-	ui.Box(c).Height(16).Radius(8).PaddingX(6).Border(1, ui.Hex("#D8A516")).Center().Shrink(0).Children(func() {
-		ui.Text(c, "机器人").FontSize(10).TextColor(ui.Hex("#D8A516")).SingleLine()
+	ui.Box(c).Height(16).Radius(8).PaddingX(6).Border(1, ui.Hex(ColorBadgeBot)).Center().Shrink(0).Children(func() {
+		ui.Text(c, "机器人").FontSize(10).TextColor(ui.Hex(ColorBadgeBot)).SingleLine()
 	})
 }
 
-// atMeBadge 渲染 @我 徽标。
+// atMeBadge 渲染 @我 徽标：品牌橙底深墨字（spec §1.2）。
 func atMeBadge(c *ui.Context) {
 	ui.Box(c).Height(16).Radius(4).PaddingX(4).Background(ui.Hex(ColorDanger)).Center().Shrink(0).Children(func() {
-		ui.Text(c, "@我").FontSize(10).TextColor(ui.RGB(255, 255, 255)).SingleLine()
+		ui.Text(c, "@我").FontSize(10).TextColor(ui.Hex(ColorTextOnEmphasis)).SingleLine()
 	})
 }

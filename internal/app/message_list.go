@@ -13,9 +13,9 @@ import (
 
 // iter-006 T4：消息流气泡化（需求 R5）。
 // 日期分隔居中灰 12；同一发送者连续消息分组（首条头像+名字）；他人气泡
-// #262626 / 自己气泡 #133063 右对齐（头像右、已读单勾左下外侧、无名字）；
+// #262626 / 自己气泡 #1B3B7C 右对齐（头像右、已读单勾左下外侧、无名字）；
 // 正文 #EBEBEB 14；代码块白色卡片；图片圆角卡；引用缩略条；回应 pill；
-// 悬停工具条药丸（仅引用入口可用）。
+// 悬停工具条药丸（仅引用入口可用）。iter-008 品牌化：自己气泡换品牌蓝系。
 
 // messageReaction 是一条消息的回应展示数据（派生展示字段）。
 type messageReaction struct {
@@ -439,7 +439,8 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 	}
 }
 
-// bubbleBackground 返回气泡底色：自己 #133063，他人 #262626（spec §1.1）。
+// bubbleBackground 返回气泡底色：自己 #1B3B7C（品牌蓝系），他人 #262626
+// （spec §1.1）。
 func bubbleBackground(self bool, message coremodel.Message) ui.Color {
 	if self {
 		return ui.Hex(ColorBgBubbleSelf)
@@ -526,7 +527,7 @@ func codeCard(c *ui.Context, lang, code string) {
 		title = "代码"
 	}
 	ui.Column(c).FillWidth().Radius(RadiusCodeCard).Background(ui.Hex(ColorBgCodeCard)).Gap(0).Children(func() {
-		ui.Row(c).FillWidth().Padding(6, 10).Background(ui.Hex("#F0F2F5")).Children(func() {
+		ui.Row(c).FillWidth().Padding(6, 10).Background(ui.Hex(ColorBgCodeHeader)).Children(func() {
 			ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(ui.Hex(ColorTextOnCode))
 		})
 		ui.Column(c).FillWidth().Padding(8, 10).Gap(0).Children(func() {
@@ -534,7 +535,7 @@ func codeCard(c *ui.Context, lang, code string) {
 			for i, line := range lines {
 				line := line
 				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(ui.Hex("#A6ACB5")).AlignSelf(ui.End)
+					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(ui.Hex(ColorTextCodeLineNo)).AlignSelf(ui.End)
 					codeLineRich(c, line)
 				})
 			}
@@ -548,8 +549,8 @@ func codeLineRich(c *ui.Context, line string) {
 		line = " "
 	}
 	base := ui.Hex(ColorTextOnCode)
-	comment := ui.Hex("#8A9099")
-	keyColor := ui.Hex("#1C5EA8")
+	comment := ui.Hex(ColorTextCodeComment)
+	keyColor := ui.Hex(ColorCodeKey)
 	trimmed := strings.TrimSpace(line)
 	switch {
 	case strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";"):
@@ -591,7 +592,7 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 	})
 }
 
-// imageCard 渲染图片圆角卡：复用媒体缓存；自己消息容器 #133063。
+// imageCard 渲染图片圆角卡：复用媒体缓存；自己消息容器 #1B3B7C（品牌蓝系）。
 // 卡片取图片展示宽度 300 + 内缩 8 的定宽，保证媒体按钮几何确定，供
 // 懒加载视口判定使用。
 func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {

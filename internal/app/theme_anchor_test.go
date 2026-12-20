@@ -6,9 +6,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 本文件是 iter-006 的令牌锚定测试：internal/app/theme.go 中的每个常量
+// 本文件是 iter-006 起的令牌锚定测试：internal/app/theme.go 中的每个常量
 // 必须与 docs/spec/ui.md 的数值一一对应。修改任何令牌必须先改 spec 表并
-// 注明依据（实测/推断/用户补充截图），再同步这里。
+// 注明依据（实测/推断/用户补充截图/品牌化裁定），再同步这里。iter-008
+// UI 色系品牌化的旧值→新值映射见 docs/design/iter-008-brand-logo-and-icons.md §8。
 
 // TestThemeAnchorsSpecColors 断言颜色令牌与 spec §1 一致。
 func TestThemeAnchorsSpecColors(t *testing.T) {
@@ -19,22 +20,33 @@ func TestThemeAnchorsSpecColors(t *testing.T) {
 	}{
 		{"BgNav", ColorBgNav, "#28313A"},
 		{"BgNavSearch", ColorBgNavSearch, "#21272F"},
-		{"BgNavActive", ColorBgNavActive, "#535B62"},
+		{"BgNavActive", ColorBgNavActive, "#40577A"},
 		{"BgRail", ColorBgRail, "#1C1F21"},
 		{"BgList", ColorBgList, "#151515"},
 		{"BgDetail", ColorBgDetail, "#151515"},
 		{"BgSelected", ColorBgSelected, "#202C44"},
 		{"BgBubble", ColorBgBubble, "#262626"},
-		{"BgBubbleSelf", ColorBgBubbleSelf, "#133063"},
+		{"BgBubbleSelf", ColorBgBubbleSelf, "#1B3B7C"},
 		{"BgComposer", ColorBgComposer, "#1A1A1A"},
 		{"BgFileCard", ColorBgFileCard, "#292929"},
 		{"BgCodeCard", ColorBgCodeCard, "#FFFFFF"},
+		{"BgCodeHeader", ColorBgCodeHeader, "#F2F5FA"},
+		{"HoverBar", ColorHoverBar, "#1C1C1C"},
+		{"HoverLine", ColorHoverLine, "#2E2E2E"},
+		{"HoverDivider", ColorHoverDivider, "#101010"},
+		{"HoverTip", ColorHoverTip, "#3A3A3C"},
 		{"TextPrimary", ColorTextPrimary, "#EBEBEB"},
 		{"TextSecondary", ColorTextSecondary, "#B2B5B9"},
 		{"TextMuted", ColorTextMuted, "#757575"},
 		{"TextOnCode", ColorTextOnCode, "#24292F"},
+		{"TextCodeLineNo", ColorTextCodeLineNo, "#A6ACB5"},
+		{"TextCodeComment", ColorTextCodeComment, "#8A9099"},
+		{"TextOnEmphasis", ColorTextOnEmphasis, "#1C1F21"},
 		{"Accent", ColorAccent, "#3370FF"},
-		{"Danger", ColorDanger, "#F54A45"},
+		{"AccentHover", ColorAccentHover, "#4B8BFF"},
+		{"BadgeBot", ColorBadgeBot, "#FFB020"},
+		{"CodeKey", ColorCodeKey, "#2B5FD9"},
+		{"Danger", ColorDanger, "#FFB020"},
 		{"ReadCheck", ColorReadCheck, "#1FA18F"},
 		{"SendIdle", ColorSendIdle, "#525252"},
 	}
@@ -42,6 +54,26 @@ func TestThemeAnchorsSpecColors(t *testing.T) {
 		if tc.have != tc.want {
 			t.Errorf("令牌 %s = %s，spec 规定 %s", tc.name, tc.have, tc.want)
 		}
+	}
+}
+
+// TestThemeAnchorsAvatarPalette 断言头像/作者色板与 spec §1.2 一致：
+// 8 色、品牌主色居首、品牌靛紫在板（iter-008 点缀裁定）。
+func TestThemeAnchorsAvatarPalette(t *testing.T) {
+	if len(avatarPalette) != 8 {
+		t.Fatalf("头像色板应 8 色，实际 %d: %v", len(avatarPalette), avatarPalette)
+	}
+	if avatarPalette[0] != "#3370FF" {
+		t.Errorf("头像色板首位应为品牌主色 #3370FF，实际 %s", avatarPalette[0])
+	}
+	hasIndigo := false
+	for _, c := range avatarPalette {
+		if c == "#4B32D9" {
+			hasIndigo = true
+		}
+	}
+	if !hasIndigo {
+		t.Errorf("头像色板缺少品牌靛紫 #4B32D9: %v", avatarPalette)
 	}
 }
 
@@ -123,6 +155,7 @@ func TestFeishuThemeMatchesTokens(t *testing.T) {
 		{"Surface", theme.Surface, ColorBgComposer},
 		{"Text", theme.Text, ColorTextPrimary},
 		{"Accent", theme.Accent, ColorAccent},
+		{"AccentHover", theme.AccentHover, ColorAccentHover},
 		{"Danger", theme.Danger, ColorDanger},
 	}
 	for _, tc := range want {

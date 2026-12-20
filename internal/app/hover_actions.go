@@ -12,22 +12,19 @@ import (
 // 气泡上方发送者头位置、后续在侧 gutter），悬停时间标签出现精确时间
 // tooltip。全部为窗口覆盖层，不参与行布局。
 
-// 悬停覆盖层配色：官方截图主色统计（深灰分段条、分隔线、灰色图标），
-// 时间标签底色沿用消息区背景，用于盖住下方发送者名/占位。分隔线取比
-// 条底更深的颜色：图标灰 #757575 与条底 #1C1C1C 的抗锯齿混色落在两者
-// 之间，更深的分隔线可与之无混区分。
+// 悬停覆盖层配色（ColorHoverBar/Line/Divider/Tip）iter-008 起集中于
+// theme.go（spec §1.1 HoverBar 等）；官方截图主色统计（深灰分段条、分隔
+// 线、灰色图标），时间标签底色沿用消息区背景，用于盖住下方发送者名/占
+// 位。分隔线取比条底更深的颜色：图标灰 #757575 与条底 #1C1C1C 的抗锯齿
+// 混色落在两者之间，更深的分隔线可与之无混区分。
 const (
-	ColorHoverBar     = "#1C1C1C" // 工具条底
-	ColorHoverLine    = "#2E2E2E" // 工具条边框
-	ColorHoverDivider = "#101010" // 格间分隔线（深于条底，避开图标混色）
-	ColorHoverTip     = "#3A3A3C" // 精确时间 tooltip 底（官方深色小气泡）
-	hoverCellSize     = 30        // 图标 cell 宽（官方 ≈30 DIP）
-	hoverBarHeight    = 32        // 工具条高
-	hoverIconSize     = 18        // 图标渲染边长
-	hoverGap          = 8         // 工具条与气泡的间隙
-	hoverLabelGap     = 4         // 时间标签与气泡的间隙
-	hoverGutterGap    = 6         // gutter 标签与气泡的间隙
-	hoverTipFontSize  = 13        // tooltip 文字
+	hoverCellSize    = 30 // 图标 cell 宽（官方 ≈30 DIP）
+	hoverBarHeight   = 32 // 工具条高
+	hoverIconSize    = 18 // 图标渲染边长
+	hoverGap         = 8  // 工具条与气泡的间隙
+	hoverLabelGap    = 4  // 时间标签与气泡的间隙
+	hoverGutterGap   = 6  // gutter 标签与气泡的间隙
+	hoverTipFontSize = 13 // tooltip 文字
 )
 
 // hoverTimeText 时间标签文案：分组首条/带发送者头为“M月D日 HH:MM”，

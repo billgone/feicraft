@@ -141,10 +141,10 @@ func calendarIconWithDay(c *ui.Context) {
 	})
 }
 
-// unreadBadgePill 渲染未读红底白字圆点徽标。
+// unreadBadgePill 渲染未读橙底深墨字圆点徽标（品牌橙强调，spec §1.2）。
 func unreadBadgePill(c *ui.Context, text string) {
 	ui.Box(c).MinWidth(16).Height(16).Radius(8).Background(ui.Hex(ColorDanger)).Center().PaddingX(4).Shrink(0).Children(func() {
-		ui.Text(c, text).FontSize(10).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).SingleLine()
+		ui.Text(c, text).FontSize(10).FontWeight(600).TextColor(ui.Hex(ColorTextOnEmphasis)).SingleLine()
 	})
 }
 
@@ -208,10 +208,10 @@ func avatarInitial(name string) string {
 	return avatarInitialWithFallback(name, "飞")
 }
 
-// avatarColor 按名字散列从深色友好色板取头像底色。
+// avatarColor 按名字散列从头像/作者色板（theme.go avatarPalette，含品牌
+// 靛紫点缀）取头像底色。
 func avatarColor(name string) ui.Color {
-	palette := []string{"#3370FF", "#00B96B", "#D07A2A", "#ED6A45", "#9C6BFF", "#2AA5BF", "#B05FC4", "#6B8A2A"}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(name))
-	return ui.Hex(palette[h.Sum32()%uint32(len(palette))])
+	return ui.Hex(avatarPalette[h.Sum32()%uint32(len(avatarPalette))])
 }
