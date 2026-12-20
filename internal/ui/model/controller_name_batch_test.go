@@ -107,9 +107,11 @@ func TestCatchupTriggersBatchChatNameResolution(t *testing.T) {
 	}
 }
 
-// R1：解析成功的会话（含补收重新发现的）不再进入批量请求；已缓存名字的
-// 会话被跳过。
-func TestBatchChatNameResolutionSkipsResolvedChats(t *testing.T) {
+// R1/D1：重启后已持久化名的会话不再被批量解析永久豁免——名字“已解析”只在
+// 本 generation 已应用 cmd 64 概要/徽标（badgesGen）时才跳过：连接补收完成
+// 后已命名会话仍补跑一次 cmd 64（徽标派生与观察日志恢复），且本轮内不重复
+// （重试风暴防护保留，旧判定“名字已解析即永久跳过”已被 D1 修复取代）。
+func TestBatchChatNameResolutionRunsResolvedChatsOncePerGeneration(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
 	if _, err := messageStore.Append(ctx, store.Message{
@@ -123,7 +125,9 @@ func TestBatchChatNameResolutionSkipsResolvedChats(t *testing.T) {
 	}
 	chat := newNameBatchChat()
 	chat.state = coremodel.Connected
-	chat.fakeChat.chats = batchChatInfos()
+	infos := batchChatInfos()
+	infos["oc_named"] = coremodel.ChatInfo{ID: "oc_named", Name: "已命名"}
+	chat.fakeChat.chats = infos
 	chat.result = &feishu.CatchUpResult{MissingMessages: append(catchupMessages(),
 		feishu.CatchUpMessage{Message: coremodel.Message{ID: "om_named2", ChatID: "oc_named", SenderID: "ou_peer", Text: "再次", Position: 2}})}
 	controller := NewController(ControllerConfig{
@@ -145,12 +149,44 @@ func TestBatchChatNameResolutionSkipsResolvedChats(t *testing.T) {
 		}
 		return false
 	})
-	for _, call := range chat.pullCalls() {
-		for _, id := range call {
-			if id == "oc_named" {
-				t.Fatalf("已命名会话不应进入批量解析请求: %v", chat.pullCalls())
+	// 已命名会话本轮必须补跑一次 cmd 64（D1：徽标概要恢复）。
+	seenNamed := func() int {
+		seen := 0
+		for _, call := range chat.pullCalls() {
+			for _, id := range call {
+				if id == "oc_named" {
+					seen++
+				}
 			}
 		}
+		return seen
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if seenNamed() >= 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if seenNamed() < 1 {
+		t.Fatalf("已命名会话应在本轮补跑一次 cmd 64（徽标概要恢复）: %v", chat.pullCalls())
+	}
+	// 本 generation 内不得重复：静置窗口后仍恰好一次。
+	time.Sleep(200 * time.Millisecond)
+	if seen := seenNamed(); seen != 1 {
+		t.Fatalf("已命名会话本轮不得重复请求 cmd 64: %d 次 %v", seen, chat.pullCalls())
+	}
+	// 名字仍落库（重启 hydrate 无需再次请求）。
+	chats, err := messageStore.base.RecentChats(ctx, "ou_self", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]string{}
+	for _, row := range chats {
+		byID[row.ChatID] = row.Name
+	}
+	if byID["oc_named"] != "已命名" {
+		t.Fatalf("已命名会话名字落库被破坏: %+v", byID)
 	}
 }
 

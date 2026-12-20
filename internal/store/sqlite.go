@@ -17,7 +17,7 @@ import (
 
 const (
 	busyTimeoutMS = 5000
-	schemaVersion = 3
+	schemaVersion = 4
 	maxTextBytes  = 1 << 20
 )
 
@@ -72,6 +72,21 @@ CREATE TABLE cursors (
 	// 索引会把与发送合成位置碰撞的对端消息静默判成重复丢弃，必须解除。
 	{3, "解除 position 唯一约束", `
 DROP INDEX IF EXISTS messages_position_unique;`},
+	// iter-010：对端已读水位游标 kind=peer_read。v2 的 CHECK 白名单不含
+	// 该 kind（设计"零 schema 改动"前提不成立），按工程规则追加新版本：
+	// 重建 cursors 表扩展 CHECK，旧行原样复制，列与主键不变。
+	{4, "对端已读水位游标", `
+CREATE TABLE cursors_peer_read (
+ account_id TEXT NOT NULL, chat_id TEXT NOT NULL, kind TEXT NOT NULL,
+ position INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+ PRIMARY KEY (account_id, chat_id, kind),
+ CHECK (kind IN ('read', 'catchup', 'active', 'peer_read')),
+ CHECK (position >= 0)
+);
+INSERT INTO cursors_peer_read(account_id, chat_id, kind, position, updated_at)
+ SELECT account_id, chat_id, kind, position, updated_at FROM cursors;
+DROP TABLE cursors;
+ALTER TABLE cursors_peer_read RENAME TO cursors;`},
 }
 
 // SQLiteStore 将写入串行化，并限制为单个连接，避免同进程连接间锁竞争。
@@ -697,7 +712,7 @@ func validateCursor(accountID, chatID, kind string, position int64) error {
 		return errors.New("游标参数无效")
 	}
 	switch kind {
-	case CursorRead, CursorCatchup, CursorActive:
+	case CursorRead, CursorCatchup, CursorActive, CursorPeerRead:
 		return nil
 	default:
 		return errors.New("游标类型无效")

@@ -84,6 +84,9 @@ type Client struct {
 	dial     Dialer
 	now      func() time.Time
 	messages chan model.Message
+	// receipts 是对端已读回执通道（iter-010 cmd 41）；生命周期与 messages
+	// 通道完全一致：构造时创建、容量相同、从不 close、重连复用同一通道。
+	receipts chan model.ReadReceipt
 
 	region            auth.Region
 	gatewayURL        string
@@ -151,7 +154,8 @@ func New(opts Options) (*Client, error) {
 	return &Client{
 		session: opts.Session, tickets: opts.Tickets, http: opts.HTTP, logger: opts.Logger,
 		dial: opts.Dial, now: opts.Now,
-		messages: make(chan model.Message, opts.MessageBuffer), state: model.Disconnected,
+		messages: make(chan model.Message, opts.MessageBuffer),
+		receipts: make(chan model.ReadReceipt, opts.MessageBuffer), state: model.Disconnected,
 		region: opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
 		onConnected: opts.OnConnected,
@@ -373,6 +377,10 @@ func (c *Client) runOnce(ctx context.Context) error {
 		case proto.CommandPushBatchCopy:
 			// cmd 134 逐条转发批量推送；失败同样等补收，不中断连接。
 			_ = c.surfaceBatchCopy(ctx, packet.Payload)
+		case proto.CommandPushMessageReadCount:
+			// cmd 41 对端已读回执推送（iter-010）；解码失败等下一轮回执，
+			// 不中断连接。
+			_ = c.surfaceReadCount(ctx, packet.Payload)
 		}
 	}
 }
@@ -459,6 +467,24 @@ func (c *Client) surfaceBatchCopy(ctx context.Context, payload []byte) error {
 		messages = append(messages, msg)
 	}
 	return c.emit(ctx, messages)
+}
+
+// surfaceReadCount 处理 cmd 41 对端已读回执推送：解码后按到达顺序逐条投递
+// 回执通道（ctx 取消即返回，镜像 emit）；解码失败返回错误由分发层丢弃该
+// 推送，不影响连接与其余回执。
+func (c *Client) surfaceReadCount(ctx context.Context, payload []byte) error {
+	pairs, err := proto.ParseReadCountPush(payload)
+	if err != nil {
+		return err
+	}
+	for _, pair := range pairs {
+		select {
+		case c.receipts <- model.ReadReceipt{ChatID: pair.ChatID, MessageID: pair.MessageID, ReadCount: pair.ReadCount}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // pullMessagesByIds 经 HTTP 网关按 cmd 8 PullMessagesByIdsRequest 补拉消息。
@@ -589,6 +615,10 @@ func (c *Client) setState(state model.ConnectionState) {
 }
 
 func (c *Client) Messages() <-chan model.Message { return c.messages }
+
+// ReadReceipts 返回对端已读回执通道（iter-010 cmd 41）；与 Messages() 同级
+// 的只读视图，通道从不关闭。
+func (c *Client) ReadReceipts() <-chan model.ReadReceipt { return c.receipts }
 
 // putMessagePayload 用生成的官方类型构造 PutMessageRequest 载荷（cmd 5 的
 // payload）：富文本在 Content.rich_text=14，title=3 是字符串槽位保持空置。

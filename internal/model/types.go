@@ -139,6 +139,15 @@ type ChatInfo struct {
 	Muted bool
 }
 
+// ReadReceipt 是对端已读回执事件（iter-010）：cmd 41
+// PushMessageReadCountNotice.Pair 的投影，(ChatID, MessageID) 定位一条消息，
+// ReadCount 为该消息已读人数（P2P 语义 ReadCount>=1 即被对端读）。
+type ReadReceipt struct {
+	ChatID    string
+	MessageID string
+	ReadCount int32
+}
+
 // ConnectionState is safe to display; it contains no endpoint query or credentials.
 type ConnectionState string
 

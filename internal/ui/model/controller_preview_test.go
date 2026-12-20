@@ -105,7 +105,9 @@ func TestChatPreviewDerivationRules(t *testing.T) {
 	for _, tc := range cases {
 		c := newPreviewController(tc.names)
 		rec := &chatRecord{chatType: tc.chatType}
-		c.noteChatTailLocked(rec, tc.tail)
+		// iter-010：noteChatTailLocked 增加 accountID 入参以记录尾条自己
+		// position（tailSelfPosition），既有调用同步补参。
+		c.noteChatTailLocked(rec, tc.tail, "ou_self")
 		got := c.chatPreview(rec, "ou_self")
 		if got.sender != tc.wantSender {
 			t.Fatalf("%s: PreviewSender = %q，want %q", tc.name, got.sender, tc.wantSender)
@@ -113,9 +115,10 @@ func TestChatPreviewDerivationRules(t *testing.T) {
 		if got.selfSent != tc.wantSelf {
 			t.Fatalf("%s: PreviewSelfSent = %v，want %v", tc.name, got.selfSent, tc.wantSelf)
 		}
-		// 已读态槽位：本轮恒等于"自己发送"，字段透传后只改判据不改结构。
+		// 未知水位（本表未注入任何回执/游标）下 read 保守恒等于 selfSent；
+		// 已知水位判据见 TestChatPreviewReadWatermark。
 		if got.read != got.selfSent {
-			t.Fatalf("%s: PreviewRead 槽位应恒等于 selfSent: %+v", tc.name, got)
+			t.Fatalf("%s: 未知水位下 read 应恒等于 selfSent: %+v", tc.name, got)
 		}
 	}
 }

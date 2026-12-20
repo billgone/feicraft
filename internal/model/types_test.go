@@ -76,3 +76,12 @@ func TestMessageStructuredFieldsJSONRoundTrip(t *testing.T) {
 		t.Fatalf("结构化字段往返不一致: %+v", got)
 	}
 }
+
+// TestReadReceiptProjectionFields 钉住对端已读回执事件的投影字段（iter-010
+// cmd 41 Pair：chat_id/message_id/read_count），防止字段语义漂移。
+func TestReadReceiptProjectionFields(t *testing.T) {
+	rc := ReadReceipt{ChatID: "oc_a", MessageID: "om_1", ReadCount: 1}
+	if rc.ChatID != "oc_a" || rc.MessageID != "om_1" || rc.ReadCount != 1 {
+		t.Fatalf("ReadReceipt 投影字段错误: %+v", rc)
+	}
+}

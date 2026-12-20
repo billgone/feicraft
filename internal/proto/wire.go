@@ -38,23 +38,26 @@ const (
 	CommandPutMessage        = 5
 	CommandPullMessagesByIds = 8
 	CommandPullChatsByIds    = 64
-	CommandPushBatchCopy     = 134
-	CommandPushSid           = 6000
-	CommandPullPacketsBySids = 12001
-	PayloadPB                = 1
-	MessagePost              = 2
-	MessageFile              = 3
-	MessageText              = 4
-	MessageImage             = 5
-	MessageSystem            = 6
-	MessageAudio             = 7
-	MessageCard              = 14
-	MessageMedia             = 15
-	ChatP2P                  = 1
-	ChatGroup                = 2
-	ChatTopicGroup           = 3
-	ChatModeThread           = 2
-	ChatModeThreadV2         = 3
+	// CommandPushMessageReadCount 是对端已读回执推送（iter-010，研究 §4：
+	// PUSH_MESSAGE_READ_COUNT，按消息的已读人数实时通知）。
+	CommandPushMessageReadCount = 41
+	CommandPushBatchCopy        = 134
+	CommandPushSid              = 6000
+	CommandPullPacketsBySids    = 12001
+	PayloadPB                   = 1
+	MessagePost                 = 2
+	MessageFile                 = 3
+	MessageText                 = 4
+	MessageImage                = 5
+	MessageSystem               = 6
+	MessageAudio                = 7
+	MessageCard                 = 14
+	MessageMedia                = 15
+	ChatP2P                     = 1
+	ChatGroup                   = 2
+	ChatTopicGroup              = 3
+	ChatModeThread              = 2
+	ChatModeThreadV2            = 3
 )
 
 // maxDecompressedFrameBytes 限制单帧解压输出的上限：连接声明
@@ -330,6 +333,34 @@ func ParseBatchCopyPush(b []byte) ([]string, *pbentities.Message, error) {
 		last = m
 	}
 	return ids, last, nil
+}
+
+// ReadCountPair 是 cmd 41 PushMessageReadCountNotice.Pair 的投影（iter-010）：
+// (chat_id, message_id) 定位一条消息，read_count 是该消息的已读人数（P2P
+// 语义 read_count>=1 即被对端读；字段号见研究文档 §4.1）。
+type ReadCountPair struct {
+	ChatID    string
+	MessageID string
+	ReadCount int32
+}
+
+// ParseReadCountPush 解 cmd 41 对端已读回执推送载荷（镜像 cmd 134 先例）：
+// 投影 pairs 的 chat_id/message_id/read_count 字段；空 pairs 返回空切片
+// 非错误；坏载荷显式报错（fail closed），由调用方按坏推送丢弃。
+func ParseReadCountPush(payload []byte) ([]ReadCountPair, error) {
+	var push pbmessages.PushMessageReadCountNotice
+	if err := goproto.Unmarshal(payload, &push); err != nil {
+		return nil, fmt.Errorf("%w: %v", errWire, err)
+	}
+	pairs := make([]ReadCountPair, 0, len(push.GetPairs()))
+	for _, pair := range push.GetPairs() {
+		pairs = append(pairs, ReadCountPair{
+			ChatID:    pair.GetChatId(),
+			MessageID: pair.GetMessageId(),
+			ReadCount: pair.GetReadCount(),
+		})
+	}
+	return pairs, nil
 }
 
 // ParsePullMessagesByIdsResponse 解 cmd 8 响应：消息 id → Message 映射。

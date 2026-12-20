@@ -15,9 +15,12 @@ const (
 )
 
 const (
-	CursorRead      = "read"
-	CursorCatchup   = "catchup"
-	CursorActive    = "active"
+	CursorRead    = "read"
+	CursorCatchup = "catchup"
+	CursorActive  = "active"
+	// CursorPeerRead 是对端已读水位游标（iter-010）：cmd 41 回执推进的
+	// 每会话水位，复用 cursors 表（v4 迁移扩展 CHECK 白名单），只前进不回退。
+	CursorPeerRead  = "peer_read"
 	cursorSeparator = "\x00"
 )
 

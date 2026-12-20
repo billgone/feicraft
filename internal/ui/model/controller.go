@@ -50,6 +50,12 @@ type ReadStateClient interface {
 	MarkReadPosition(context.Context, string, int32, []string) error
 }
 
+// ReadReceiptClient 是可选的对端已读回执能力（iter-010 cmd 41）；基础
+// Client 不强制实现。
+type ReadReceiptClient interface {
+	ReadReceipts() <-chan coremodel.ReadReceipt
+}
+
 // HistoryClient 是可选的控制器级历史能力，隐藏 protobuf 实体细节。
 type HistoryClient interface {
 	PullHistoryMessages(context.Context, string, []int32) ([]coremodel.Message, error)
@@ -98,6 +104,11 @@ type State struct {
 	ActiveChatID  string
 	// CanLoadEarlier 表示活动会话缓存中存在更早 position 可供加载。
 	CanLoadEarlier bool
+	// ActivePeerReadPosition 是活动会话的对端已读水位（iter-010，cmd 41
+	// 回执推进）；ActivePeerReadKnown=false 表示无回执证据（无游标也无
+	// 回执），渲染层保守按已读处理（离线/未同步不回退）。
+	ActivePeerReadPosition int32
+	ActivePeerReadKnown    bool
 	// Chats 是会话列表快照（按最近活动排序），供原生聊天列表栏渲染。
 	Chats []ChatEntry
 }
@@ -125,17 +136,25 @@ type ChatEntry struct {
 	// PreviewSender 是预览发送者前缀（iter-009 #3，AC-4）；空表示不加前缀
 	// （P2P、系统消息、无发送者）。LastMessage 保持原文，前缀由渲染层拼装。
 	PreviewSender string
-	// PreviewSelfSent 表示尾条为自己发送（iter-009 #4，AC-5 绿勾显示条件；
-	// 本轮判据为"自己发送"，已读态为增强路径）。渲染层按它在预览行首绘勾。
+	// PreviewSelfSent 表示尾条为自己发送（iter-009 #4，AC-5 绿勾显示条件）。
+	// 渲染层按它在预览行首绘勾。
 	PreviewSelfSent bool
-	// PreviewRead 是已读态派生槽位：本轮恒等于 PreviewSelfSent，cmd 64
-	// ReadPosition/LastMessagePosition 字段透传后只改派生判据不改结构。
+	// PreviewRead 是已读态派生槽位（iter-010 判据）：P2P 下取"未知水位保守
+	// 已读，或尾条自己 position ≤ 对端已读水位（cursors kind=peer_read）"；
+	// 非 P2P 保持恒已读现状。槽位结构沿用 iter-009，判据修正依据
+	// docs/research/iter-010-read-receipt-protocol.md §3（chat.read_position
+	// 是我方水位，不能作对端回执判据）。
 	PreviewRead bool
 }
 
 // maxChatLogLines 限制每个会话保留的展示行与消息记录条数，避免长会话在
 // 内存里无限增长。
 const maxChatLogLines = 200
+
+// cursorKindPeerRead 是对端已读水位的持久化游标 kind（iter-010）：复用
+// cursors 表（零 schema 改动），只前进不回退；对端已读证据见
+// docs/research/iter-010-read-receipt-protocol.md §3。
+const cursorKindPeerRead = "peer_read"
 
 // chatRecord 是一个会话在控制器内的登记项：展示名（未解析前回退会话 id）、
 // 展示行、收到的消息记录（含元数据）、未读数与末条 @我 标记。
@@ -153,6 +172,15 @@ type chatRecord struct {
 	tailSenderID   string
 	tailSenderName string
 	tailKind       coremodel.MessageKind
+	// tailSelfPosition 是尾条为自己发送时该消息的 position（iter-010 预览
+	// 已读判据输入）；尾条非自己发送时保持 0。同样由 noteChatTailLocked
+	// 统一记录，不落库。
+	tailSelfPosition int32
+	// peerRead/peerReadKnown 是对端已读水位（iter-010，单调不减）：cmd 41
+	// 回执前移，会话登记时从 cursors(kind=peer_read) 恢复；Known=false 表示
+	// 从未收到回执且无游标，渲染保守按已读。随会话注册表重置清空。
+	peerRead      int32
+	peerReadKnown bool
 	// memberCount 是 cmd 64 解析出的群成员数（派生展示字段）。
 	memberCount int32
 	// bot/allMembers/muted 是行徽标的协议接线状态（iter-009 M5）：bot 由
@@ -162,6 +190,12 @@ type chatRecord struct {
 	bot        bool
 	allMembers bool
 	muted      bool
+	// badgesGen 记录已应用 cmd 64 概要/徽标的 generation（D1 修复）：重启后
+	// 持久化名预填 resolvedNames 时，名字“已解析”不再豁免本轮 cmd 64——
+	// resolveChatNamesBatch 的 pending 判定以“badgesGen >= generation”为准，
+	// 保证连接补收完成后对全部注册会话补跑一次概要拉取，徽标派生与观察日志
+	// 不因名字已解析而被跳过。随会话注册表重置清空。
+	badgesGen uint64
 	// hasEarlier 表示数据库中存在当前显示窗口之前的游标。
 	hasEarlier bool
 	// historyBefore 是独立于展示窗口的数据库分页游标，避免满 200 条时重复取同一页。
@@ -333,11 +367,21 @@ func (c *Controller) update(change func(*State)) {
 	c.changed()
 }
 
-// commitLocked 把会话注册表投影进 State.Chats。排序键统一为会话最近消息
-// 时间（R2）：最新在上；无消息时间戳的会话保持注册表相对顺序（稳定排序），
-// 纯本地行为（选中、已读）不改变顺序。
+// commitLocked 把会话注册表投影进 State.Chats，并刷新活动会话的对端已读
+// 水位快照（iter-010）。排序键统一为会话最近消息时间（R2）：最新在上；
+// 无消息时间戳的会话保持注册表相对顺序（稳定排序），纯本地行为（选中、
+// 已读）不改变顺序。
 func (c *Controller) commitLocked() {
 	accountID := c.accountID
+	// iter-010：活动会话的对端已读水位随每次状态提交刷新；无登记或无活动
+	// 会话时保持未知（渲染保守按已读）。
+	if rec, ok := c.chats[c.state.ActiveChatID]; ok {
+		c.state.ActivePeerReadPosition = rec.peerRead
+		c.state.ActivePeerReadKnown = rec.peerReadKnown
+	} else {
+		c.state.ActivePeerReadPosition = 0
+		c.state.ActivePeerReadKnown = false
+	}
 	entries := make([]ChatEntry, 0, len(c.chatOrder))
 	for _, id := range c.chatOrder {
 		rec, ok := c.chats[id]
@@ -359,22 +403,29 @@ func (c *Controller) commitLocked() {
 
 // noteChatTailLocked 记录尾条消息及其预览派生输入。lastMessage 赋值的 4 处
 // 路径（补收/实时/发送/持久化恢复）统一走它，避免四处重复规则；预览字段由
-// commitLocked 统一派生，发送者名在尾条之后解析成功也随帧刷新。调用方必须
-// 持有 c.mu。
-func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message) {
+// commitLocked 统一派生，发送者名在尾条之后解析成功也随帧刷新。accountID
+// 供尾条自己 position 派生（iter-010：tailSelfPosition，预览已读判据输入）。
+// 调用方必须持有 c.mu。
+func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message, accountID string) {
 	rec.lastMessage = last.Text
 	rec.tailSenderID = last.SenderID
 	rec.tailSenderName = last.SenderName
 	rec.tailKind = last.Kind
+	rec.tailSelfPosition = 0
+	if accountID != "" && last.SenderID == accountID {
+		rec.tailSelfPosition = last.Position
+	}
 }
 
-// chatPreview 是会话列表预览标记的统一派生结果（iter-009 #3/#4，AC-4/AC-5）。
+// chatPreview 是会话列表预览标记的统一派生结果（iter-009 #3/#4，AC-4/AC-5；
+// iter-010 已读判据接入）。
 type chatPreview struct {
 	// sender 是预览前缀发送者名；空表示不加前缀（P2P、系统消息、无发送者）。
 	sender string
-	// selfSent 表示尾条为自己发送（本轮绿勾显示条件）。
+	// selfSent 表示尾条为自己发送（绿勾显示条件）。
 	selfSent bool
-	// read 是已读态槽位，本轮恒等于 selfSent；已读字段透传后切换判据。
+	// read 是已读态槽位：P2P 下未知水位保守已读、已知水位按尾条自己
+	// position ≤ 水位判定；非 P2P 保持恒已读现状。
 	read bool
 }
 
@@ -384,14 +435,27 @@ type chatPreview struct {
 // 等 cmd 64 解析出群形态后随帧补上前缀。发送者名优先尾条快照，缺失回查
 // 已解析名缓存，再缺失回退发送者 id（与消息流规则一致）；系统消息与空发送
 // 者（名与 id 均缺）不加；自己发送的尾条同样加前缀（官方未提供反证，保持
-// 统一规则，spec §6 注记）。绿勾本轮判据为"尾条自己发送"；已读态（cmd 64
-// ReadPosition/LastMessagePosition 对照）为增强路径，PreviewRead 槽位恒等于
-// selfSent，字段透传后只改本函数。调用方必须持有 c.mu。
+// 统一规则，spec §6 注记）。已读判据（iter-010）：P2P 尾条在"水位未知
+// （保守已读）或尾条自己 position ≤ 对端已读水位（cursors kind=peer_read）
+// "时为已读；非 P2P 本轮不接回执，保持恒已读现状。判据依据
+// docs/research/iter-010-read-receipt-protocol.md §3——chat.read_position
+// 是我方水位，不能作对端回执对照（iter-009 预设已被推翻并在此勘误）。
+// 调用方必须持有 c.mu。
 func (c *Controller) chatPreview(rec *chatRecord, accountID string) chatPreview {
 	p := chatPreview{}
 	if accountID != "" && rec.tailSenderID != "" && rec.tailSenderID == accountID {
 		p.selfSent = true
-		p.read = true
+		switch {
+		case rec.chatType != coremodel.ChatTypeP2P:
+			// 非 P2P 本轮不接回执（研究 §4），保持恒已读现状。
+			p.read = true
+		case !rec.peerReadKnown:
+			// 水位未知（无游标也无回执）：保守按已读，离线/未同步不回退。
+			p.read = true
+		default:
+			// P2P 已知水位：尾条自己 position ≤ 水位 才算已读。
+			p.read = rec.tailSelfPosition <= rec.peerRead
+		}
 	}
 	if (rec.chatType != coremodel.ChatTypeGroup && rec.chatType != coremodel.ChatTypeTopicGroup) ||
 		rec.tailKind == coremodel.MessageKindSystem {
@@ -436,7 +500,8 @@ func (c *Controller) resetChatsLocked() {
 }
 
 // chatLocked 取（或建）会话登记项；新登记项以已缓存名称（否则回退会话 id）
-// 命名，并移到最近活动首位。
+// 命名，并移到最近活动首位。新登记时加载持久化的对端已读水位（iter-010
+// 登记时加载：注册点是唯一入口，覆盖补收/实时/发送/恢复全部路径）。
 func (c *Controller) chatLocked(id string) *chatRecord {
 	rec, ok := c.chats[id]
 	if ok {
@@ -448,8 +513,24 @@ func (c *Controller) chatLocked(id string) *chatRecord {
 	}
 	rec = &chatRecord{name: name}
 	c.chats[id] = rec
+	c.loadPeerReadCursorLocked(rec, id)
 	c.touchChatLocked(id)
 	return rec
+}
+
+// loadPeerReadCursorLocked 在会话首次登记时恢复持久化的对端已读水位
+// （cursors kind=peer_read，iter-010）：无记录或任何读取错误一律保持未知
+// （渲染保守按已读），不报错不刷日志。调用方必须持有 c.mu。
+func (c *Controller) loadPeerReadCursorLocked(rec *chatRecord, chatID string) {
+	if c.store == nil || c.accountID == "" || rec.peerReadKnown {
+		return
+	}
+	position, err := c.store.Cursor(c.ctx, c.accountID, chatID, cursorKindPeerRead)
+	if err != nil || position <= 0 {
+		return
+	}
+	rec.peerRead = int32(position)
+	rec.peerReadKnown = true
 }
 
 // touchChatLocked 把会话移到最近活动首位。
@@ -606,7 +687,7 @@ func (c *Controller) resolveChat(id string, client Client, accountID string, gen
 		// iter-009 M5：徽标派生字段（全员/静音）随概要入库；候选字段观察值
 		// 记 Debug 日志留真机证据。
 		if hasResolved {
-			c.applyChatBadgesLocked(id, resolved, rec)
+			c.applyChatBadgesLocked(id, resolved, rec, generation)
 		}
 		c.commitLocked()
 	}
@@ -649,7 +730,17 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 	c.mu.Lock()
 	pending := make([]string, 0, len(c.chatOrder))
 	for _, id := range c.chatOrder {
-		if _, resolved := c.resolvedNames[id]; resolved || c.resolving[id] {
+		if c.resolving[id] {
+			continue
+		}
+		rec := c.chats[id]
+		// 名字已解析只在本 generation 已应用过 cmd 64 概要/徽标时才豁免
+		// （D1 修复）：重启后 hydrate 会把持久化名预填进 resolvedNames，
+		// 旧判定“名字已解析即跳过”使补收后的批量解析整批为空，徽标派生
+		// （applyChatBadgesLocked）与观察日志整条被跳过，真机表现为无全员
+		// 徽标/静音铃、P2P 机器人会话无徽标。badgesGen 未达本 generation
+		//（含 rec 为 nil，视为需要）时仍纳入本轮 cmd 64。
+		if _, resolved := c.resolvedNames[id]; resolved && rec != nil && rec.badgesGen >= generation {
 			continue
 		}
 		c.resolving[id] = true
@@ -703,7 +794,7 @@ func (c *Controller) resolveChatNamesBatch(client Client, accountID string, gene
 						rec.chatType = chatType
 						// iter-009 M5：徽标派生字段（全员/静音）随概要入库；
 						// 候选字段观察值记 Debug 日志留真机证据。
-						c.applyChatBadgesLocked(id, info, rec)
+						c.applyChatBadgesLocked(id, info, rec, generation)
 					}
 					if info.ID == id {
 						// 空名会话也要把修正后的 chatType 落库（自愈历史坏数
@@ -769,9 +860,10 @@ func entryIsBot(profileType pbentities.ChatterType) bool {
 // applyChatBadgesLocked 把 cmd 64 会话概要的徽标派生字段写入会话登记项
 // （iter-009 #2/#5，AC-2/AC-3）。全员徽标两个候选字段（GroupType[TENANT]/
 // IsTenant）的观察值与派生结果记入 Debug 日志，为真机复验固化映射形状保留
-// 证据（设计 §2.2）；静音按 IsRemind=false（缺省 true=非静音）。调用方必须
-// 持有 c.mu。
-func (c *Controller) applyChatBadgesLocked(chatID string, info coremodel.ChatInfo, rec *chatRecord) {
+// 证据（设计 §2.2）；静音按 IsRemind=false（缺省 true=非静音）。generation
+// 置位 rec.badgesGen（D1 修复）：名字“已解析”只在概要已应用过时才豁免下轮
+// 批量拉取。调用方必须持有 c.mu。
+func (c *Controller) applyChatBadgesLocked(chatID string, info coremodel.ChatInfo, rec *chatRecord, generation uint64) {
 	c.logger.Debug("会话徽标字段观察", "chat_id", chatID,
 		"group_type_tenant", info.GroupTypeTenant, "is_tenant", info.IsTenant,
 		"all_members", info.AllMembers, "muted", info.Muted)
@@ -780,17 +872,30 @@ func (c *Controller) applyChatBadgesLocked(chatID string, info coremodel.ChatInf
 	}
 	rec.allMembers = info.AllMembers
 	rec.muted = info.Muted
+	rec.badgesGen = generation
+}
+
+// messageIsSystem 判断消息是否为系统消息：判别器锚定模型层 Kind 字段
+// （coremodel.MessageKindSystem，与会话列表 UI 的 isSystem 派生、预览
+// 前缀豁免同一字段），不按 sender_id 硬编码系统发送者 id。
+func messageIsSystem(message coremodel.Message) bool {
+	return message.Kind == coremodel.MessageKindSystem
 }
 
 // refreshChatBotLocked 按当前资料解析缓存重算会话的机器人徽标（iter-009
 // #1，AC-1）：会话消息的任一发送者资料 Type==BOT 即置位（群 bot 成员；
-// P2P 对端经 owner→cmd 46 链路解析后同样落在 resolvedProfiles）。置位单向：
-// 会话含机器人成员后不回退。调用方必须持有 c.mu。
+// P2P 对端经 owner→cmd 46 链路解析后同样落在 resolvedProfiles）。系统消息
+// 发送者豁免（D3 修复）：其缓存资料可能 Type=BOT（真机 user_cache 里系统
+// 发送者 user_type=2），但它不代表会话成员构成，按它置位会把真人会话整行
+// 误标机器人。置位单向：会话含机器人成员后不回退。调用方必须持有 c.mu。
 func (c *Controller) refreshChatBotLocked(rec *chatRecord) {
 	if rec == nil || rec.bot {
 		return
 	}
 	for i := range rec.log {
+		if messageIsSystem(rec.log[i]) {
+			continue
+		}
 		if profile, ok := c.resolvedProfiles[strings.TrimSpace(rec.log[i].SenderID)]; ok && entryIsBot(profile.Type) {
 			rec.bot = true
 			return
@@ -945,6 +1050,20 @@ func (c *Controller) backfillCachedSenderNamesLocked(rec *chatRecord, accountID 
 	if c.store == nil || len(rec.log) == 0 {
 		return
 	}
+	// 参与机器人徽标派生的发送者集合（D3 修复）：系统消息发送者豁免——其缓
+	// 存资料可能 Type=BOT（真机 user_cache 里 sender '1' 的形状），但它不代
+	// 表会话成员构成，按它置位会把真人会话整行误标机器人。集合与消息顺序无
+	// 关：发送者出现在任一非系统消息里才参与；对端本身是 BOT（普通消息）的
+	// 置位语义保持不变。
+	badgeSenders := make(map[string]struct{}, len(rec.log))
+	for i := range rec.log {
+		if messageIsSystem(rec.log[i]) {
+			continue
+		}
+		if sender := strings.TrimSpace(rec.log[i].SenderID); sender != "" {
+			badgeSenders[sender] = struct{}{}
+		}
+	}
 	queried := make(map[string]struct{}, len(rec.log))
 	for i := range rec.log {
 		sender := strings.TrimSpace(rec.log[i].SenderID)
@@ -960,7 +1079,7 @@ func (c *Controller) backfillCachedSenderNamesLocked(rec *chatRecord, accountID 
 				profile := feishu.Profile{ID: user.UserID, Name: user.DisplayName, AvatarKey: user.AvatarKey, AvatarURL: user.AvatarURL,
 					Type: pbentities.ChatterType(user.UserType)}
 				c.resolvedProfiles[sender] = profile
-				if entryIsBot(profile.Type) {
+				if _, badges := badgeSenders[sender]; badges && entryIsBot(profile.Type) {
 					rec.bot = true
 				}
 				if name := strings.TrimSpace(user.DisplayName); name != "" {
@@ -1111,7 +1230,7 @@ func (c *Controller) install(data coremodel.SessionData) error {
 			rec.historyBefore = int64(earliestPosition(rec.log))
 			if len(rec.log) > 0 {
 				last := rec.log[len(rec.log)-1]
-				c.noteChatTailLocked(rec, last)
+				c.noteChatTailLocked(rec, last, accountID)
 				rec.atMe = last.AtMe
 			}
 			if chat.name != chat.id {
@@ -1330,7 +1449,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		}
 		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
 		c.rebuildChatLinesLocked(rec, accountID)
-		c.noteChatTailLocked(rec, message)
+		c.noteChatTailLocked(rec, message, accountID)
 		rec.atMe = message.AtMe
 		if c.state.ActiveChatID == "" || c.state.ActiveChatID == message.ChatID {
 			c.state.ActiveChatID = message.ChatID
@@ -1581,7 +1700,9 @@ func p2pPeerIDForChat(info coremodel.ChatInfo, log []coremodel.Message, accountI
 // resolveP2PPeerNames 对名字为空的单聊（P2P）按对端用户 id 批量解析名字
 // （R1/T8：cmd 64 对单聊返回的名字为空，单聊名在对端用户资料）。成功写
 // resolvedNames（会话与对端共用一张表）与 rec.name 并落库；失败静默，行内
-// 保持显示 id。对端名已在别处（如成员解析）解析出的直接复用，不重复请求；
+// 保持显示 id。名字已解析的单聊不再补名，但对端资料缺类型（缺失或
+// UNKNOWN_CHATTER）时仍纳入批次补类型（D1 修复：机器人徽标数据源）。
+// 对端名已在别处（如成员解析）解析出的直接复用，不重复请求；
 // peer 为空或已在解析中的会话跳过。
 func (c *Controller) resolveP2PPeerNames(client Client, accountID string, generation uint64, chats []coremodel.ChatInfo, chatIDs []string) {
 	chatters, ok := client.(ChattersClient)
@@ -1601,27 +1722,39 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 	peerToChat := make(map[string]string, len(chatIDs))
 	if current {
 		for _, chatID := range chatIDs {
-			if name := c.resolvedNames[chatID]; name != "" {
-				continue // 名字已解析。
-			}
 			rec := c.chats[chatID]
 			if rec == nil || rec.chatType != coremodel.ChatTypeP2P {
 				continue
 			}
 			peer := p2pPeerIDForChat(infos[chatID], rec.log, accountID)
-			// 对端名已在别处（如成员解析轮）解析出：直接复用补名，不再请求。
-			// 该检查必须先于 resolving 判断——成员轮可能在解锁后、防重标记释
-			// 放前完成名字缓存，此时不能因"在途"跳过，否则单聊会话名永久停
-			// 留数字 id（并发窗口回归，见 TestP2PPeerNameReusedWhileResolving）。
-			if name := c.resolvedNames[peer]; name != "" {
-				c.resolvedNames[chatID] = name
-				rec.name = name
-				// iter-009 M5（AC-1）：复用的对端资料是机器人时同样置位徽标。
-				if profile, ok := c.resolvedProfiles[peer]; ok && entryIsBot(profile.Type) {
-					rec.bot = true
+			if c.resolvedNames[chatID] != "" {
+				// 名字已解析（含重启后的持久化名，D1 修复）：补名不再是目标，
+				// 但对端类型仍是机器人徽标的数据源——旧判定直接 continue，无
+				// profile 无类型的对端（真机：假勤/ops 等不在 user_cache）永远
+				// 取不到 BOT 标记。仅当对端资料已存在且类型非 UNKNOWN 时跳过；
+				// 否则与未解析会话共用下方批次登记（memberAttempts/resolving
+				// 防重语义不变）。
+				if peer == "" {
+					continue
 				}
-				updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
-				continue
+				if profile, ok := c.resolvedProfiles[peer]; ok && profile.Type != pbentities.ChatterType_UNKNOWN_CHATTER {
+					continue
+				}
+			} else {
+				// 对端名已在别处（如成员解析轮）解析出：直接复用补名，不再请求。
+				// 该检查必须先于 resolving 判断——成员轮可能在解锁后、防重标记释
+				// 放前完成名字缓存，此时不能因"在途"跳过，否则单聊会话名永久停
+				// 留数字 id（并发窗口回归，见 TestP2PPeerNameReusedWhileResolving）。
+				if name := c.resolvedNames[peer]; name != "" {
+					c.resolvedNames[chatID] = name
+					rec.name = name
+					// iter-009 M5（AC-1）：复用的对端资料是机器人时同样置位徽标。
+					if profile, ok := c.resolvedProfiles[peer]; ok && entryIsBot(profile.Type) {
+						rec.bot = true
+					}
+					updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
+					continue
+				}
 			}
 			if peer == "" || c.resolving[peer] {
 				continue
@@ -1758,17 +1891,35 @@ func (c *Controller) persistMessage(ctx context.Context, accountID string, messa
 	return stored, true, nil
 }
 
-// consume 先落盘去重，再更新展示；重复或写失败不改变会话状态。
+// consume 先落盘去重，再更新展示；重复或写失败不改变会话状态。客户端实现
+// 可选 ReadReceiptClient 能力时，同一循环并行消费对端已读回执通道。
 func (c *Controller) consume(client Client) {
 	defer func() {
 		c.mu.Lock()
 		delete(c.consuming, client)
 		c.mu.Unlock()
 	}()
+	// iter-010：创建消费者时按可选能力断言缓存回执通道；nil 通道的 select
+	// 分支永久阻塞，等价于能力不可用。
+	var receipts <-chan coremodel.ReadReceipt
+	if capability, ok := client.(ReadReceiptClient); ok {
+		receipts = capability.ReadReceipts()
+	}
 	for {
 		select {
 		case <-c.ctx.Done():
 			return
+		case rc, ok := <-receipts:
+			if !ok {
+				// 回执通道关闭：与既有可选能力同等降级——置 nil 让本分支永久
+				// 阻塞，不中断主消息循环（feishu.Client 的通道从不关闭；关闭
+				// 只见于测试替身）。
+				receipts = nil
+				continue
+			}
+			if c.handleReadReceipt(client, rc) {
+				c.changed()
+			}
 		case msg, ok := <-client.Messages():
 			if !ok {
 				return
@@ -1815,7 +1966,7 @@ func (c *Controller) consume(client Client) {
 					rec.log = rec.log[len(rec.log)-rec.limit():]
 				}
 				rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, false), rec.limit())
-				c.noteChatTailLocked(rec, stored)
+				c.noteChatTailLocked(rec, stored, accountID)
 				rec.atMe = stored.AtMe
 				c.touchChatLocked(stored.ChatID)
 				// 首条消息或当前会话的新消息：跟随为活动会话并渲染；其余
@@ -1850,6 +2001,80 @@ func (c *Controller) consume(client Client) {
 			}
 		}
 	}
+}
+
+// handleReadReceipt 处理一条对端已读回执（iter-010，cmd 41 投影）：仅
+// "自己发送 + P2P + 可定位 position"的回执生效，水位单调前进并持久化
+// cursors(kind=peer_read)；其余情况 Debug 忽略，不影响水位与连接。返回
+// 是否前进（前进才需要通知变更刷新预览与详情）。镜像其他 handler 的锁
+// 纪律：内部持 c.mu 完成全部判定与提交。
+func (c *Controller) handleReadReceipt(client Client, rc coremodel.ReadReceipt) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client != client {
+		return false // 旧 client 的迟到回执直接丢弃。
+	}
+	rec := c.chats[rc.ChatID]
+	if rec == nil {
+		c.logger.Debug("回执会话未登记，忽略", "chat_id", rc.ChatID)
+		return false
+	}
+	position, senderID, found := c.lookupReceiptPositionLocked(rec, rc.ChatID, rc.MessageID)
+	if !found {
+		c.logger.Debug("回执消息无法定位，忽略", "chat_id", rc.ChatID, "message_id", rc.MessageID)
+		return false
+	}
+	if senderID != c.accountID {
+		c.logger.Debug("回执消息非自己发送，忽略", "chat_id", rc.ChatID, "message_id", rc.MessageID)
+		return false
+	}
+	if rec.chatType != coremodel.ChatTypeP2P {
+		c.logger.Debug("回执会话非单聊，忽略", "chat_id", rc.ChatID)
+		return false
+	}
+	if position <= 0 {
+		// position 非正（理论不可达）不能作为水位，否则会把已知位翻真并把
+		// 水位钉在 0，令全部自己消息误判未读。
+		return false
+	}
+	if rec.peerReadKnown && position <= rec.peerRead {
+		return false // 乱序/重复回执：水位不回退，无副作用。
+	}
+	rec.peerRead = position
+	rec.peerReadKnown = true
+	if c.store != nil {
+		// 前进即持久化；失败仅 Warn 不阻断（下一轮回执会再次尝试推进）。
+		if err := c.store.SetCursor(c.ctx, c.accountID, rc.ChatID, cursorKindPeerRead, int64(position)); err != nil {
+			c.logger.Warn("对端已读水位写入失败", "chat_id", rc.ChatID, "error", logging.RedactText(err.Error()))
+		}
+	}
+	c.commitLocked()
+	return true
+}
+
+// lookupReceiptPositionLocked 反查回执消息的 position 与发送者：先在会话
+// 消息记录尾部线性反查（maxChatLogLines 界内，从尾向头）；未命中且存储可用
+// 时回查 GetMessage（本地 SQLite 单条查询）。都未命中返回 found=false。
+// 调用方必须持有 c.mu。
+func (c *Controller) lookupReceiptPositionLocked(rec *chatRecord, chatID, messageID string) (position int32, senderID string, found bool) {
+	if messageID != "" {
+		for i := len(rec.log) - 1; i >= 0; i-- {
+			if rec.log[i].ID == messageID {
+				return rec.log[i].Position, rec.log[i].SenderID, true
+			}
+		}
+	}
+	if c.store != nil && messageID != "" {
+		row, ok, err := c.store.GetMessage(c.ctx, c.accountID, chatID, messageID)
+		if err != nil {
+			c.logger.Debug("回执消息存储反查失败", "chat_id", chatID, "error", logging.RedactText(err.Error()))
+			return 0, "", false
+		}
+		if ok {
+			return int32(row.Position), row.SenderID, true
+		}
+	}
+	return 0, "", false
 }
 
 // OpenChat 打开通讯录创建的 P2P 会话，并异步刷新官方会话详情。
@@ -2354,7 +2579,7 @@ func (c *Controller) Send(ctx context.Context) error {
 		}
 		rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, true), rec.limit())
 	}
-	c.noteChatTailLocked(rec, stored)
+	c.noteChatTailLocked(rec, stored, accountID)
 	rec.atMe = false
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)

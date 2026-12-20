@@ -37,6 +37,24 @@ type recordingStore struct {
 	appendHook   func()
 	appendCalls  int
 	messageCalls int
+	// cursorWrites 记录 SetCursor 调用序列（iter-010 AC-4 需要裁决"只前进
+	// 不回退"的写入行为，新增观察字段，不改变委托行为）。
+	cursorWritesLog []cursorWrite
+}
+
+// cursorWrite 是一次 SetCursor 调用的观察记录。
+type cursorWrite struct {
+	accountID string
+	chatID    string
+	kind      string
+	position  int64
+}
+
+// cursorWrites 返回 SetCursor 调用序列副本（仅 kind=peer_read 断言使用）。
+func (s *recordingStore) cursorWrites() []cursorWrite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]cursorWrite(nil), s.cursorWritesLog...)
 }
 
 func newRecordingStore(t *testing.T) *recordingStore {
@@ -113,6 +131,9 @@ func (s *recordingStore) Cursor(ctx context.Context, accountID, chatID, kind str
 	return s.base.Cursor(ctx, accountID, chatID, kind)
 }
 func (s *recordingStore) SetCursor(ctx context.Context, accountID, chatID, kind string, position int64) error {
+	s.mu.Lock()
+	s.cursorWritesLog = append(s.cursorWritesLog, cursorWrite{accountID: accountID, chatID: chatID, kind: kind, position: position})
+	s.mu.Unlock()
 	return s.base.SetCursor(ctx, accountID, chatID, kind, position)
 }
 
