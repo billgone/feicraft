@@ -245,6 +245,63 @@ func TestBatchChatNameResolutionRunsOncePerGeneration(t *testing.T) {
 	}
 }
 
+// G1（R1 无补收能力路径）：客户端未实现 CatchUp 时，coordinateCatchup 的
+// 早退分支在连接就绪后也必须触发一轮批量会话名解析；名字解析进列表并落库，
+// 重启 hydrate 无需再次请求。
+func TestConnectionReadyWithoutCatchupTriggersBatchChatNameResolution(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	chat := newFakeChat()
+	chat.state = coremodel.Connected
+	chat.chats = map[string]coremodel.ChatInfo{
+		"oc_plain": {ID: "oc_plain", Name: "普通群", Group: true, MemberCount: 5},
+	}
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 预置一个未解析会话进入注册表（注册但无消息；不走实时消息路径，避免
+	// 按需解析污染批量请求断言）。
+	controller.mu.Lock()
+	controller.chatLocked("oc_plain")
+	controller.commitLocked()
+	controller.mu.Unlock()
+	controller.ConnectionReady(chat)
+	waitFor(t, controller, func(s State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_plain" && entry.Name == "普通群" {
+				return true
+			}
+		}
+		return false
+	})
+	chat.mu.Lock()
+	pulled := append([]string(nil), chat.pulledChatIDs...)
+	chat.mu.Unlock()
+	if len(pulled) != 1 || pulled[0] != "oc_plain" {
+		t.Fatalf("连接就绪应触发一轮批量 cmd 64: %v", pulled)
+	}
+	// 名字必须落库，重启 hydrate 无需再次请求。
+	chats, err := messageStore.base.RecentChats(ctx, "ou_self", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := false
+	for _, row := range chats {
+		if row.ChatID == "oc_plain" && row.Name == "普通群" {
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("无补收能力路径解析的名字未落库: %+v", chats)
+	}
+}
+
 // R1：大会话量按 ≤100/批分批请求。
 func TestBatchChatNameResolutionSplitsIntoHundredBatches(t *testing.T) {
 	chat := newNameBatchChat()

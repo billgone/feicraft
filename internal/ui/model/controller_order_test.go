@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,22 @@ import (
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/store"
 )
+
+// readCatchupChat 在补收假客户端上叠加已读上报能力（ReadStateClient），
+// 供顺序测试断言“标记已读”路径确实执行且不影响列表顺序。
+type readCatchupChat struct {
+	*catchupChat
+	reads chan readCall
+}
+
+func newReadCatchupChat() *readCatchupChat {
+	return &readCatchupChat{catchupChat: newCatchupChat(), reads: make(chan readCall, 8)}
+}
+
+func (f *readCatchupChat) MarkReadPosition(_ context.Context, chatID string, position int32, ids []string) error {
+	f.reads <- readCall{chatID: chatID, position: position, id: strings.Join(ids, ",")}
+	return nil
+}
 
 // R2：排序键 = 会话最近消息时间，最新在上；补收入库后必须把最新消息的
 // 会话置顶，本地选中/已读不改变顺序。
@@ -30,7 +47,7 @@ func TestCatchupBumpsLatestMessageChatToTop(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	chat := newCatchupChat()
+	chat := newReadCatchupChat()
 	chat.state = coremodel.Connected
 	// 补收给 oc_old 带来全局最新一条消息：oc_old 必须升到列表首位。
 	chat.result = &feishu.CatchUpResult{MissingMessages: []feishu.CatchUpMessage{
@@ -63,6 +80,69 @@ func TestCatchupBumpsLatestMessageChatToTop(t *testing.T) {
 	}
 	if got := controller.State().Chats; got[0].ID != "oc_old" || got[1].ID != "oc_new" {
 		t.Fatalf("选中不得改变顺序: %+v", got)
+	}
+	// G2：上面的 SelectChat 已对非置顶会话 oc_new 执行标记已读——先等待协议
+	// 已读上报到达证实该路径确实执行，再断言列表顺序不变且未读清零。
+	select {
+	case got := <-chat.reads:
+		if got.chatID != "oc_new" || got.position != 1 || got.id != "om_new1" {
+			t.Fatalf("非置顶会话已读上报 = %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("对非置顶会话的标记已读未上报")
+	}
+	if got := controller.State().Chats; got[0].ID != "oc_old" || got[1].ID != "oc_new" {
+		t.Fatalf("标记已读不得改变顺序: %+v", got)
+	}
+	if got := controller.State().Chats[1]; got.ID != "oc_new" || got.Unread != 0 {
+		t.Fatalf("标记已读后 oc_new 未读应清零: %+v", got)
+	}
+}
+
+// G3（零时间戳稳定排序）：无消息时间戳的会话（LastActive 零值）投影后按
+// 注册表相对顺序稳定排在有时间戳会话之后，且本地选中触发重新投影时互不换位。
+func TestChatsWithoutTimestampKeepRegistryOrder(t *testing.T) {
+	chat := newFakeChat()
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+	})
+	defer controller.Close()
+	if err := controller.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 两个零时间戳会话：注册进会话注册表但无任何消息（LastActive 零值），
+	// 注册顺序 oc_zero_first 在前（chatLocked 前插后变成 oc_zero_second 在前）。
+	controller.mu.Lock()
+	controller.chatLocked("oc_zero_first")
+	controller.chatLocked("oc_zero_second")
+	controller.commitLocked()
+	controller.mu.Unlock()
+	if got := controller.State().Chats; got[0].ID != "oc_zero_second" || got[1].ID != "oc_zero_first" {
+		t.Fatalf("零时间戳会话应按注册表相对顺序投影: %+v", got)
+	}
+	// 一条带消息时间的实时消息：oc_timed 必须排在两个零时间戳会话之前。
+	chat.messages <- coremodel.Message{ID: "om_timed", ChatID: "oc_timed", SenderID: "ou_a",
+		Text: "带时间戳", Position: 1, CreatedAt: time.Now().UTC()}
+	waitFor(t, controller, func(s State) bool { return len(s.Chats) == 3 && s.Chats[0].ID == "oc_timed" })
+	assertZeroTimestampTailOrder(t, controller)
+	// 本地选中触发一次重新投影：零时间戳会话互不换位，仍稳定在时间会话之后。
+	if err := controller.SelectChat("oc_zero_first"); err != nil {
+		t.Fatal(err)
+	}
+	assertZeroTimestampTailOrder(t, controller)
+}
+
+// assertZeroTimestampTailOrder 断言投影顺序为 [oc_timed, oc_zero_second,
+// oc_zero_first]，且两个零时间戳会话的 LastActive 保持零值。
+func assertZeroTimestampTailOrder(t *testing.T, controller *Controller) {
+	t.Helper()
+	got := controller.State().Chats
+	if got[0].ID != "oc_timed" || got[1].ID != "oc_zero_second" || got[2].ID != "oc_zero_first" {
+		t.Fatalf("零时间戳会话应保持注册表相对顺序稳定排在时间会话之后: %+v", got)
+	}
+	if !got[1].LastActive.IsZero() || !got[2].LastActive.IsZero() {
+		t.Fatalf("零时间戳会话的 LastActive 应为零值: %+v", got[1:])
 	}
 }
 
