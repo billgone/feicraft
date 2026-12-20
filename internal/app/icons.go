@@ -64,6 +64,11 @@ var (
 	IconReadCheck = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
 	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
 
+	// 文件卡图标（spec §5：文档页/文件夹，iter-009 #14，官方白色文档页
+	// + 折角与文件夹双图标布局，几何近似自绘）。
+	IconFileDoc    = iconSVG(`<path d="M6.5 3.5 h7 L18 8 v11 a1.5 1.5 0 0 1 -1.5 1.5 h-10 A1.5 1.5 0 0 1 5 19 V5 a1.5 1.5 0 0 1 1.5 -1.5 z"/><path d="M13.5 3.5 V8 H18"/>`)
+	IconFileFolder = iconSVG(`<path d="M4 7 a2 2 0 0 1 2 -2 h4 l2 2.5 h6 a2 2 0 0 1 2 2 V17 a2 2 0 0 1 -2 2 H6 a2 2 0 0 1 -2 -2 z"/>`)
+
 	// 悬停工具条图标（对照官方截图 captures/ui-iter006/official-hover-*.png：
 	// 点赞/引用/转发/收藏/更多，24px 网格 1.8 描边自绘，几何近似）。
 	IconHoverLike    = iconSVG(`<path d="M7.5 10.5 V19.5"/><path d="M7.5 11 l3.1 -6 a1.9 1.9 0 0 1 3.5 1 l-0.9 3.5 h4.3 a2 2 0 0 1 2 2.4 l-1.1 5.2 a2 2 0 0 1 -2 1.4 H7.5"/>`)
@@ -112,6 +117,8 @@ func allIcons() map[string]*ui.SVG {
 		"compose.chevron":  IconChevronDown,
 		"status.readcheck": IconReadCheck,
 		"status.belloff":   IconBellOff,
+		"file.doc":         IconFileDoc,
+		"file.folder":      IconFileFolder,
 		"hover.like":       IconHoverLike,
 		"hover.quote":      IconHoverQuote,
 		"hover.forward":    IconHoverForward,

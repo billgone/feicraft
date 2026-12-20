@@ -12,7 +12,8 @@ import (
 
 // 官方悬停交互回归（captures/ui-iter006/official-hover-opponent-first.png、
 // official-hover-opponent-subsequent.png、official-hover-time-tooltip.png）：
-// 悬停工具条为分段图标条（5 格 4 线、气泡侧旁垂直居中），时间标签分组
+// 悬停工具条为分段图标条（5 格 4 线；iter-009 N-5 裁决：自己消息在气泡
+// 下方左对齐，他人消息维持气泡右侧垂直居中待样本），时间标签分组
 // 首条在气泡上方（M月D日 HH:MM）、后续在侧 gutter（HH:MM），悬停时间
 // 标签出现精确时间 tooltip（YYYY年M月D日 HH:MM:SS，空间不足翻转）。
 // 工具条与时间标签均为窗口覆盖层，不参与行布局（无位移核心断言保留）。
@@ -129,9 +130,11 @@ func TestHoverToolbarOverlayNoLayoutShift(t *testing.T) {
 	}
 }
 
-// TestHoverToolbarSideAndCenter 工具条在被悬停气泡旁边、垂直居中：他人
-// 消息在气泡右侧，自己消息在气泡左侧；不再出现在气泡下方整行。
-func TestHoverToolbarSideAndCenter(t *testing.T) {
+// TestHoverToolbarOtherMessageRightAndCenter 他人消息工具条维持气泡右侧、
+// 垂直居中（iter-009 N-5：他人消息官方无样本，镜像位置保持现状待校准）；
+// 自己消息的位置按官方裁决另测（气泡下方左对齐，见
+// TestHoverToolbarSelfBelowBubbleLeftAligned）。
+func TestHoverToolbarOtherMessageRightAndCenter(t *testing.T) {
 	messages := hoverMessages()
 	tester, _ := newHoverTester(messages, nil)
 	tester.Frame()
@@ -151,23 +154,6 @@ func TestHoverToolbarSideAndCenter(t *testing.T) {
 	centerDelta := (bar.Y + bar.H/2) - (text.Y + text.H/2)
 	if centerDelta < -4 || centerDelta > 4 {
 		t.Fatalf("工具条应与气泡垂直居中: 偏差 %.1f", centerDelta)
-	}
-
-	// 自己消息：工具条在气泡左侧、垂直居中（官方无截图，镜像推断）。
-	selfText := hoverTextCenter(t, tester, "好的")
-	selfBar, ok := tester.Find("消息操作")
-	if !ok {
-		t.Fatalf("自己消息工具条未渲染: %v", tester.Texts())
-	}
-	if selfBar.X+selfBar.W >= selfText.X {
-		t.Fatalf("自己消息工具条应在气泡左侧: 工具条右缘=%.1f 文本左缘=%.1f", selfBar.X+selfBar.W, selfText.X)
-	}
-	if gap := selfText.X - (selfBar.X + selfBar.W); gap >= 60 {
-		t.Fatalf("工具条应贴着气泡而非整行端: 间隙 %.1f", gap)
-	}
-	selfDelta := (selfBar.Y + selfBar.H/2) - (selfText.Y + selfText.H/2)
-	if selfDelta < -4 || selfDelta > 4 {
-		t.Fatalf("自己消息工具条应与气泡垂直居中: 偏差 %.1f", selfDelta)
 	}
 }
 

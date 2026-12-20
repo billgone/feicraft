@@ -405,7 +405,8 @@ func (s *messageListState) hoverKey(row displayRow, message coremodel.Message) s
 }
 
 // hoverActionsOverlay 在气泡或覆盖层自身（工具条/时间标签）被悬停时，
-// 把分段图标工具条（气泡侧旁垂直居中）与时间标签画进窗口覆盖层，自身
+// 把分段图标工具条（自己消息气泡下方左对齐、他人消息气泡右侧垂直居中）
+// 与时间标签画进窗口覆盖层，自身
 // 不占行布局——真机缺陷正是工具条进流使行高突变，虚拟列表按锚点重排
 // 导致消息跳动与新旧两帧叠影。指针从气泡移到工具条或时间标签上时由
 // hoverKeep 保持可见；全部移出时先整帧隐藏（保留节点，不与同帧对话框
@@ -427,10 +428,12 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		bar := hoverToolbar(c)
 		bar.Key("hover-toolbar:" + key)
 		if self {
-			// 自己消息：工具条在气泡左侧（官方无截图，镜像推断）。
-			bar.AttachTo(bubble, ui.AnchorLeft, ui.AnchorRight).MarginEnd(hoverGap)
+			// 自己消息：工具条在气泡下方、左对齐（气泡组左缘，iter-009
+			// N-5 按官方截图裁决，spec §6）。
+			bar.AttachTo(bubble, ui.AnchorBottomStart, ui.AnchorTopStart).MarginTop(hoverGap)
 		} else {
-			// 他人消息：工具条在气泡右侧，AttachTo 侧锚点自带垂直居中。
+			// 他人消息：工具条在气泡右侧（官方无他人消息样本，镜像维持
+			// 现状待样本校准），AttachTo 侧锚点自带垂直居中。
 			bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
 		}
 		if bubbleHovered || bar.Hovered() || label.Hovered() {
@@ -467,12 +470,15 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 }
 
 // selfMessageRow 渲染自己消息：右对齐气泡 + 头像在右 + 已读单勾左下外侧
-// （官方为纯图标无文字，iter-006 曾误加“已读”标签）。返回气泡元素供
-// 悬停覆盖层锚定。
+// （官方为纯图标无文字，iter-006 曾误加“已读”标签）。文件卡的已读单勾
+// 改挂在卡左下（iter-009 #14，官方文件卡形态），行外不再重复渲染。
+// 返回气泡元素供悬停覆盖层锚定。
 func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) ui.Element {
 	var bubble ui.Element
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Justify(ui.End).Children(func() {
-		ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+		if message.Kind != coremodel.MessageKindFile {
+			ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+		}
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			bubble = s.bubbleBody(c, message, true)
 		})
@@ -500,7 +506,7 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 	case coremodel.MessageKindImage:
 		return s.imageCard(c, message, self)
 	case coremodel.MessageKindFile:
-		return s.fileCard(c, message)
+		return s.fileCard(c, message, self)
 	default:
 		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).Children(func() {
 			if message.ParentID != "" {
@@ -677,22 +683,88 @@ func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, s
 	})
 }
 
-// fileCard 渲染文件附件卡（BgFileCard）；定宽 320，文件名超长省略。
-func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message) ui.Element {
-	return ui.Row(c).Width(320).Gap(10).Padding(10).Radius(RadiusRow).Background(pal(c).BgFileCard).AlignItems(ui.Center).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
-			name := strings.TrimSpace(message.FileName)
-			if name == "" {
-				name = "未命名文件"
+// fileCardName 文件卡文件名派生（#14）：有名去首尾空白，无名回退
+// "未命名文件"（纯函数，UT 锚定）。
+func fileCardName(message coremodel.Message) string {
+	if name := strings.TrimSpace(message.FileName); name != "" {
+		return name
+	}
+	return "未命名文件"
+}
+
+// fileCardHint 文件卡副行文案派生（#14，AC-11）：默认官方"点击查看"
+// （accent 形态，AccentHover 色）；媒体处理中/保存失败/保存结果即时回显
+// 在同一副行（非 accent 形态）。纯函数，UT 锚定。
+func fileCardHint(loading bool, err error, saved string) (string, bool) {
+	switch {
+	case loading:
+		return "处理中…", false
+	case err != nil:
+		return "保存失败，可重试", false
+	case saved != "":
+		return saved, false
+	}
+	return "点击查看", true
+}
+
+// fileCard 渲染文件附件卡（iter-009 #14，AC-11；spec §6）：整卡可点复用
+// 媒体预览管线（未加载点击触发下载、已加载/有缓存打开既有预览浮层），
+// 文档页图标 + 文件名 + "点击查看"副行（无大小）+ 右侧云上传/文件夹双
+// 图标；自己发送的卡左下绿色圆圈勾（判据同预览勾）。定宽 320，文件名
+// 超长省略。
+func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {
+	var row *mediaRowState
+	loading, saved := false, ""
+	var loadErr error
+	if s.Media != nil {
+		row = s.Media.row(message)
+		row.mu.Lock()
+		loading, loadErr, saved = row.loading, row.err, row.message
+		row.mu.Unlock()
+	}
+	hintText, hintAccent := fileCardHint(loading, loadErr, saved)
+	card := ui.ButtonBase(c).Width(320).Padding(10).Radius(RadiusRow).Background(pal(c).BgFileCard).AlignItems(ui.Center)
+	card.Children(func() {
+		ui.Column(c).FillWidth().Gap(4).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, IconFileDoc).FontSize(24).TextColor(pal(c).TextPrimary)
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, fileCardName(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary).SingleLine()
+					hintColor := pal(c).AccentHover
+					if !hintAccent {
+						hintColor = pal(c).TextMuted
+					}
+					if loadErr != nil {
+						hintColor = pal(c).Danger
+					}
+					ui.Text(c, hintText).FontSize(FontAux).TextColor(hintColor).SingleLine()
+				})
+				ui.Spacer(c)
+				if s.Media != nil {
+					s.Media.fileActions(c, message, row)
+				}
+			})
+			if self {
+				ui.Row(c).PaddingX(2).Children(func() {
+					ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+				})
 			}
-			ui.Text(c, name).FontSize(FontBody).TextColor(pal(c).TextPrimary).SingleLine()
-			ui.Text(c, messageFileSize(message.FileSize)).FontSize(FontAux).TextColor(pal(c).TextMuted)
 		})
-		ui.Spacer(c)
-		if s.Media != nil {
-			s.Media.fileRow(c, message, s.Media.row(message))
-		}
 	})
+	if s.Media != nil && card.Clicked() {
+		switch {
+		case loading:
+			// 下载/保存进行中：不重复触发、不开预览。
+		case !row.loaded && loadErr != nil:
+			s.Media.load(c, message, row)
+		case row.loaded:
+			s.Media.openPreview(c, row.entry)
+		default:
+			// 未加载：点击卡片触发下载（官方"点击查看"）。
+			s.Media.load(c, message, row)
+		}
+	}
+	return card
 }
 
 // messageFilePreviewText FILE 消息的"[文件]"占位派生（N-2，AC-8）：文件名

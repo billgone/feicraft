@@ -58,6 +58,8 @@ type MediaUI struct {
 	saver   FileSaver
 	chooser SaveChooser
 
+	openFolder func(string) error
+
 	mu           sync.Mutex
 	rows         map[string]*mediaRowState
 	decoded      map[string]ui.ImageSource
@@ -79,7 +81,8 @@ func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, cho
 	ctx, cancel := context.WithCancel(context.Background())
 	return &MediaUI{
 		store: store, preview: preview, saver: saver, chooser: chooser,
-		rows: map[string]*mediaRowState{}, decoded: map[string]ui.ImageSource{},
+		openFolder: mygo.Shell.OpenPath,
+		rows:       map[string]*mediaRowState{}, decoded: map[string]ui.ImageSource{},
 		ctx: ctx, cancel: cancel,
 	}
 }
@@ -198,24 +201,35 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowSt
 }
 
 func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaRowState) {
-	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Height(160).FillWidth().Background(c.Theme().SurfaceHover).Radius(6)
-	if element.InViewMargin(240) {
-		m.load(c, message, row)
-	}
+	// 高度在构建本帧时同步派生（N-6：不能靠解码回调改行高）：已加载即读
+	// 解码位图尺寸定高，未加载/失败回退默认 160，占位稳定。
+	height := imageDisplayDefaultHeight
 	row.mu.Lock()
 	loading, loaded, entry, loadErr := row.loading, row.loaded, row.entry, row.err
 	row.mu.Unlock()
+	var source ui.ImageSource
 	if loaded {
-		source, err := m.decodedImage(entry)
+		var err error
+		source, err = m.decodedImage(entry)
 		if err == nil {
-			ui.Image(c, source).Size(300, 160)
-		}
-		if err != nil {
+			w, h := ui.ImageSize(source)
+			if h > 0 {
+				height = imageDisplayHeight(w/h, imageDisplayWidth)
+			}
+		} else {
 			row.mu.Lock()
 			row.loaded, row.err = false, errors.New("图片缓存损坏")
 			row.mu.Unlock()
-			loaded, loadErr = false, row.err
+			loaded, loadErr, source = false, row.err, nil
 		}
+	}
+	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Height(height).FillWidth().Background(c.Theme().SurfaceHover).Radius(6)
+	if element.InViewMargin(240) {
+		m.load(c, message, row)
+	}
+	if source != nil {
+		// 默认 Contain 适配：框高即派生高，位图按纵横比完整显示不裁切。
+		ui.Image(c, source).Size(imageDisplayWidth, height)
 	}
 	if element.Clicked() {
 		if !loaded && loadErr != nil {
@@ -246,20 +260,41 @@ func (m *MediaUI) openPreview(c *ui.Context, entry media.Entry) {
 	}
 }
 
-func (m *MediaUI) fileRow(c *ui.Context, message coremodel.Message, row *mediaRowState) {
-	button := ui.Button(c, "下载"+message.FileName).Key("save-" + m.rowKey(message))
-	if button.Clicked() {
+// fileActions 文件卡右侧双图标（iter-009 #14，AC-11；spec §6）：云上传
+// 图标触发现有保存流程（无障碍标签沿用"下载<文件名>"），文件夹图标打开
+// 本地缓存目录（openFolder 边界注入，生产默认 Shell.OpenPath）。下载与
+// 保存状态文案改由文件卡副行即时回显（fileCardHint）。
+func (m *MediaUI) fileActions(c *ui.Context, message coremodel.Message, row *mediaRowState) {
+	cloud := ui.ButtonBase(c).Size(28, 28).Center().Label("下载" + message.FileName).Key("save-" + m.rowKey(message))
+	cloud.Children(func() {
+		// 云上传/同步形状复用 IconRailSync（计划内新增图标仅
+		// IconFileDoc/IconFileFolder）。
+		ui.Icon(c, IconRailSync).FontSize(18).TextColor(pal(c).TextMuted)
+	})
+	if cloud.Clicked() {
 		m.save(c, message, row)
 	}
-	row.mu.Lock()
-	loading, loadErr, saveMessage := row.loading, row.err, row.message
-	row.mu.Unlock()
-	if loading {
-		ui.Text(c, "处理中…").FontSize(12)
-	} else if loadErr != nil {
-		ui.Text(c, "保存失败，可重试").FontSize(12).TextColor(c.Theme().Danger)
-	} else if saveMessage != "" {
-		ui.Text(c, saveMessage).FontSize(12)
+	folder := ui.ButtonBase(c).Size(28, 28).Center().Label("打开文件夹").Key("folder-" + m.rowKey(message))
+	folder.Children(func() {
+		ui.Icon(c, IconFileFolder).FontSize(18).TextColor(pal(c).TextMuted)
+	})
+	if folder.Clicked() {
+		m.openCachedFolder(message)
+	}
+}
+
+// openCachedFolder 打开文件所在本地缓存目录：仅已缓存（CachedPath 命中）
+// 时触发，未缓存不打开。
+func (m *MediaUI) openCachedFolder(message coremodel.Message) {
+	if m.store == nil || m.openFolder == nil {
+		return
+	}
+	metadata, err := mediaMetadataFor(message)
+	if err != nil {
+		return
+	}
+	if path, ok := m.store.CachedPath(metadata); ok {
+		_ = m.openFolder(filepath.Dir(path))
 	}
 }
 
@@ -348,21 +383,32 @@ func safeCardSummary(summary string) string {
 	return string(runes)
 }
 
-func messageFileSize(size int64) string {
-	if size <= 0 {
-		return "大小未知"
+// 图片消息卡展示几何（iter-009 N-6，AC-17；spec §6）：展示宽固定 300
+// （与图片/文件卡内容宽一致，保证媒体按钮几何确定，供懒加载视口判定），
+// 高度按解码位图纵横比派生并夹取在 [80, 320]，防极端长/宽图撑爆虚拟
+// 列表；未加载/解码前保持默认 160，占位稳定、滚动锚点不跳。
+const (
+	imageDisplayWidth         float32 = 300
+	imageDisplayDefaultHeight float32 = 160
+	imageDisplayMinHeight     float32 = 80
+	imageDisplayMaxHeight     float32 = 320
+)
+
+// imageDisplayHeight 按纵横比派生图片展示高（spec §6）：高 = 展示宽 ÷
+// 宽高比，上限 320、下限 80；宽高比或宽度非法（≤0）回退默认 160。
+// 纯函数，UT 锚定各比例与上下限。
+func imageDisplayHeight(aspect, containerWidth float32) float32 {
+	if aspect <= 0 || containerWidth <= 0 {
+		return imageDisplayDefaultHeight
 	}
-	units := []string{"B", "KiB", "MiB", "GiB"}
-	value := float64(size)
-	unit := 0
-	for value >= 1024 && unit < len(units)-1 {
-		value /= 1024
-		unit++
+	height := containerWidth / aspect
+	if height > imageDisplayMaxHeight {
+		return imageDisplayMaxHeight
 	}
-	if unit == 0 {
-		return fmt.Sprintf("%d B", size)
+	if height < imageDisplayMinHeight {
+		return imageDisplayMinHeight
 	}
-	return fmt.Sprintf("%.1f %s", value, units[unit])
+	return height
 }
 
 // MediaFileSaver 用应用缓存服务实现原生文件保存流程。

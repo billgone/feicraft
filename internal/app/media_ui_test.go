@@ -74,7 +74,8 @@ func (s *fakeMediaStore) Download(_ context.Context, metadata *feishu.MediaMetad
 func (s *fakeMediaStore) CachedPath(metadata *feishu.MediaMetadata) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return metadata.Key, s.calls[metadata.Key] > 0 && metadata.Key != s.errKey
+	// 缓存路径契约：返回真实对象路径（文件夹入口据此打开所在目录）。
+	return s.path, s.calls[metadata.Key] > 0 && metadata.Key != s.errKey
 }
 
 func (s *fakeMediaStore) callCount(key string) int {
@@ -162,7 +163,14 @@ func waitMedia(t *testing.T, tester *ui.Tester, predicate func() bool) {
 func TestMediaRowsLazyLoadOnlyNearViewport(t *testing.T) {
 	store := newFakeMediaStore(t)
 	messages := mediaMessages(100)
-	tester, state, _ := mediaTester(store, messages, nil, nil, nil)
+	// N-6 起图片行高按纵横比派生（夹具 1:1 → 300px），480 高窗口只容一行；
+	// 用 1200 高窗口保持"多行可见"的测试前提（语义不变）。
+	state := messageListState{chatID: "oc_1", Media: NewMediaUI(store, nil, nil, nil)}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 640, 1200, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.UseScreenReader()
 	tester.Frame()
 	first, last := state.list.Visible()
 	if last <= first {
@@ -235,8 +243,12 @@ func TestMediaFileMetadataAndSaveFlowE2E(t *testing.T) {
 	messages := []coremodel.Message{{ID: "om_file", ChatID: "oc_1", Kind: coremodel.MessageKindFile, ImageKey: "file_1", FileName: "方案.pdf", FileSize: 1024, FileMIME: "application/pdf"}}
 	tester, _, _ := mediaTester(store, messages, nil, saver, fakeSaveChooser{path: destination})
 	tester.Frame()
-	if !tester.HasText("方案.pdf") || !tester.HasText("1.0 KiB") {
+	// iter-009 #14：副行为官方"点击查看"，不再显示大小。
+	if !tester.HasText("方案.pdf") || !tester.HasText("点击查看") {
 		t.Fatalf("文件元数据未展示: %v", tester.Texts())
+	}
+	if tester.HasText("1.0 KiB") {
+		t.Fatalf("文件卡副行不应显示大小: %v", tester.Texts())
 	}
 	if err := tester.Click("下载方案.pdf"); err != nil {
 		t.Fatal(err)
