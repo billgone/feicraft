@@ -28,11 +28,19 @@ func main() {
 }
 
 func run() error {
-	server := flag.String("server", "", "pb_server.desc 路径（长连接网关协议，冲突时优先保留）")
-	client := flag.String("client", "", "pb.desc 路径（客户端 im/v1 业务对象）")
-	out := flag.String("out", "internal/pb", "输出目录（相对模块根，整个目录由本工具托管）")
-	batchSize := flag.Int("batch", 40, "每批最多生成的文件数")
-	flag.Parse()
+	return runWithArgs(os.Args[1:], FindModuleRoot)
+}
+
+// runWithArgs 解析命令行参数并执行生成流水线；args 与模块根查找函数均可注入
+// 便于测试（生产传 os.Args[1:] 与 FindModuleRoot）。参数格式错误仍按既有
+// 行为直接退出进程（flag.ExitOnError，退出码 2）。
+func runWithArgs(args []string, findRoot func(string) (string, error)) error {
+	flags := flag.NewFlagSet("genproto", flag.ExitOnError)
+	server := flags.String("server", "", "pb_server.desc 路径（长连接网关协议，冲突时优先保留）")
+	client := flags.String("client", "", "pb.desc 路径（客户端 im/v1 业务对象）")
+	out := flags.String("out", "internal/pb", "输出目录（相对模块根，整个目录由本工具托管）")
+	batchSize := flags.Int("batch", 40, "每批最多生成的文件数")
+	flags.Parse(args)
 
 	start := time.Now()
 	if *server == "" || *client == "" {
@@ -41,27 +49,32 @@ func run() error {
 	if *batchSize <= 0 {
 		return fmt.Errorf("-batch 必须为正整数")
 	}
-
-	moduleRoot, err := FindModuleRoot(".")
+	moduleRoot, err := findRoot(".")
 	if err != nil {
 		return err
 	}
+	return generateAt(moduleRoot, *server, *client, *out, *batchSize, start)
+}
+
+// generateAt 在给定模块根上执行完整生成流水线；moduleRoot 与 start 注入便于测试。
+// 合并与生成规则见 merge.go / generate.go / batch.go 的注释。
+func generateAt(moduleRoot, server, client, out string, batchSize int, start time.Time) error {
 	modulePath, err := ReadModulePath(moduleRoot)
 	if err != nil {
 		return err
 	}
-	cfg := Config{ImportPrefix: modulePath + "/" + filepath.ToSlash(*out), ModulePath: modulePath}
+	cfg := Config{ImportPrefix: modulePath + "/" + filepath.ToSlash(out), ModulePath: modulePath}
 
-	srvFiles, err := LoadFiles(*server)
+	srvFiles, err := LoadFiles(server)
 	if err != nil {
 		return err
 	}
-	cliFiles, err := LoadFiles(*client)
+	cliFiles, err := LoadFiles(client)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("输入：%s（%d 个 proto 文件）+ %s（%d 个 proto 文件）\n",
-		*server, len(srvFiles), *client, len(cliFiles))
+		server, len(srvFiles), client, len(cliFiles))
 
 	merged, err := Merge(srvFiles, cliFiles)
 	if err != nil {
@@ -101,13 +114,13 @@ func run() error {
 			len(pkgs), len(plan.SplitFiles), strings.Join(headStrings(plan.SplitFiles, 3), "、"))
 	}
 
-	if err := CleanOutput(filepath.Join(moduleRoot, *out)); err != nil {
+	if err := CleanOutput(filepath.Join(moduleRoot, out)); err != nil {
 		return err
 	}
 
-	batches := SplitBatches(merged.Files, plan, cfg, *batchSize)
+	batches := SplitBatches(merged.Files, plan, cfg, batchSize)
 	fmt.Printf("生成：%d 个文件分 %d 批调用 protoc-gen-go（每批最多 %d 个）\n",
-		len(merged.Files), len(batches), *batchSize)
+		len(merged.Files), len(batches), batchSize)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
@@ -126,15 +139,15 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("第 %d/%d 批写出失败: %w", i+1, len(batches), err)
 		}
-		for _, out := range resp.GetFile() {
-			totalBytes += len(out.GetContent())
+		for _, generated := range resp.GetFile() {
+			totalBytes += len(generated.GetContent())
 		}
 		fmt.Printf("  批 %d/%d 完成：%d 个文件\n", i+1, len(batches), len(written))
 	}
 
 	fmt.Printf("完成：写出 %d 个 .pb.go，共 %d 字节，耗时 %s\n",
 		len(merged.Files), totalBytes, time.Since(start).Round(time.Second))
-	fmt.Printf("输出目录：%s（Go 包根：%s）\n", filepath.Join(moduleRoot, *out), cfg.ImportPrefix)
+	fmt.Printf("输出目录：%s（Go 包根：%s）\n", filepath.Join(moduleRoot, out), cfg.ImportPrefix)
 	return nil
 }
 
