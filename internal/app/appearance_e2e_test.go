@@ -400,19 +400,19 @@ func TestAppearanceSwitchRendersKeyComponents(t *testing.T) {
 	assertNavPixel(t, tester, lightPalette)
 }
 
-// TestAppearanceE2EOfficialLightOption 第五主题"官方浅色"（§11，推断设计）：
-// 面板五行渲染与高亮样式不变；暗色系统下点"官方浅色"强制浅色生效为官方浅
-// 色表（导航激活行官方浅色推导值 #BAC1C9，非品牌浅蓝 #97BEFF / 品牌蓝灰
-// #40577A）+ appearance.json 落盘；"重启"（新 App 加载同目录，系统仍暗色）
-// 恢复官方浅色仍强制浅色；与品牌浅色（light）双向像素可区分（官方浅色行
-// ≠ 品牌浅色行、品牌浅色行 ≠ 官方浅色行）；切回"深色"品牌深色表回归（不
+// TestAppearanceE2EOfficialLightOption 第五主题"官方浅色"（§11，2026-12-21
+// 实测校准）：面板五行渲染与高亮样式不变；暗色系统下点"官方浅色"强制浅色
+// 生效为官方浅色表（导航激活行实测校准值 #E3EDFC，非品牌浅蓝 #97BEFF /
+// 品牌蓝灰 #40577A）+ appearance.json 落盘；"重启"（新 App 加载同目录，系统
+// 仍暗色）恢复官方浅色仍强制浅色；与品牌浅色（light）双向像素可区分（官方
+// 浅色行 ≠ 品牌浅色行、品牌浅色行 ≠ 官方浅色行）；切回"深色"品牌深色表回归（不
 // 污染既有三态）。
 //
-// 像素互斥性：候选色 #BAC1C9 与 #97BEFF 在 R 通道差 35、与 #40577A 在 R 通
-// 道差 122（>tol 6）；区域内文字（#1F2329）/图标（#646A73）与 #BAC1C9 的
-// 抗锯齿混色的 B 通道上限 201 < #97BEFF 包络下界 249、R/G 通道与 #40577A
-// 包络不相交（R 通道 f∈[0.748,0.826] 与 G 通道 f∈[0.633,0.709] 无交），
-// 像素抽查确定。
+// 像素互斥性：候选色 #E3EDFC 与 #97BEFF 在 R 通道差 76、与 #40577A 在 R 通
+// 道差 163（>tol 6）；区域内文字（#1F2329）/图标（#646A73）与 #E3EDFC 的
+// 抗锯齿混色（文字 R∈[31,227] / G∈[35,237]）与 #97BEFF（R=151,G=190）在
+// G 通道包络错开（混色 G=190 需 f≈0.76，此时 R≈174≠151，R/G 联动无交），
+// 与 #40577A 包络亦不相交，像素抽查确定。
 func TestAppearanceE2EOfficialLightOption(t *testing.T) {
 	dir := t.TempDir()
 	a, err := New(Config{})

@@ -502,27 +502,26 @@ func TestThemeAnchorsOfficialPaletteDiverges(t *testing.T) {
 }
 
 // TestThemeAnchorsSpecOfficialLightColors 断言官方浅色令牌表与 spec §1 官方
-// 浅色列一致（= 第四主题官方深色表按明暗映射规律的推导值，推导规则与逐项
-// 对比度见设计 §11；**推断设计，待官方浅色截图样本校准**，修改任何官方浅色
-// 值必须先改 spec 表与设计 §11 再同步这里）。结构镜像官方深色表：未推导的
-// 中性令牌与品牌明表共用常量（官方深/浅两表的中性基相同），官方色相硬保持
-// 令牌与官方深色表共用常量（色相不换相裁定），仅 3 个令牌有官方浅色独立值。
+// 浅色列一致（2026-12-21 已用官方浅色截图实测校准：样本
+// captures/ui-iter006/official-light.png，逐像素采样，8 个中性底实测值与
+// 品牌明表不同——中性基不再与品牌明表共用常量；未采样令牌沿用推导值并在
+// 设计 §11 注明保留项。修改任何官方浅色值必须先改 spec 表与设计 §11 再
+// 同步这里）。
 func TestThemeAnchorsSpecOfficialLightColors(t *testing.T) {
 	cases := []struct {
 		name string
 		have ui.Color
 		want string
 	}{
-		// 中性底/文字/悬停系：与品牌明表同值（官方深色中性基=品牌暗基，
-		// 亮度反转结果一致；§9.3 推导规则复用）。
-		{"officialLightPalette.BgNav", officialLightPalette.BgNav, ColorLightBgNav},
-		{"officialLightPalette.BgNavSearch", officialLightPalette.BgNavSearch, ColorLightBgNavSearch},
-		{"officialLightPalette.BgRail", officialLightPalette.BgRail, ColorLightBgRail},
-		{"officialLightPalette.BgList", officialLightPalette.BgList, ColorLightBgList},
-		{"officialLightPalette.BgDetail", officialLightPalette.BgDetail, ColorLightBgDetail},
-		{"officialLightPalette.BgSelected", officialLightPalette.BgSelected, ColorLightBgSelected},
-		{"officialLightPalette.BgBubble", officialLightPalette.BgBubble, ColorLightBgBubble},
-		{"officialLightPalette.BgComposer", officialLightPalette.BgComposer, ColorLightBgComposer},
+		// 中性底：官方浅色截图实测校准值（独立常量，不与品牌明表共用）。
+		{"officialLightPalette.BgNav", officialLightPalette.BgNav, ColorOfficialLightBgNav},
+		{"officialLightPalette.BgNavSearch", officialLightPalette.BgNavSearch, ColorOfficialLightBgNavSearch},
+		{"officialLightPalette.BgRail", officialLightPalette.BgRail, ColorOfficialLightBgRail},
+		{"officialLightPalette.BgList", officialLightPalette.BgList, ColorOfficialLightBgList},
+		{"officialLightPalette.BgDetail", officialLightPalette.BgDetail, ColorOfficialLightBgDetail},
+		{"officialLightPalette.BgSelected", officialLightPalette.BgSelected, ColorOfficialLightBgSelected},
+		{"officialLightPalette.BgBubble", officialLightPalette.BgBubble, ColorOfficialLightBgBubble},
+		{"officialLightPalette.BgComposer", officialLightPalette.BgComposer, ColorOfficialLightBgComposer},
 		{"officialLightPalette.BgFileCard", officialLightPalette.BgFileCard, ColorLightBgFileCard},
 		{"officialLightPalette.BgCodeCard", officialLightPalette.BgCodeCard, ColorBgCodeCard},
 		{"officialLightPalette.HoverBar", officialLightPalette.HoverBar, ColorLightHoverBar},
@@ -541,9 +540,10 @@ func TestThemeAnchorsSpecOfficialLightColors(t *testing.T) {
 		{"officialLightPalette.Accent", officialLightPalette.Accent, ColorAccent},
 		{"officialLightPalette.ReadCheck", officialLightPalette.ReadCheck, ColorReadCheck},
 		{"officialLightPalette.ReadCheckUnread", officialLightPalette.ReadCheckUnread, ColorReadCheckUnread},
-		// 官方浅色独立推导值（设计 §11.2：导航激活行中性灰蓝镜像；自己气泡
-		// 官方主色原值+白字；悬停加深取官方同族深蓝）。
-		{"officialLightPalette.BgNavActive", officialLightPalette.BgNavActive, "#BAC1C9"},
+		// 官方浅色独立值：导航激活行实测=选中行同族浅蓝 tint（#E3EDFC，实测
+		// 替换推导灰蓝 #BAC1C9）；自己气泡官方主色原值+白字；悬停加深取官方
+		// 同族深蓝。
+		{"officialLightPalette.BgNavActive", officialLightPalette.BgNavActive, "#E3EDFC"},
 		{"officialLightPalette.BgBubbleSelf", officialLightPalette.BgBubbleSelf, "#3370FF"},
 		{"officialLightPalette.AccentHover", officialLightPalette.AccentHover, "#1C5EA8"},
 		// 官方色相硬保持（色相不换相裁定）：与官方深色表共用常量。
@@ -575,12 +575,20 @@ func TestThemeAnchorsSpecOfficialLightColors(t *testing.T) {
 // 化，E2E 像素互斥的静态前提）；对官方深色表在中性底/文字/悬停系上必须确实
 // 不同（浅色表有效性），而官方色相令牌同值（色相不换相）。
 func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
-	// 对品牌明表必异：官方浅色独立推导值 + 官方色相回落值（品牌明表为品牌
-	// 色相/品牌推导值）。
+	// 对品牌明表必异：官方浅色实测校准的中性基（2026-12-21 采样）+ 官方
+	// 推导/色相回落值（品牌明表为品牌色相/品牌推导值）。
 	officialLightVsBrandLight := []struct {
 		name                      string
 		officialLight, brandLight ui.Color
 	}{
+		{"BgNav", officialLightPalette.BgNav, lightPalette.BgNav},
+		{"BgNavSearch", officialLightPalette.BgNavSearch, lightPalette.BgNavSearch},
+		{"BgRail", officialLightPalette.BgRail, lightPalette.BgRail},
+		{"BgList", officialLightPalette.BgList, lightPalette.BgList},
+		{"BgDetail", officialLightPalette.BgDetail, lightPalette.BgDetail},
+		{"BgSelected", officialLightPalette.BgSelected, lightPalette.BgSelected},
+		{"BgBubble", officialLightPalette.BgBubble, lightPalette.BgBubble},
+		{"BgComposer", officialLightPalette.BgComposer, lightPalette.BgComposer},
 		{"BgNavActive", officialLightPalette.BgNavActive, lightPalette.BgNavActive},
 		{"BgBubbleSelf", officialLightPalette.BgBubbleSelf, lightPalette.BgBubbleSelf},
 		{"BgCodeHeader", officialLightPalette.BgCodeHeader, lightPalette.BgCodeHeader},
@@ -594,22 +602,14 @@ func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
 	}
 	for _, tc := range officialLightVsBrandLight {
 		if tc.officialLight == tc.brandLight {
-			t.Errorf("令牌 %s 官方浅色表与品牌明表同值，官方浅色推导缺失: %v", tc.name, tc.officialLight)
+			t.Errorf("令牌 %s 官方浅色表与品牌明表同值，官方浅色实测/推导缺失: %v", tc.name, tc.officialLight)
 		}
 	}
-	// 对品牌明表必同：未推导的中性基（§9.3 亮度反转结果一致）。
+	// 对品牌明表必同：未采样的文字/悬停/代码系（推导规则沿用 §9.3/§11.2）。
 	officialLightSameAsBrandLight := []struct {
 		name                      string
 		officialLight, brandLight ui.Color
 	}{
-		{"BgNav", officialLightPalette.BgNav, lightPalette.BgNav},
-		{"BgNavSearch", officialLightPalette.BgNavSearch, lightPalette.BgNavSearch},
-		{"BgRail", officialLightPalette.BgRail, lightPalette.BgRail},
-		{"BgList", officialLightPalette.BgList, lightPalette.BgList},
-		{"BgDetail", officialLightPalette.BgDetail, lightPalette.BgDetail},
-		{"BgSelected", officialLightPalette.BgSelected, lightPalette.BgSelected},
-		{"BgBubble", officialLightPalette.BgBubble, lightPalette.BgBubble},
-		{"BgComposer", officialLightPalette.BgComposer, lightPalette.BgComposer},
 		{"BgFileCard", officialLightPalette.BgFileCard, lightPalette.BgFileCard},
 		{"BgCodeCard", officialLightPalette.BgCodeCard, lightPalette.BgCodeCard},
 		{"HoverBar", officialLightPalette.HoverBar, lightPalette.HoverBar},

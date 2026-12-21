@@ -89,12 +89,21 @@ const (
 	ColorOfficialTabFile        = "#D8A516" // 页签"文件"黄小图标（官方系黄，同旧徽标黄）
 
 	// 官方浅色令牌（spec §1 官方浅色列，iter-008 §11 第五主题）：以官方深
-	// 色表为基按明暗映射规律推导——中性底与品牌暗基相同，亮度反转结果与品
-	// 牌明表一致（共用 ColorLight* 常量，不重复列出）；官方色相硬保持令牌
-	// 与官方深色表共用常量（色相不换相裁定：Accent/Danger/BadgeBot/TabFile/
-	// ReadCheck/TabCloud/作者板）；仅下列 3 个令牌有官方浅色独立值。推断设
-	// 计，待官方浅色截图样本校准（推导规则与逐项对比度见设计 §11）。
-	ColorOfficialLightBgNavActive  = "#BAC1C9" // 导航激活行（官方深 #535B62 中性灰蓝亮度镜像，同向蓝灰；对明导航底 1.56:1，暗档 1.91 镜像）
+	// 色表为基按明暗映射规律推导；2026-12-21 官方浅色截图实测校准（样本
+	// captures/ui-iter006/official-light.png，逐像素采样）：8 个中性底实测值
+	// 与品牌明表不同，改用下列官方浅色独立常量；未采样令牌（文字/悬停/文件
+	// 卡/代码系）沿用推导值并保留注记；官方色相硬保持令牌与官方深色表共用
+	// 常量（色相不换相裁定：Accent/Danger/BadgeBot/TabFile/ReadCheck/
+	// TabCloud/作者板）。校准记录见设计 §11.4。
+	ColorOfficialLightBgNav        = "#E4EFF3" // 导航列背景（实测；标题栏同底）
+	ColorOfficialLightBgNavSearch  = "#F9FBFC" // 导航搜索框填充（实测）
+	ColorOfficialLightBgRail       = "#FCFCFC" // 图标栏背景（实测，与列表/详情同族）
+	ColorOfficialLightBgList       = "#FCFCFC" // 会话列表背景（实测）
+	ColorOfficialLightBgDetail     = "#FCFCFC" // 详情区/消息区背景（实测）
+	ColorOfficialLightBgSelected   = "#E3EDFC" // 列表选中行/激活药丸（实测浅蓝 tint）
+	ColorOfficialLightBgBubble     = "#EBECED" // 他人消息气泡/引用卡（实测）
+	ColorOfficialLightBgComposer   = "#FFFFFF" // 输入条背景（实测）
+	ColorOfficialLightBgNavActive  = "#E3EDFC" // 导航激活行（实测=选中行同族浅蓝 tint，替换推导灰蓝 #BAC1C9）
 	ColorOfficialLightBgBubbleSelf = "#3370FF" // 自己消息气泡（官方主色原值+白字 4.28:1，低对比保留项见设计 §11.3）
 	ColorOfficialLightAccentHover  = "#1C5EA8" // 主色悬停（明色悬停加深方向，取官方同族深蓝=官方 CodeKey；对白 6.53:1）
 
@@ -379,16 +388,16 @@ var officialPalette = palette{
 // ColorOfficialLight*；作者板用官方复刻板（avatarPaletteFor 分发）；悬停
 // 叠加取明色方向（黑 6%，与品牌明表一致）；代码卡白卡内色双主题同值不变。
 var officialLightPalette = palette{
-	BgNav:           tokenColor(ColorLightBgNav),
-	BgNavSearch:     tokenColor(ColorLightBgNavSearch),
+	BgNav:           tokenColor(ColorOfficialLightBgNav),
+	BgNavSearch:     tokenColor(ColorOfficialLightBgNavSearch),
 	BgNavActive:     tokenColor(ColorOfficialLightBgNavActive),
-	BgRail:          tokenColor(ColorLightBgRail),
-	BgList:          tokenColor(ColorLightBgList),
-	BgDetail:        tokenColor(ColorLightBgDetail),
-	BgSelected:      tokenColor(ColorLightBgSelected),
-	BgBubble:        tokenColor(ColorLightBgBubble),
+	BgRail:          tokenColor(ColorOfficialLightBgRail),
+	BgList:          tokenColor(ColorOfficialLightBgList),
+	BgDetail:        tokenColor(ColorOfficialLightBgDetail),
+	BgSelected:      tokenColor(ColorOfficialLightBgSelected),
+	BgBubble:        tokenColor(ColorOfficialLightBgBubble),
 	BgBubbleSelf:    tokenColor(ColorOfficialLightBgBubbleSelf),
-	BgComposer:      tokenColor(ColorLightBgComposer),
+	BgComposer:      tokenColor(ColorOfficialLightBgComposer),
 	BgFileCard:      tokenColor(ColorLightBgFileCard),
 	BgCodeCard:      tokenColor(ColorBgCodeCard),
 	BgCodeHeader:    tokenColor(ColorOfficialBgCodeHeader),
