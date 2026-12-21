@@ -46,13 +46,14 @@ const (
 	ColorTextCodeComment = "#8A9099" // 注释灰（值不变）
 	ColorCodeKey         = "#2B5FD9" // 高亮键色（品牌蓝色相、白底对比 5.6:1；旧 #1C5EA8）
 
-	ColorAccent         = "#3370FF" // 品牌主色：激活文字、链接、发送激活态、主按钮/焦点
-	ColorAccentHover    = "#4B8BFF" // 主色悬停态（品牌渐变亮端 WingBlueStart）
-	ColorTextOnEmphasis = "#1C1F21" // 橙色强调底（未读/@我徽标）上的深墨文字
-	ColorBadgeBot       = "#FFB020" // "机器人"徽标描边+文字（品牌橙；旧黄 #D8A516）
-	ColorDanger         = "#FFB020" // 未读/@我徽标底、警示高亮（品牌橙强调；旧红 #F54A45）
-	ColorReadCheck      = "#1FA18F" // 已读单勾（实测，官方语义青绿保持）
-	ColorSendIdle       = "#525252" // 空输入发送纸飞机（实测）
+	ColorAccent          = "#3370FF" // 品牌主色：激活文字、链接、发送激活态、主按钮/焦点
+	ColorAccentHover     = "#4B8BFF" // 主色悬停态（品牌渐变亮端 WingBlueStart）
+	ColorTextOnEmphasis  = "#1C1F21" // 橙色强调底（未读/@我徽标）上的深墨文字
+	ColorBadgeBot        = "#FFB020" // "机器人"徽标描边+文字（品牌橙；旧黄 #D8A516）
+	ColorDanger          = "#FFB020" // 未读/@我徽标底、警示高亮（品牌橙强调；旧红 #F54A45）
+	ColorReadCheck       = "#1FA18F" // 已读单勾（实测，官方语义青绿保持）
+	ColorReadCheckUnread = "#757575" // 未读单勾占位（iter-010：复用实测静音灰值族，推断占位待官方校准）
+	ColorSendIdle        = "#525252" // 空输入发送纸飞机（实测）
 
 	// iter-009 M4 新增页签彩色小图标令牌（spec §1.2 TabFile/TabCloud，双主题
 	// 同值族：非文字图形件同 ReadCheck 处理；黄暂复用品牌橙值、蓝取品牌主色
@@ -226,6 +227,7 @@ type palette struct {
 	Danger          ui.Color
 	DangerText      ui.Color
 	ReadCheck       ui.Color
+	ReadCheckUnread ui.Color // 未读单勾占位（iter-010，双主题同值族同 ReadCheck）
 	SendIdle        ui.Color
 	CodeKey         ui.Color
 	TabFile         ui.Color // 页签"文件"黄小图标（iter-009，双主题同值）
@@ -277,6 +279,7 @@ var darkPalette = palette{
 	Danger:          tokenColor(ColorDanger),
 	DangerText:      tokenColor(ColorDangerText),
 	ReadCheck:       tokenColor(ColorReadCheck),
+	ReadCheckUnread: tokenColor(ColorReadCheckUnread),
 	SendIdle:        tokenColor(ColorSendIdle),
 	CodeKey:         tokenColor(ColorCodeKey),
 	TabFile:         tokenColor(ColorTabFile),
@@ -318,6 +321,7 @@ var lightPalette = palette{
 	Danger:          tokenColor(ColorDanger),
 	DangerText:      tokenColor(ColorLightDangerText),
 	ReadCheck:       tokenColor(ColorReadCheck),
+	ReadCheckUnread: tokenColor(ColorReadCheckUnread),
 	SendIdle:        tokenColor(ColorLightSendIdle),
 	CodeKey:         tokenColor(ColorCodeKey),
 	TabFile:         tokenColor(ColorTabFile),
@@ -361,6 +365,7 @@ var officialPalette = palette{
 	Danger:          tokenColor(ColorOfficialDanger),
 	DangerText:      tokenColor(ColorOfficialDangerText),
 	ReadCheck:       tokenColor(ColorReadCheck),
+	ReadCheckUnread: tokenColor(ColorReadCheckUnread),
 	SendIdle:        tokenColor(ColorSendIdle),
 	CodeKey:         tokenColor(ColorOfficialCodeKey),
 	TabFile:         tokenColor(ColorOfficialTabFile),
@@ -406,6 +411,7 @@ var officialLightPalette = palette{
 	Danger:          tokenColor(ColorOfficialDanger),
 	DangerText:      tokenColor(ColorOfficialDangerText),
 	ReadCheck:       tokenColor(ColorReadCheck),
+	ReadCheckUnread: tokenColor(ColorReadCheckUnread),
 	SendIdle:        tokenColor(ColorLightSendIdle),
 	CodeKey:         tokenColor(ColorOfficialCodeKey),
 	TabFile:         tokenColor(ColorOfficialTabFile),

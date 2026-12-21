@@ -48,6 +48,7 @@ func TestThemeAnchorsSpecColors(t *testing.T) {
 		{"CodeKey", ColorCodeKey, "#2B5FD9"},
 		{"Danger", ColorDanger, "#FFB020"},
 		{"ReadCheck", ColorReadCheck, "#1FA18F"},
+		{"ReadCheckUnread", ColorReadCheckUnread, "#757575"},
 		{"SendIdle", ColorSendIdle, "#525252"},
 		{"TabFile", ColorTabFile, "#FFB020"},
 		{"TabCloud", ColorTabCloud, "#3370FF"},
@@ -114,6 +115,7 @@ func TestThemeAnchorsSpecOfficialColors(t *testing.T) {
 		{"officialPalette.TextOnTip", officialPalette.TextOnTip, "#EBEBEB"},
 		{"officialPalette.Accent", officialPalette.Accent, "#3370FF"},
 		{"officialPalette.ReadCheck", officialPalette.ReadCheck, "#1FA18F"},
+		{"officialPalette.ReadCheckUnread", officialPalette.ReadCheckUnread, "#757575"},
 		{"officialPalette.SendIdle", officialPalette.SendIdle, "#525252"},
 		{"officialPalette.TabCloud", officialPalette.TabCloud, "#3370FF"},
 		// 品牌化令牌回落官方旧值（§8.2 旧值列）。
@@ -373,6 +375,7 @@ func TestThemeAnchorsPalettesDiffer(t *testing.T) {
 		{"TextOnTip", darkPalette.TextOnTip, lightPalette.TextOnTip},
 		{"HoverTip", darkPalette.HoverTip, lightPalette.HoverTip},
 		{"ReadCheck", darkPalette.ReadCheck, lightPalette.ReadCheck},
+		{"ReadCheckUnread", darkPalette.ReadCheckUnread, lightPalette.ReadCheckUnread},
 		{"Accent", darkPalette.Accent, lightPalette.Accent},
 		{"Danger", darkPalette.Danger, lightPalette.Danger},
 		{"TabFile", darkPalette.TabFile, lightPalette.TabFile},
@@ -439,6 +442,7 @@ func TestThemeAnchorsOfficialPaletteDiverges(t *testing.T) {
 		{"TextOnTip", officialPalette.TextOnTip, darkPalette.TextOnTip},
 		{"Accent", officialPalette.Accent, darkPalette.Accent},
 		{"ReadCheck", officialPalette.ReadCheck, darkPalette.ReadCheck},
+		{"ReadCheckUnread", officialPalette.ReadCheckUnread, darkPalette.ReadCheckUnread},
 		{"SendIdle", officialPalette.SendIdle, darkPalette.SendIdle},
 		{"TabCloud", officialPalette.TabCloud, darkPalette.TabCloud},
 	}
@@ -536,6 +540,7 @@ func TestThemeAnchorsSpecOfficialLightColors(t *testing.T) {
 		{"officialLightPalette.TabCloud", officialLightPalette.TabCloud, ColorTabCloud},
 		{"officialLightPalette.Accent", officialLightPalette.Accent, ColorAccent},
 		{"officialLightPalette.ReadCheck", officialLightPalette.ReadCheck, ColorReadCheck},
+		{"officialLightPalette.ReadCheckUnread", officialLightPalette.ReadCheckUnread, ColorReadCheckUnread},
 		// 官方浅色独立推导值（设计 §11.2：导航激活行中性灰蓝镜像；自己气泡
 		// 官方主色原值+白字；悬停加深取官方同族深蓝）。
 		{"officialLightPalette.BgNavActive", officialLightPalette.BgNavActive, "#BAC1C9"},
@@ -621,6 +626,7 @@ func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
 		{"TextOnTip", officialLightPalette.TextOnTip, lightPalette.TextOnTip},
 		{"Accent", officialLightPalette.Accent, lightPalette.Accent},
 		{"ReadCheck", officialLightPalette.ReadCheck, lightPalette.ReadCheck},
+		{"ReadCheckUnread", officialLightPalette.ReadCheckUnread, lightPalette.ReadCheckUnread},
 		{"SendIdle", officialLightPalette.SendIdle, lightPalette.SendIdle},
 		{"TabCloud", officialLightPalette.TabCloud, lightPalette.TabCloud},
 	}
@@ -672,6 +678,7 @@ func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
 		{"TabFile", officialLightPalette.TabFile, officialPalette.TabFile},
 		{"TabCloud", officialLightPalette.TabCloud, officialPalette.TabCloud},
 		{"ReadCheck", officialLightPalette.ReadCheck, officialPalette.ReadCheck},
+		{"ReadCheckUnread", officialLightPalette.ReadCheckUnread, officialPalette.ReadCheckUnread},
 		{"TextOnEmphasis", officialLightPalette.TextOnEmphasis, officialPalette.TextOnEmphasis},
 		{"CodeKey", officialLightPalette.CodeKey, officialPalette.CodeKey},
 		{"BgCodeHeader", officialLightPalette.BgCodeHeader, officialPalette.BgCodeHeader},

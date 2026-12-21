@@ -73,9 +73,13 @@ var (
 	// 边，仅作组合渲染的角标件。
 	IconBadgeChevron = iconSVG(`<path d="M8 12 L15 19 L22 12"/>`)
 
-	// 状态图标（spec §5：已读单勾/静音铃）。已读标记对照官方截图为
-	// 单勾、外侧一圈细圆描边、无文字（captures/ui-iter006/official-read-mark.png）。
+	// 状态图标（spec §5：已读单勾/未读单勾占位/静音铃）。已读标记对照官方
+	// 截图为单勾、外侧一圈细圆描边、无文字
+	// （captures/ui-iter006/official-read-mark.png）。
 	IconReadCheck = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
+	// IconSentCheck 是未读单勾占位（iter-010）：与 IconReadCheck 同勾形、
+	// 去掉外圈细圆。官方未读形态无证据的推断占位，校准只改此 SVG。
+	IconSentCheck = iconSVG(`<path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
 	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
 
 	// 文件卡图标（spec §5：文档页/文件夹，iter-009 #14，官方白色文档页
@@ -134,6 +138,7 @@ func allIcons() map[string]*ui.SVG {
 		"compose.chevron":      IconChevronDown,
 		"compose.badgechevron": IconBadgeChevron,
 		"status.readcheck":     IconReadCheck,
+		"status.sentcheck":     IconSentCheck,
 		"status.belloff":       IconBellOff,
 		"file.doc":             IconFileDoc,
 		"file.folder":          IconFileFolder,

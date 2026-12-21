@@ -143,6 +143,11 @@ type messageListState struct {
 	selfName string
 	// selfAvatarURL 是当前登录用户头像；为空时按 selfName 回退首字。
 	selfAvatarURL string
+	// peerRead/peerReadKnown 是 iter-010 对端已读水位（活动会话），由视图
+	// 每帧从控制器 State.ActivePeerRead* 写入（镜像 selfID 模式）；known=false
+	// 表示无回执证据，两态判据保守按已读。reset 不清（随会话切换由视图覆盖）。
+	peerRead      int32
+	peerReadKnown bool
 	avatars       *avatarLoader
 	Media         *MediaUI
 	// reactions 是回应 pill 的派生展示数据，键为消息 ID。协议层暂未提供
@@ -432,9 +437,22 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 			// N-5 按官方截图裁决，spec §6）。
 			bar.AttachTo(bubble, ui.AnchorBottomStart, ui.AnchorTopStart).MarginTop(hoverGap)
 		} else {
-			// 他人消息：工具条在气泡右侧（官方无他人消息样本，镜像维持
-			// 现状待样本校准），AttachTo 侧锚点自带垂直居中。
-			bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
+			// 他人消息：官方基准（official-hover-opponent-first.png）为
+			// 气泡右缘右侧、与气泡垂直居中（D2 缺陷修复）。不能用 beside
+			// 的 AttachTo：宽气泡（列宽 84% 上限）在真机三栏布局下右缘逼
+			// 近窗口右缘，挂载越界会触发 vendor alongTarget 的越界跨目标
+			// 翻转，工具条被翻到气泡与头像之间的左侧沟槽（真机 2026-12-21
+			// 确诊）。改用气泡上一帧窗口矩形 Bounds（缩放后 DIP）直接
+			// Absolute 定位：气泡右缘 + hoverGap、垂直居中——Overlay 文档
+			// 许可的窗口坐标放置方式，不经翻转判定；悬停期间行矩形稳定
+			// （无位移核心断言），上一帧位置即本帧位置。首帧元素上一帧
+			// 不存在（Bounds 为空）时回退 AttachTo 侧锚点保出现及时性；
+			// 时间标签的“空间不足自动翻转”语义仍走 AttachTo。
+			if b := bubble.Bounds(); b.W > 0 && b.H > 0 {
+				bar.Absolute().Left(b.X + b.W + hoverGap).Top(b.Y + (b.H-hoverBarHeight)/2)
+			} else {
+				bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
+			}
 		}
 		if bubbleHovered || bar.Hovered() || label.Hovered() {
 			s.hoverKeep = key
@@ -469,15 +487,33 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 	return bubble
 }
 
+// selfReadUnread 判定一条自己消息是否渲染"未读"标记（iter-010 判据表）：
+// 仅 P2P 且水位已知且 position > watermark 时为未读；其余（群聊、水位未知、
+// position ≤ watermark）保持已读现状（需求 §2-R2"未知保守已读"）。
+func selfReadUnread(chatType coremodel.ChatType, position, watermark int32, known bool) bool {
+	return known && chatType == coremodel.ChatTypeP2P && position > watermark
+}
+
 // selfMessageRow 渲染自己消息：右对齐气泡 + 头像在右 + 已读单勾左下外侧
 // （官方为纯图标无文字，iter-006 曾误加“已读”标签）。文件卡的已读单勾
 // 改挂在卡左下（iter-009 #14，官方文件卡形态），行外不再重复渲染。
 // 返回气泡元素供悬停覆盖层锚定。
+// selfCheckGlyph 返回自己消息行首勾/文件卡内勾的两态图标与色（iter-010）：
+// selfReadUnread 判据为真时渲染未读灰单勾占位（IconSentCheck +
+// ReadCheckUnread），否则保持已读绿圈勾（IconReadCheck + ReadCheck）。
+func (s *messageListState) selfCheckGlyph(c *ui.Context, message coremodel.Message) (*ui.SVG, ui.Color) {
+	if selfReadUnread(message.ChatType, message.Position, s.peerRead, s.peerReadKnown) {
+		return IconSentCheck, pal(c).ReadCheckUnread
+	}
+	return IconReadCheck, pal(c).ReadCheck
+}
+
 func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) ui.Element {
 	var bubble ui.Element
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Justify(ui.End).Children(func() {
 		if message.Kind != coremodel.MessageKindFile {
-			ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+			icon, color := s.selfCheckGlyph(c, message)
+			ui.Icon(c, icon).FontSize(14).TextColor(color)
 		}
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			bubble = s.bubbleBody(c, message, true)
@@ -770,7 +806,10 @@ func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message, se
 			})
 			if self {
 				ui.Row(c).PaddingX(2).Children(func() {
-					ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+					// 卡内勾两态（iter-010）：判据同详情行（selfReadUnread），
+					// 未读灰单勾占位、已读绿圈勾。
+					icon, color := s.selfCheckGlyph(c, message)
+					ui.Icon(c, icon).FontSize(14).TextColor(color)
 				})
 			}
 		})

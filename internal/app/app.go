@@ -120,6 +120,10 @@ type nativeState struct {
 	hasChat        bool
 	canLoadEarlier bool
 	chats          []uimodel.ChatEntry
+	// peerRead/peerReadKnown 是活动会话的对端已读水位快照（iter-010，
+	// State.ActivePeerRead* 投影），供视图写入 messageList 两态判据。
+	peerRead      int32
+	peerReadKnown bool
 }
 
 // selfNameFromState 返回当前登录用户的真实显示名；未登录、空白或占位
@@ -494,6 +498,8 @@ func (a *App) projectState(state uimodel.State) nativeState {
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
 		canLoadEarlier: state.CanLoadEarlier,
 		chats:          state.Chats,
+		peerRead:       state.ActivePeerReadPosition,
+		peerReadKnown:  state.ActivePeerReadKnown,
 	}
 }
 
@@ -964,6 +970,10 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 	}
 	a.messageList.selfName = selfNameFromState(state)
 	a.messageList.selfAvatarURL = strings.TrimSpace(state.selfAvatarURL)
+	// iter-010：对端已读水位每帧写入（镜像 selfID 由视图写入的既有模式），
+	// 供自己消息行/文件卡内勾的两态判据消费。
+	a.messageList.peerRead = state.peerRead
+	a.messageList.peerReadKnown = state.peerReadKnown
 	a.messageList.avatars = a.avatarLoader()
 	entry, hasEntry := activeChatEntry(state)
 	ui.Column(c).Grow(1).FillHeight().Gap(0).Children(func() {

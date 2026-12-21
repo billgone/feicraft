@@ -153,12 +153,18 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 						botBadge(c)
 					}
 				})
-				// 预览行（iter-009 #3/#4）：尾条自己发送（本轮即已读态
-				// 槽位 PreviewRead）在行首渲染绿色圆圈勾（ReadCheck 同款，
-				// 无文字），其后"发送者名：内容"前缀文本；单行省略不变。
+				// 预览行（iter-009 #3/#4，iter-010 三态）：行首勾按控制器
+				// 派生槽位选择——PreviewRead 真 → 已读绿圈勾（ReadCheck）；
+				// 仅 PreviewSelfSent 真（自己尾条未读，P2P 对端已读水位判据）
+				// → 灰单勾占位（IconSentCheck + ReadCheckUnread，官方形态待
+				// 真机校准）；两者皆假（他人尾条）→ 不渲染。非 P2P 恒已读
+				// （M1 判据保证群聊 self 尾条 read==true），灰勾只出现在 P2P。
 				ui.Row(c).Grow(1).Gap(4).AlignItems(ui.Center).Children(func() {
-					if chat.PreviewRead {
+					switch {
+					case chat.PreviewRead:
 						ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+					case chat.PreviewSelfSent:
+						ui.Icon(c, IconSentCheck).FontSize(14).TextColor(pal(c).ReadCheckUnread)
 					}
 					ui.Text(c, chatPreviewText(chat)).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
 				})
