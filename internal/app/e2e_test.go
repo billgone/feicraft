@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -145,6 +146,17 @@ type gatewayConfig struct {
 	// skipDefaultPush 跳过默认的 oc_chat P2P 文本推送，让 extraPushes 完全
 	// 决定推送序列（需要固定消息到达顺序的场景使用）。
 	skipDefaultPush bool
+	// pushSink 是触发式推送钩子（可选）：非 nil 时，WS handler 在既有推送
+	// 序列完成后启动独立写出协程，测试在时序关键点（发送确认后、水位断言
+	// 前后）向该通道投递整帧并由 handler 原样写出。既有默认推送与
+	// extraPushes 语义不变；通道由测试在结束时关闭，写失败或通道关闭时协
+	// 程退出，不干扰既有读循环。
+	pushSink chan []byte
+	// putMessage 接管 X-Command=5（发送消息）的网关响应；入参是请求信封字
+	// 节，返回响应信封字节（镜像服务端 putMessageResponse 确认语义，供测
+	// 试记录本次发送的 message id）。nil 时保持既有固定桩（fake-reply 断
+	// 言 + 固定确认 id），行为不变。
+	putMessage func(body []byte) []byte
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
@@ -205,6 +217,11 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		body, _ := io.ReadAll(r.Body)
 		switch r.Header.Get("X-Command") {
 		case "5":
+			if cfg.putMessage != nil {
+				w.Header().Set("Content-Type", "application/x-protobuf")
+				_, _ = w.Write(cfg.putMessage(body))
+				return
+			}
 			if cfg.sendHTTPStatus != 0 {
 				http.Error(w, "send rejected", cfg.sendHTTPStatus)
 				return
@@ -338,6 +355,18 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			// 仅首次连接在推送后异常关闭，触发一次自动重连；后续连接保持
 			// 打开，避免持续断连刷屏导致渲染不确定。
 			return
+		}
+		if cfg.pushSink != nil {
+			// 触发式推送写出协程：与下方读循环并发（gorilla/websocket 允许
+			// 一读一写并发）；此前的既有推送已在同一 goroutine 内顺序完成，
+			// 无并发写冲突。写出失败或通道关闭即退出。
+			go func() {
+				for frame := range cfg.pushSink {
+					if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+						return
+					}
+				}
+			}()
 		}
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
@@ -1308,5 +1337,250 @@ func TestNativeHeadlessCatchupGroupMessageShowsResolvedSenderName(t *testing.T) 
 	}
 	if !nativeAnnouncementContains(tester, "王小明: 补收-群消息") {
 		t.Fatalf("原生视图未宣告解析后的发送者名: %v", tester.Texts())
+	}
+}
+
+// ---------- iter-010 M3：cmd 41 对端已读回执全链路（AC-8） ----------
+//
+// 假网关（httptest WS）→ 真实 feishu.Client（WS 读循环分发 cmd 41）→
+// 控制器对端已读水位（cursors kind=peer_read）→ UI 两态像素断言。回执帧
+// 经触发式 pushSink 在时序关键点投递；发送确认 id 由 putMessage 钩子按
+// 服务端 putMessageResponse 确认语义生成并记录。像素断言与容差沿用
+// read_receipt_render_test.go / chat_list_fidelity_test.go（package app
+// 内部测试包）的既定手法与容差注释；内部测试包助手对外部测试包不可见，
+// 故在此外部测试包以同源色值与同款区域策略本地复刻。
+
+// readCountPushPayload 构造 cmd 41 推送载荷（镜像 internal/feishu/
+// read_count_test.go 的 readCountPushFixture，字段表见
+// docs/research/iter-010-read-receipt-protocol.md §4.1）。
+func readCountPushPayload(t *testing.T, pairs ...*pbmessages.PushMessageReadCountNotice_Pair) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(&pbmessages.PushMessageReadCountNotice{Pairs: pairs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+// readCountFrame 把 cmd 41 载荷包成 WS 推送帧（信封沿用 proto.WrapFrame）。
+func readCountFrame(t *testing.T, sid, chatID, messageID string, readCount int32) []byte {
+	t.Helper()
+	return proto.WrapFrame(proto.Packet{SID: sid, PayloadType: proto.PayloadPB,
+		Command: proto.CommandPushMessageReadCount,
+		Payload: readCountPushPayload(t,
+			&pbmessages.PushMessageReadCountNotice_Pair{
+				ChatId: goproto.String(chatID), MessageId: goproto.String(messageID), ReadCount: goproto.Int32(readCount),
+			})}, time.Unix(1700000000, 0))
+}
+
+// palReadCheckE2E / palReadCheckUnreadE2E 是已读绿勾（#1FA18F）与未读灰勾
+// （#757575）语义令牌的本地取色（与渲染同源于 package app 的主题常量，
+// 两态像素互斥前提与 read_receipt_render_test.go 一致）。
+var (
+	palReadCheckE2E       = ui.Hex(app.ColorReadCheck)
+	palReadCheckUnreadE2E = ui.Hex(app.ColorReadCheckUnread)
+)
+
+func absiE2E(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// countPixelsOfColorE2E 统计区域内接近指定颜色（每通道 ±tol）的像素数
+// （复刻 chat_list_fidelity_test.go 的 countPixelsOfColor）。
+func countPixelsOfColorE2E(img *image.RGBA, region ui.Rect, color ui.Color, tol int) int {
+	if img == nil {
+		return 0
+	}
+	x0 := max(0, int(region.X))
+	x1 := min(img.Bounds().Dx(), int(region.X+region.W))
+	y0 := max(0, int(region.Y))
+	y1 := min(img.Bounds().Dy(), int(region.Y+region.H))
+	count := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := img.PixOffset(x, y)
+			r, g, b := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
+			if absiE2E(r-int(color.R)) <= tol && absiE2E(g-int(color.G)) <= tol && absiE2E(b-int(color.B)) <= tol {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// previewCheckRegionE2E 返回预览文本左侧的行首图标检测带（复刻
+// chat_list_fidelity_test.go 的 checkRegion）：带内只含图标与列间隙像素。
+func previewCheckRegionE2E(previewText ui.Rect) ui.Rect {
+	x := int(previewText.X) - 20
+	if x < 0 {
+		x = 0
+	}
+	return ui.Rect{X: float32(x), Y: previewText.Y, W: 18, H: previewText.H}
+}
+
+// TestReadReceiptGatewayE2E 全链路（AC-8，M3）：真实发送路径发消息 A →
+// 假网关推送 cmd 41 帧（message_id=A）→ 控制器水位已知且 A 保持绿勾 →
+// 发消息 B 渲染未读灰勾（详情区 + 列表预览）→ cmd 41（message_id=B）翻回
+// 绿勾。发送消息走 composer SetDraft/Send（镜像
+// TestLoginReceiveSendDisconnectAndCloseE2E）；像素断言沿用 M2
+// TestReadReceiptTwoStatesE2E 的检测带策略（灰 #757575 与日期分隔文字
+// #7C838C 的 B 通道差 23 > tol 20，互斥成立）。
+func TestReadReceiptGatewayE2E(t *testing.T) {
+	var sendMu sync.Mutex
+	var sentIDs []string
+	var nextID int
+	sink := make(chan []byte, 4)
+	t.Cleanup(func() { close(sink) })
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			// 开场他人消息（position=1，字段 13）：确立活动 P2P 会话并给
+			// 后续发送消息留出递增 position。
+			pushFrame("sid-rr-open", buildChatTextPush("om_open", "oc_chat", "ou_peer", "开场", proto.ChatP2P, wireVarint(13, 1))),
+		},
+		pushSink: sink,
+		putMessage: func(body []byte) []byte {
+			// 镜像服务端确认逻辑：校验 cmd 5 请求信封后按序生成唯一确认 id
+			// 并记录（发送路径的 message_id 由此可回执）。
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 5 请求信封解不开: %v", err)
+				return putMessageResponse("om_rejected")
+			}
+			if packet.Command != proto.CommandPutMessage {
+				t.Errorf("cmd 5 请求 command = %d", packet.Command)
+			}
+			sendMu.Lock()
+			nextID++
+			id := fmt.Sprintf("om_sent_%d", nextID)
+			sentIDs = append(sentIDs, id)
+			sendMu.Unlock()
+			return putMessageResponse(id)
+		},
+	}
+	_, _, controller := buildScenarioController(t, cfg, false, nil)
+	tester, _ := newScenarioTester(t, controller)
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "连接")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		// !Busy：会话名解析（cmd 64）等异步操作期间发送会被忙守卫拒绝，
+		// 与 TestLoginReceiveSendDisconnectAndCloseE2E 的等待手法一致。
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" && !s.Busy && strings.Contains(s.Transcript, "开场")
+	})
+	// 发送 A：经真实发送路径（cmd 5 → 网关确认 id → 控制器入账）。
+	if err := controller.SetDraft("回执探针-甲"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Send(context.Background()); err != nil {
+		t.Fatalf("发送 A: %v", err)
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Status == "Message sent."
+	})
+	sendMu.Lock()
+	idA := sentIDs[0]
+	sendMu.Unlock()
+	// 详情区 A 检测带：锚定上一行（om_open 的"开场"）文本底缘，覆盖日期
+	// 分隔（≈30px）与 A 整行（带高 80，同 M2）。
+	helloRect, ok := tester.Find("开场")
+	if !ok {
+		t.Fatalf("开场消息未渲染: %v", tester.Texts())
+	}
+	bandA := ui.Rect{X: 640, Y: helloRect.Y + helloRect.H + 2, W: 316, H: 80}
+	tester.Frame()
+	// 水位未知：A 保守已读绿勾，无灰勾（未知保守已读）。
+	if s := controller.State(); s.ActivePeerReadKnown {
+		t.Fatalf("回执前水位不应已知: %+v", s)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), bandA, palReadCheckE2E, 20); n < 3 {
+		t.Fatalf("水位未知 A 应保守绿勾（绿像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), bandA, palReadCheckUnreadE2E, 20); n != 0 {
+		t.Fatalf("水位未知不应出现灰勾（灰像素 = %d）", n)
+	}
+	// 触发假网关 cmd 41（message_id=A，read_count=1）：经真实 WS → 客户端
+	// 读循环分发 → 控制器水位（A 的 position=2）。
+	sink <- readCountFrame(t, "sid-rr-a", "oc_chat", idA, 1)
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.ActivePeerReadKnown && s.ActivePeerReadPosition == 2
+	})
+	tester.Frame()
+	if n := countPixelsOfColorE2E(tester.Image(), bandA, palReadCheckE2E, 20); n < 3 {
+		t.Fatalf("回执后 A 应保持绿勾（绿像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), bandA, palReadCheckUnreadE2E, 20); n != 0 {
+		t.Fatalf("回执后 A 行不应出现灰勾（灰像素 = %d）", n)
+	}
+	// 经 pushSink 追加一条他人尾条（position=3）：预览尾条变为他人文本，使
+	// "回执探针-甲" 只剩详情区一处，排除 B 检测带的文本撞车，也避开自己消
+	// 息气泡下方绿勾落入检测带（镜像 M2 "再补一条他人尾条"的手法，同时演
+	// 练触发式推送钩子的消息类推送）。
+	sink <- pushFrame("sid-rr-tail", buildChatTextPush("om_tail", "oc_chat", "ou_peer", "对方补充", proto.ChatP2P, wireVarint(13, 3)))
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return !s.Busy && strings.Contains(s.Transcript, "对方补充")
+	})
+	// 发送 B（position=3 > 水位 2）：详情区渲染未读灰勾（AC-6）。
+	if err := controller.SetDraft("回执探针-乙"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Send(context.Background()); err != nil {
+		t.Fatalf("发送 B: %v", err)
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Status == "Message sent." && s.Chats[0].PreviewSelfSent && !s.Chats[0].PreviewRead
+	})
+	sendMu.Lock()
+	idB := sentIDs[1]
+	sendMu.Unlock()
+	// 详情区 B 检测带：发送后预览尾条变为 B，"对方补充" 只剩详情区一处，
+	// 以其气泡为锚（他人行无勾，带内排除自己上一行的绿勾干扰）；B 行前有
+	// 日期分隔（≈30px），带高 80 覆盖整行。
+	tailRect, ok := tester.Find("对方补充")
+	if !ok {
+		t.Fatalf("上一行对方消息未渲染: %v", tester.Texts())
+	}
+	bandB := ui.Rect{X: 640, Y: tailRect.Y + tailRect.H + 2, W: 316, H: 80}
+	tester.Frame()
+	if n := countPixelsOfColorE2E(tester.Image(), bandB, palReadCheckUnreadE2E, 20); n < 3 {
+		t.Fatalf("B 应渲染未读灰勾（灰像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), bandB, palReadCheckE2E, 20); n != 0 {
+		t.Fatalf("未读 B 不应残留绿勾（绿像素 = %d）", n)
+	}
+	// 预览行：尾条自己未读 → 灰单勾（AC-7）。文本撞车：Find 命中列表预览
+	// 节点（列表先于详情区挂载），以 x 范围裁决。
+	prevRect, ok := tester.Find("回执探针-乙")
+	if !ok {
+		t.Fatalf("预览未渲染: %v", tester.Texts())
+	}
+	if prevRect.X > float32(app.ChatListWidth+app.NavWidth+app.NavDividerWidth+app.RailWidth) {
+		t.Fatalf("应命中列表预览节点而非详情气泡: x=%v", prevRect.X)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), previewCheckRegionE2E(prevRect), palReadCheckUnreadE2E, 28); n < 3 {
+		t.Fatalf("预览自己尾条未读应渲染灰勾（灰像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), previewCheckRegionE2E(prevRect), palReadCheckE2E, 28); n != 0 {
+		t.Fatalf("预览未读行不应残留绿勾（绿像素 = %d）", n)
+	}
+	// 触发 cmd 41（message_id=B）：详情与预览都翻回已读绿勾。
+	sink <- readCountFrame(t, "sid-rr-b", "oc_chat", idB, 1)
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.ActivePeerReadKnown && s.ActivePeerReadPosition == 4 && s.Chats[0].PreviewRead
+	})
+	tester.Frame()
+	if n := countPixelsOfColorE2E(tester.Image(), bandB, palReadCheckE2E, 20); n < 3 {
+		t.Fatalf("回执后 B 应翻回绿勾（绿像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), bandB, palReadCheckUnreadE2E, 20); n != 0 {
+		t.Fatalf("已读态不应残留灰勾（灰像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), previewCheckRegionE2E(prevRect), palReadCheckE2E, 28); n < 3 {
+		t.Fatalf("回执后预览应翻回绿圈勾（绿像素 = %d）", n)
+	}
+	if n := countPixelsOfColorE2E(tester.Image(), previewCheckRegionE2E(prevRect), palReadCheckUnreadE2E, 28); n != 0 {
+		t.Fatalf("预览已读态不应残留灰勾（灰像素 = %d）", n)
 	}
 }
