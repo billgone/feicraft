@@ -115,9 +115,14 @@ func (a *App) viewRail(c *ui.Context) {
 }
 
 // viewChatList 渲染会话列表列：头部标题 + 滚动行列表（需求 R4）。
-func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect func(chatID string)) {
+// 未传宽度时使用默认 ChatListWidth，保持既有独立组件调用兼容。
+func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect func(chatID string), width ...float32) {
+	columnWidth := float32(ChatListWidth)
+	if len(width) > 0 && width[0] > 0 {
+		columnWidth = width[0]
+	}
 	now := s.clock()
-	ui.Column(c).Width(ChatListWidth).FillHeight().Shrink(0).Background(pal(c).BgList).Gap(0).Padding(10, 8, 4, 8).Children(func() {
+	ui.Column(c).Width(columnWidth).FillHeight().Shrink(0).Background(pal(c).BgList).Gap(0).Padding(10, 8, 4, 8).Children(func() {
 		ui.Text(c, "消息").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary).Padding(2, 6, 8, 6)
 		if len(chats) == 0 {
 			ui.Text(c, "暂无会话").FontSize(FontAux).TextColor(pal(c).TextMuted).Padding(12, 6)

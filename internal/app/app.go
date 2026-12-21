@@ -202,6 +202,11 @@ type App struct {
 	// headerMoreOpen 是详情头部"更多"菜单的展开状态（仅视图线程读写）。
 	headerMoreOpen bool
 
+	// navWidth/chatColumnWidth 是两条分隔线拖动后的列宽，仅视图线程读写。
+	// chatColumnWidth 包含固定图标栏，会话列表宽为两者之差。
+	navWidth        float32
+	chatColumnWidth float32
+
 	// zoom 是整体缩放（R5，1 为 100%）；zoomDir 是其持久化目录（生产为
 	// 用户数据目录，测试注入临时目录；空表示不落盘）。
 	zoomMu  sync.RWMutex
@@ -245,7 +250,10 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	if controller == nil {
 		return nil, fmt.Errorf("application controller is required")
 	}
-	a := &App{config: normalized, controller: controller, zoom: 1}
+	a := &App{
+		config: normalized, controller: controller, zoom: 1,
+		navWidth: NavWidth, chatColumnWidth: RailWidth + ChatListWidth,
+	}
 	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))
 	a.login = controller.Login
 	a.refresh(controller.State())
@@ -778,9 +786,17 @@ func (a *App) Run() error {
 }
 
 // view 渲染官方飞书品牌主题的主窗口（iter-006 复刻骨架，iter-007 起
-// Windows 原生标题栏，iter-008 T-B 起明/暗双主题）：三栏骨架（导航列 195 /
-// 图标栏 53 + 会话列表 375 / 详情伸缩）直接从客户区顶部开始。
+// Windows 原生标题栏，iter-008 T-B 起明/暗双主题）：三栏骨架（导航列默认 195 /
+// 图标栏 53 + 会话列表默认 375 / 详情伸缩）直接从客户区顶部开始，两条垂直
+// 分隔线通过嵌套 Split 连续拖动调整列宽。
 func (a *App) view(c *ui.Context) {
+	// 测试或嵌入式调用可能直接构造 App；零值回退默认尺寸，避免零宽列。
+	if a.navWidth <= 0 {
+		a.navWidth = NavWidth
+	}
+	if a.chatColumnWidth <= 0 {
+		a.chatColumnWidth = RailWidth + ChatListWidth
+	}
 	state := a.nativeState()
 	a.messageList.reset(state.activeChatID)
 	// T-B/§10：帧首、任何 Themed 之前 c.Theme() 为 mygo 默认主题，其 Dark 位
@@ -808,16 +824,30 @@ func (a *App) view(c *ui.Context) {
 	ui.Themed(c, theme).Fill().Children(func() {
 		ui.Column(c).Fill().Gap(0).Background(pal(c).BgDetail).Children(func() {
 			ui.Row(c).Grow(1).FillHeight().Gap(0).Children(func() {
-				a.viewNav(c, state)
-				// 导航列与消息栏之间 4px 可拖分隔（需求 R2；本轮定宽视觉呈现）。
-				ui.Box(c).Width(NavDividerWidth).FillHeight().Shrink(0)
-				if inChats {
-					a.viewChatColumn(c, state)
-					a.viewDetail(c, state)
-				} else {
-					// 通讯录/搜索/复杂模块整页呈现：折叠消息栏，导航列保留回入口。
-					a.viewDetail(c, state)
-				}
+				ui.Split(c, &a.navWidth, func() {
+					a.viewNav(c, state, a.navWidth)
+				}, func() {
+					if inChats {
+						ui.Split(c, &a.chatColumnWidth, func() {
+							a.viewChatColumn(c, state, a.chatColumnWidth)
+						}, func() {
+							a.viewDetail(c, state)
+						}).Fill().SplitGap(0).
+							SplitLimits(ui.SplitLimits{
+								FirstMin:  RailWidth + ChatListMinWidth,
+								FirstMax:  RailWidth + ChatListMaxWidth,
+								SecondMin: DetailMinWidth,
+							}).SplitReset(RailWidth + ChatListWidth)
+					} else {
+						// 通讯录/搜索/复杂模块整页呈现：折叠消息栏，仅保留导航分隔线。
+						a.viewDetail(c, state)
+					}
+				}).Fill().SplitGap(NavDividerWidth).
+					SplitLimits(ui.SplitLimits{
+						FirstMin:  NavMinWidth,
+						FirstMax:  NavMaxWidth,
+						SecondMin: RailWidth + ChatListMinWidth + DetailMinWidth,
+					}).SplitReset(NavWidth)
 			})
 			// 隐藏状态行：保留控制器动态文案供屏幕阅读器与确定性 E2E 观察，
 			// 零高度且透明不影响布局。
@@ -838,11 +868,11 @@ func (a *App) currentSection() nativeSection {
 	return a.section
 }
 
-// viewChatColumn 渲染消息栏：图标栏 53 + 会话列表 375（需求 R2/R4）。
-func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
-	ui.Row(c).Width(RailWidth + ChatListWidth).FillHeight().Shrink(0).Gap(0).Children(func() {
+// viewChatColumn 渲染消息栏：固定图标栏 + 可拖动的会话列表。
+func (a *App) viewChatColumn(c *ui.Context, state nativeState, width float32) {
+	ui.Row(c).Width(width).FillHeight().Shrink(0).Gap(0).Children(func() {
 		a.viewRail(c)
-		a.chatList.view(c, state.chats, a.selectChatNow)
+		a.chatList.view(c, state.chats, a.selectChatNow, width-RailWidth)
 	})
 }
 

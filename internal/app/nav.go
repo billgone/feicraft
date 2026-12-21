@@ -62,10 +62,14 @@ func (a *App) navItems(state nativeState) []navItem {
 	return items
 }
 
-// viewNav 渲染导航列整列。
-func (a *App) viewNav(c *ui.Context, state nativeState) {
+// viewNav 渲染导航列整列；未传宽度时使用默认 NavWidth。
+func (a *App) viewNav(c *ui.Context, state nativeState, width ...float32) {
+	columnWidth := float32(NavWidth)
+	if len(width) > 0 && width[0] > 0 {
+		columnWidth = width[0]
+	}
 	navBg := pal(c).BgNav
-	ui.Column(c).Width(NavWidth).FillHeight().Shrink(0).Background(navBg).Gap(0).Padding(12, 8, 8, 8).Children(func() {
+	ui.Column(c).Width(columnWidth).FillHeight().Shrink(0).Background(navBg).Gap(0).Padding(12, 8, 8, 8).Children(func() {
 		// 头像 + 新建按钮。
 		ui.Row(c).Height(32).Gap(8).Children(func() {
 			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, NavAvatarSize, false)

@@ -150,10 +150,15 @@ var officialAvatarPalette = []string{"#3370FF", "#00B96B", "#D07A2A", "#ED6A45",
 // 随 R4 删除。
 const (
 	WindowMinWidth    = 960 // 窗口最小宽
-	NavWidth          = 195 // 导航列宽
+	NavWidth          = 195 // 导航列默认宽
+	NavMinWidth       = 160 // 导航列拖动下限
+	NavMaxWidth       = 280 // 导航列拖动上限
 	NavDividerWidth   = 4   // 导航列与消息栏之间的可拖分隔宽
-	RailWidth         = 53  // 图标栏宽
-	ChatListWidth     = 375 // 会话列表宽
+	RailWidth         = 53  // 图标栏宽（固定）
+	ChatListWidth     = 375 // 会话列表默认宽
+	ChatListMinWidth  = 280 // 会话列表拖动下限
+	ChatListMaxWidth  = 520 // 会话列表拖动上限
+	DetailMinWidth    = 320 // 详情区最小宽（窗口更小时由 Split 自动让位）
 	NavAvatarSize     = 32  // 导航头像（圆角方 8）
 	NavNewButtonSize  = 24  // 新建按钮
 	NavSearchHeight   = 32  // 导航搜索框高
