@@ -11,11 +11,14 @@ import (
 
 // storedMessageContent 保存核心消息模型没有独立数据库列的展示字段。
 type storedMessageContent struct {
-	Kind         coremodel.MessageKind `json:"kind,omitempty"`
-	ChatType     coremodel.ChatType    `json:"chat_type,omitempty"`
-	P2P          bool                  `json:"p2p,omitempty"`
-	SenderName   string                `json:"sender_name,omitempty"`
-	SenderAvatar string                `json:"sender_avatar,omitempty"`
+	Kind              coremodel.MessageKind       `json:"kind,omitempty"`
+	ChatType          coremodel.ChatType          `json:"chat_type,omitempty"`
+	P2P               bool                        `json:"p2p,omitempty"`
+	SenderName        string                      `json:"sender_name,omitempty"`
+	SenderAvatar      string                      `json:"sender_avatar,omitempty"`
+	Reactions         []coremodel.MessageReaction `json:"reactions,omitempty"`
+	SelfReactionTypes []string                    `json:"self_reaction_types,omitempty"`
+	ReactionsKnown    bool                        `json:"reactions_known,omitempty"`
 }
 
 // storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
@@ -33,6 +36,7 @@ func messageToStore(accountID string, message coremodel.Message, origin string, 
 	content, err := json.Marshal(storedMessageContent{
 		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
+		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
 	})
 	if err != nil {
 		return store.Message{}, fmt.Errorf("编码消息内容失败: %w", err)
@@ -73,6 +77,9 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		message.P2P = content.P2P
 		message.SenderName = content.SenderName
 		message.SenderAvatar = content.SenderAvatar
+		message.Reactions = content.Reactions
+		message.SelfReactionTypes = content.SelfReactionTypes
+		message.ReactionsKnown = content.ReactionsKnown
 	}
 	if row.MediaJSON != "" {
 		var media storedMessageMedia

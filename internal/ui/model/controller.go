@@ -4,6 +4,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -54,6 +55,42 @@ type ReadStateClient interface {
 // Client 不强制实现。
 type ReadReceiptClient interface {
 	ReadReceipts() <-chan coremodel.ReadReceipt
+}
+
+// ReactionClient 是可选回应能力；feishu.Client 直接满足。
+type ReactionClient interface {
+	PutReaction(context.Context, string) (int32, error)
+	DeleteReaction(context.Context, string) (int32, error)
+	PullReactions(context.Context, string) (coremodel.ReactionBatch, error)
+	ReactionEvents() <-chan coremodel.ReactionEvent
+}
+
+// ForwardClient 是可选逐条转发能力。
+type ForwardClient interface {
+	ForwardMessage(context.Context, string, []string, bool, string) (map[string]string, error)
+}
+
+// SendTextWithOptionsClient 是可选引用发送能力。
+type SendTextWithOptionsClient interface {
+	SendTextWithOptions(context.Context, string, string, feishu.SendTextOptions) (string, error)
+}
+
+// ReplyReference 是 composer 的引用摘要。
+type ReplyReference struct {
+	MessageID  string
+	SenderName string
+	Text       string
+	ThreadID   string
+}
+
+// ReactionView 是消息回应的展示投影。
+type ReactionView struct {
+	Type    string
+	Emoji   string
+	Count   int32
+	Names   []string
+	UserIDs []string
+	Self    bool
 }
 
 // HistoryClient 是可选的控制器级历史能力，隐藏 protobuf 实体细节。
@@ -111,6 +148,11 @@ type State struct {
 	ActivePeerReadKnown    bool
 	// Chats 是会话列表快照（按最近活动排序），供原生聊天列表栏渲染。
 	Chats []ChatEntry
+	// ActiveReactions 按消息 ID 派生回应 pill；ActionStatus/ActionBusy 反馈动作结果。
+	ActiveReactions map[string][]ReactionView
+	ActionStatus    string
+	ActionBusy      map[string]bool
+	ActiveReply     *ReplyReference
 }
 
 // ChatEntry 是会话列表里一行会话的展示快照。Name 未解析前回退显示会话 id。
@@ -159,6 +201,7 @@ const cursorKindPeerRead = "peer_read"
 // chatRecord 是一个会话在控制器内的登记项：展示名（未解析前回退会话 id）、
 // 展示行、收到的消息记录（含元数据）、未读数与末条 @我 标记。
 type chatRecord struct {
+	chatID      string
 	name        string
 	lines       []string
 	log         []coremodel.Message
@@ -259,6 +302,11 @@ type Controller struct {
 	// 重置清空。
 	memberAttempts map[string]struct{}
 	consuming      map[Client]struct{}
+	// reactionBusy/forwardBusy 按消息 ID 共享单飞；reactionUpdateMu 串行化落库与提交。
+	reactionBusy         map[string]bool
+	forwardBusy          map[string]bool
+	reactionUpdateMu     sync.Mutex
+	selfReactionVersions map[string]int64
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -270,13 +318,17 @@ func NewController(cfg ControllerConfig) *Controller {
 		auth: cfg.Authenticator, factory: cfg.NewClient, logger: cfg.Logger, onChange: cfg.OnChange,
 		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
-		state:            State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected},
-		chats:            map[string]*chatRecord{},
-		resolvedNames:    map[string]string{},
-		resolvedProfiles: map[string]feishu.Profile{},
-		resolving:        map[string]bool{},
-		memberAttempts:   map[string]struct{}{},
-		consuming:        map[Client]struct{}{},
+		state: State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected,
+			ActiveReactions: map[string][]ReactionView{}, ActionBusy: map[string]bool{}},
+		chats:                map[string]*chatRecord{},
+		resolvedNames:        map[string]string{},
+		resolvedProfiles:     map[string]feishu.Profile{},
+		resolving:            map[string]bool{},
+		memberAttempts:       map[string]struct{}{},
+		consuming:            map[Client]struct{}{},
+		reactionBusy:         map[string]bool{},
+		forwardBusy:          map[string]bool{},
+		selfReactionVersions: map[string]int64{},
 	}
 	return c
 }
@@ -317,7 +369,31 @@ func NewServiceController(authOptions auth.Options, clientOptions feishu.Options
 func (c *Controller) State() State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state
+	return cloneActionState(c.state)
+}
+
+// cloneActionState 深拷贝动作投影，避免 UI 与后台消费者共享 map/slice/指针。
+func cloneActionState(state State) State {
+	sourceReactions := state.ActiveReactions
+	state.ActiveReactions = make(map[string][]ReactionView, len(sourceReactions))
+	for id, views := range sourceReactions {
+		copied := make([]ReactionView, len(views))
+		for i, view := range views {
+			view.Names = append([]string(nil), view.Names...)
+			view.UserIDs = append([]string(nil), view.UserIDs...)
+			copied[i] = view
+		}
+		state.ActiveReactions[id] = copied
+	}
+	state.ActionBusy = make(map[string]bool, len(state.ActionBusy))
+	for key, busy := range state.ActionBusy {
+		state.ActionBusy[key] = busy
+	}
+	if state.ActiveReply != nil {
+		reply := *state.ActiveReply
+		state.ActiveReply = &reply
+	}
+	return state
 }
 
 // SetNewMessageHandler 追加实时事件观察者，保留构造时配置的回调。
@@ -352,7 +428,7 @@ func (c *Controller) SetChangeListener(listener func(State)) {
 
 func (c *Controller) changed() {
 	c.mu.Lock()
-	state, listener := c.state, c.onChange
+	state, listener := cloneActionState(c.state), c.onChange
 	c.mu.Unlock()
 	if listener != nil {
 		listener(state)
@@ -381,6 +457,12 @@ func (c *Controller) commitLocked() {
 	} else {
 		c.state.ActivePeerReadPosition = 0
 		c.state.ActivePeerReadKnown = false
+	}
+	c.state.ActiveReactions = map[string][]ReactionView{}
+	if rec, ok := c.chats[c.state.ActiveChatID]; ok {
+		for _, message := range rec.log {
+			c.state.ActiveReactions[message.ID] = c.reactionViewsLocked(message)
+		}
 	}
 	entries := make([]ChatEntry, 0, len(c.chatOrder))
 	for _, id := range c.chatOrder {
@@ -494,6 +576,12 @@ func (c *Controller) resetChatsLocked() {
 	c.resolving = map[string]bool{}
 	c.memberAttempts = map[string]struct{}{}
 	c.state.Chats = nil
+	c.state.ActiveReactions = map[string][]ReactionView{}
+	c.state.ActionBusy = map[string]bool{}
+	c.state.ActiveReply = nil
+	c.selfReactionVersions = map[string]int64{}
+	c.reactionBusy = map[string]bool{}
+	c.forwardBusy = map[string]bool{}
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
 	c.state.SelfAvatarKey = ""
@@ -511,7 +599,7 @@ func (c *Controller) chatLocked(id string) *chatRecord {
 	if cached, resolved := c.resolvedNames[id]; resolved && cached != "" {
 		name = cached
 	}
-	rec = &chatRecord{name: name}
+	rec = &chatRecord{name: name, chatID: id}
 	c.chats[id] = rec
 	c.loadPeerReadCursorLocked(rec, id)
 	c.touchChatLocked(id)
@@ -1905,6 +1993,10 @@ func (c *Controller) consume(client Client) {
 	if capability, ok := client.(ReadReceiptClient); ok {
 		receipts = capability.ReadReceipts()
 	}
+	var reactions <-chan coremodel.ReactionEvent
+	if capability, ok := client.(ReactionClient); ok {
+		reactions = capability.ReactionEvents()
+	}
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -1918,6 +2010,14 @@ func (c *Controller) consume(client Client) {
 				continue
 			}
 			if c.handleReadReceipt(client, rc) {
+				c.changed()
+			}
+		case event, ok := <-reactions:
+			if !ok {
+				reactions = nil
+				continue
+			}
+			if c.handleReactionEvent(client, event) {
 				c.changed()
 			}
 		case msg, ok := <-client.Messages():
@@ -2453,6 +2553,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	chatID := c.state.ActiveChatID
 	accountID, generation := c.accountID, c.generation
 	text := strings.TrimSpace(c.state.Draft)
+	reply := c.state.ActiveReply
 	connected := client != nil && client.State() == coremodel.Connected && chatID != ""
 	c.mu.Unlock()
 	if !connected {
@@ -2460,6 +2561,11 @@ func (c *Controller) Send(ctx context.Context) error {
 	}
 	if text == "" {
 		return errors.New("message text is required")
+	}
+	if reply != nil {
+		if _, capable := client.(SendTextWithOptionsClient); !capable {
+			return errors.New("当前客户端不支持引用回复")
+		}
 	}
 	c.mu.Lock()
 	if c.state.Busy {
@@ -2470,7 +2576,15 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.state.Status = "Sending…"
 	c.mu.Unlock()
 	c.changed()
-	confirmedID, err := client.SendText(ctx, chatID, text)
+	var confirmedID string
+	var err error
+	if reply != nil {
+		confirmedID, err = client.(SendTextWithOptionsClient).SendTextWithOptions(ctx, chatID, text, feishu.SendTextOptions{
+			Quote: true, RootID: reply.MessageID, ParentID: reply.MessageID,
+		})
+	} else {
+		confirmedID, err = client.SendText(ctx, chatID, text)
+	}
 	if err != nil {
 		c.logger.Warn("消息发送失败", "error", logging.RedactText(err.Error()))
 		c.mu.Lock()
@@ -2516,6 +2630,11 @@ func (c *Controller) Send(ctx context.Context) error {
 	}
 	if outgoing.ChatType == coremodel.ChatTypeP2P {
 		outgoing.P2P = true
+	}
+	if reply != nil {
+		outgoing.RootID = reply.MessageID
+		outgoing.ParentID = reply.MessageID
+		outgoing.ThreadID = reply.ThreadID
 	}
 	stored, inserted, err := c.persistMessage(c.ctx, accountID, outgoing, store.OriginSent, false)
 	if err == nil && !inserted && c.store != nil {
@@ -2584,10 +2703,633 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)
 	c.state.Draft = ""
+	if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
+		c.state.ActiveReply = nil
+	}
 	c.state.Busy = false
 	c.state.Status = "Message sent."
 	c.commitLocked()
 	c.mu.Unlock()
+	c.changed()
+	return nil
+}
+
+// reactionViewsLocked 从消息快照派生稳定、去重的回应展示。调用方持有 c.mu。
+func (c *Controller) reactionViewsLocked(message coremodel.Message) []ReactionView {
+	byType := map[string]ReactionView{}
+	for _, snapshot := range message.Reactions {
+		for _, reaction := range snapshot.Reactions {
+			view, ok := byType[reaction.Type]
+			if !ok {
+				view = ReactionView{Type: reaction.Type}
+				if reaction.Type == "OK" {
+					view.Emoji = "👍"
+				}
+			}
+			seen := map[string]bool{}
+			for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+				if id == "" || seen[id] {
+					continue
+				}
+				seen[id] = true
+				view.UserIDs = append(view.UserIDs, id)
+				name := strings.TrimSpace(c.resolvedNames[id])
+				if name == "" {
+					name = id
+				}
+				view.Names = append(view.Names, name)
+			}
+			if reaction.Count < int32(len(view.UserIDs)) {
+				view.Count = int32(len(view.UserIDs))
+			} else {
+				view.Count = reaction.Count
+			}
+			byType[reaction.Type] = view
+		}
+	}
+	types := make([]string, 0, len(byType))
+	for reactionType := range byType {
+		types = append(types, reactionType)
+	}
+	sort.Strings(types)
+	views := make([]ReactionView, 0, len(types))
+	for _, reactionType := range types {
+		view := byType[reactionType]
+		for _, selfType := range message.SelfReactionTypes {
+			if selfType == reactionType {
+				view.Self = true
+			}
+		}
+		for _, id := range view.UserIDs {
+			if id == c.accountID {
+				view.Self = true
+			}
+		}
+		views = append(views, view)
+	}
+	return views
+}
+
+func reactionSnapshotVersion(message coremodel.Message) int64 {
+	var version int64
+	for _, snapshot := range message.Reactions {
+		if snapshot.NanoUpdateTime > version {
+			version = snapshot.NanoUpdateTime
+		}
+	}
+	return version
+}
+
+// hasSelfOKReaction 统一按钮与点击方向：本人状态或成员 ID 命中均视为已回应。
+func hasSelfOKReaction(message coremodel.Message, accountID string) bool {
+	for _, reactionType := range message.SelfReactionTypes {
+		if reactionType == "OK" {
+			return true
+		}
+	}
+	for _, snapshot := range message.Reactions {
+		for _, reaction := range snapshot.Reactions {
+			if reaction.Type != "OK" {
+				continue
+			}
+			for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+				if accountID != "" && id == accountID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func copyReactions(input []coremodel.MessageReaction) []coremodel.MessageReaction {
+	output := make([]coremodel.MessageReaction, len(input))
+	for i, snapshot := range input {
+		output[i] = snapshot
+		output[i].Reactions = make([]coremodel.Reaction, len(snapshot.Reactions))
+		for j, reaction := range snapshot.Reactions {
+			reaction.UserIDs = append([]string(nil), reaction.UserIDs...)
+			reaction.ChatterIDs = append([]string(nil), reaction.ChatterIDs...)
+			output[i].Reactions[j] = reaction
+		}
+	}
+	return output
+}
+
+func (c *Controller) lookupActionMessageLocked(messageID string) (*chatRecord, int, coremodel.Message, bool) {
+	for _, rec := range c.chats {
+		for i := range rec.log {
+			if rec.log[i].ID == messageID {
+				return rec, i, rec.log[i], true
+			}
+		}
+	}
+	return nil, 0, coremodel.Message{}, false
+}
+
+// persistReactionSnapshot 只更新 content_json 中的回应字段，保留其余展示字段。
+func (c *Controller) persistReactionSnapshot(ctx context.Context, accountID, chatID, messageID string, reactions []coremodel.MessageReaction, selfTypes []string) error {
+	if c.store == nil {
+		return nil
+	}
+	row, ok, err := c.store.GetMessage(ctx, accountID, chatID, messageID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("message is unavailable in local storage")
+	}
+	var content storedMessageContent
+	if row.ContentJSON != "" {
+		if err := json.Unmarshal([]byte(row.ContentJSON), &content); err != nil {
+			return err
+		}
+	}
+	content.Reactions = reactions
+	content.SelfReactionTypes = selfTypes
+	content.ReactionsKnown = true
+	encoded, err := json.Marshal(content)
+	if err != nil {
+		return err
+	}
+	row.ContentJSON = string(encoded)
+	row.UpdatedAt = time.Now().UTC()
+	return c.store.UpdateMessage(ctx, row)
+}
+
+// applyReactionSnapshotLocked 在持久化成功后发布内存快照。调用方持有 c.mu。
+func (c *Controller) applyReactionSnapshotLocked(rec *chatRecord, index int, reactions []coremodel.MessageReaction, selfTypes []string) {
+	rec.log[index].Reactions = copyReactions(reactions)
+	rec.log[index].SelfReactionTypes = append([]string(nil), selfTypes...)
+	rec.log[index].ReactionsKnown = true
+	c.commitLocked()
+}
+
+func (c *Controller) reactionActionBusy(messageID string, busy bool) {
+	c.mu.Lock()
+	key := "reaction:" + messageID
+	if busy {
+		c.state.ActionBusy[key] = true
+		c.state.ActionStatus = "回应处理中…"
+	} else {
+		delete(c.state.ActionBusy, key)
+	}
+	c.mu.Unlock()
+	c.changed()
+}
+
+func (c *Controller) setActionStatus(status string) {
+	c.mu.Lock()
+	c.state.ActionStatus = status
+	c.mu.Unlock()
+	c.changed()
+}
+
+// ReactToMessage 根据本人 OK 状态新增或撤销；未知状态先拉取，整条动作共享单飞。
+func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error {
+	messageID = strings.TrimSpace(messageID)
+	c.mu.Lock()
+	client := c.client
+	reactionClient, capable := client.(ReactionClient)
+	rec, index, message, found := c.lookupActionMessageLocked(messageID)
+	accountID, generation := c.accountID, c.generation
+	connected := client != nil && client.State() == coremodel.Connected
+	if !found {
+		c.mu.Unlock()
+		return errors.New("消息不存在，无法表态")
+	}
+	if !capable || !connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用或当前客户端不支持表态")
+	}
+	if c.reactionBusy[messageID] {
+		c.mu.Unlock()
+		return errors.New("回应正在处理中，请稍候")
+	}
+	c.reactionBusy[messageID] = true
+	c.state.ActionBusy["reaction:"+messageID] = true
+	c.state.ActionStatus = "回应处理中…"
+	c.mu.Unlock()
+	c.changed()
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.reactionBusy, messageID)
+			delete(c.state.ActionBusy, "reaction:"+messageID)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	if !message.ReactionsKnown {
+		if err := c.pullAndApplyReactions(ctx, reactionClient, client, accountID, generation, rec.chatID, messageID); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	_, _, message, found = c.lookupActionMessageLocked(messageID)
+	c.mu.Unlock()
+	if !found {
+		return errors.New("消息不存在，无法表态")
+	}
+	self := hasSelfOKReaction(message, accountID)
+	var count int32
+	var err error
+	if self {
+		count, err = reactionClient.DeleteReaction(ctx, messageID)
+	} else {
+		count, err = reactionClient.PutReaction(ctx, messageID)
+	}
+	if err != nil {
+		c.logger.Warn("回应动作失败", "error", logging.RedactText(err.Error()))
+		c.setActionStatus("回应操作失败，请重试")
+		return errors.New("回应操作失败，请重试")
+	}
+	_ = count // 数量以随后持久化的列表快照为准。
+	c.reactionUpdateMu.Lock()
+	defer c.reactionUpdateMu.Unlock()
+	c.mu.Lock()
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return context.Canceled
+	}
+	rec, index, message, found = c.lookupActionMessageLocked(messageID)
+	if !found {
+		c.mu.Unlock()
+		return errors.New("消息不存在，无法表态")
+	}
+	snapshots := copyReactions(message.Reactions)
+	if len(snapshots) == 0 {
+		snapshots = []coremodel.MessageReaction{{MessageID: messageID}}
+	}
+	snapshot := &snapshots[0]
+	version := reactionSnapshotVersion(message)
+	if local := c.selfReactionVersions[messageID]; local > version {
+		version = local
+	}
+	version++
+	snapshot.NanoUpdateTime = version
+	c.selfReactionVersions[messageID] = version
+	foundReaction := false
+	for i := range snapshot.Reactions {
+		reaction := &snapshot.Reactions[i]
+		if reaction.Type != "OK" {
+			continue
+		}
+		foundReaction = true
+		ids := make([]string, 0, len(reaction.UserIDs)+len(reaction.ChatterIDs)+1)
+		seen := map[string]bool{}
+		for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+			if id != accountID && id != "" && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+		if !self {
+			ids = append(ids, accountID)
+			reaction.Count++
+		} else if reaction.Count > 0 {
+			reaction.Count--
+		}
+		reaction.UserIDs = ids
+		reaction.ChatterIDs = nil
+		reaction.NanoUpdateTime = version
+	}
+	if !foundReaction && !self {
+		snapshot.Reactions = append(snapshot.Reactions, coremodel.Reaction{Type: "OK", Count: 1, UserIDs: []string{accountID}, NanoUpdateTime: version})
+	}
+	selfTypes := make([]string, 0, len(message.SelfReactionTypes)+1)
+	for _, reactionType := range message.SelfReactionTypes {
+		if reactionType != "OK" {
+			selfTypes = append(selfTypes, reactionType)
+		}
+	}
+	if !self {
+		selfTypes = append(selfTypes, "OK")
+	}
+	if err := c.persistReactionSnapshot(c.ctx, accountID, rec.chatID, messageID, snapshots, selfTypes); err != nil {
+		c.mu.Unlock()
+		c.logger.Warn("回应状态保存失败", "error", logging.RedactText(err.Error()))
+		c.setActionStatus("回应状态保存失败，请重试")
+		return errors.New("回应状态保存失败，请重试")
+	}
+	c.applyReactionSnapshotLocked(rec, index, snapshots, selfTypes)
+	c.state.ActionStatus = "已撤销回应"
+	if !self {
+		c.state.ActionStatus = "已添加回应"
+	}
+	c.mu.Unlock()
+	c.changed()
+	return nil
+}
+
+// RefreshReactions 拉取列表与本人状态并按版本合并，失败不改变本地快照。
+func (c *Controller) RefreshReactions(ctx context.Context, messageID string) error {
+	messageID = strings.TrimSpace(messageID)
+	c.mu.Lock()
+	client := c.client
+	reactionClient, capable := client.(ReactionClient)
+	rec, _, _, found := c.lookupActionMessageLocked(messageID)
+	accountID, generation := c.accountID, c.generation
+	if !found {
+		c.mu.Unlock()
+		return errors.New("消息不存在，无法刷新回应")
+	}
+	if !capable || client == nil || client.State() != coremodel.Connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用或当前客户端不支持回应")
+	}
+	if c.reactionBusy[messageID] {
+		c.mu.Unlock()
+		return errors.New("回应正在处理中，请稍候")
+	}
+	c.reactionBusy[messageID] = true
+	chatID := rec.chatID
+	c.mu.Unlock()
+	c.reactionActionBusy(messageID, true)
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.reactionBusy, messageID)
+			delete(c.state.ActionBusy, "reaction:"+messageID)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	if err := c.pullAndApplyReactions(ctx, reactionClient, client, accountID, generation, chatID, messageID); err != nil {
+		return err
+	}
+	c.setActionStatus("回应已刷新")
+	return nil
+}
+
+func (c *Controller) pullAndApplyReactions(ctx context.Context, reactionClient ReactionClient, client Client, accountID string, generation uint64, chatID, messageID string) error {
+	batch, err := reactionClient.PullReactions(ctx, messageID)
+	if err != nil {
+		c.logger.Warn("拉取回应失败", "error", logging.RedactText(err.Error()))
+		c.setActionStatus("拉取回应失败，请重试")
+		return errors.New("拉取回应失败，请重试")
+	}
+	c.reactionUpdateMu.Lock()
+	defer c.reactionUpdateMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		return context.Canceled
+	}
+	rec, index, message, found := c.lookupActionMessageLocked(messageID)
+	if !found {
+		return errors.New("消息不存在，无法刷新回应")
+	}
+	snapshots := copyReactions(message.Reactions)
+	version := reactionSnapshotVersion(message)
+	for _, incoming := range batch.MessageReactions {
+		if incoming.MessageID == "" {
+			incoming.MessageID = messageID
+		}
+		if incoming.MessageID != messageID {
+			continue
+		}
+		replaced := false
+		for i := range snapshots {
+			if snapshots[i].MessageID == messageID {
+				if !message.ReactionsKnown || incoming.NanoUpdateTime >= snapshots[i].NanoUpdateTime {
+					snapshots[i] = incoming
+				}
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			snapshots = append(snapshots, incoming)
+		}
+		if incoming.NanoUpdateTime > version {
+			version = incoming.NanoUpdateTime
+		}
+	}
+	selfTypes := append([]string(nil), message.SelfReactionTypes...)
+	hasOKStatus := false
+	for _, status := range batch.SelfReactionStatus {
+		statusMessageID := status.MessageID
+		if statusMessageID == "" {
+			statusMessageID = messageID
+		}
+		if statusMessageID != messageID || status.ReactionType != "OK" {
+			continue
+		}
+		if status.NanoUpdateTime < c.selfReactionVersions[messageID] {
+			continue
+		}
+		hasOKStatus = true
+		c.selfReactionVersions[messageID] = status.NanoUpdateTime
+		selfTypes = nil
+		if !status.IsCancelled {
+			selfTypes = append(selfTypes, "OK")
+		}
+	}
+	if !hasOKStatus && message.ReactionsKnown {
+		// 列表未给状态时仅从成员列表确认本人，避免清掉本地成功确认。
+		selfTypes = nil
+		for _, snapshot := range snapshots {
+			for _, reaction := range snapshot.Reactions {
+				if reaction.Type != "OK" {
+					continue
+				}
+				for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+					if id == accountID {
+						selfTypes = []string{"OK"}
+					}
+				}
+			}
+		}
+	}
+	if snapshots == nil {
+		snapshots = []coremodel.MessageReaction{}
+	}
+	if err := c.persistReactionSnapshot(c.ctx, accountID, chatID, messageID, snapshots, selfTypes); err != nil {
+		c.logger.Warn("回应状态保存失败", "error", logging.RedactText(err.Error()))
+		c.state.ActionStatus = "回应状态保存失败，请重试"
+		return errors.New("回应状态保存失败，请重试")
+	}
+	c.applyReactionSnapshotLocked(rec, index, snapshots, selfTypes)
+	return nil
+}
+
+// handleReactionEvent 仅更新回应快照；不追加消息、不增加未读、不上报已读。
+func (c *Controller) handleReactionEvent(client Client, event coremodel.ReactionEvent) bool {
+	if event.MessageID == "" {
+		return false
+	}
+	c.reactionUpdateMu.Lock()
+	defer c.reactionUpdateMu.Unlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client != client {
+		return false
+	}
+	rec, index, message, found := c.lookupActionMessageLocked(event.MessageID)
+	if !found {
+		return false
+	}
+	version := reactionSnapshotVersion(message)
+	if event.NanoUpdateTime <= version && message.ReactionsKnown && version != 0 {
+		return false
+	}
+	snapshots := copyReactions(message.Reactions)
+	incoming := coremodel.MessageReaction{MessageID: event.MessageID, Reactions: event.Reactions, UpdateTime: event.UpdateTime, NanoUpdateTime: event.NanoUpdateTime}
+	replaced := false
+	for i := range snapshots {
+		if snapshots[i].MessageID == event.MessageID {
+			snapshots[i] = incoming
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		snapshots = append(snapshots, incoming)
+	}
+	updated := message
+	updated.Reactions = snapshots
+	updated.ReactionsKnown = true
+	selfTypes := make([]string, 0, len(message.SelfReactionTypes)+1)
+	for _, reactionType := range message.SelfReactionTypes {
+		if reactionType != "OK" {
+			selfTypes = append(selfTypes, reactionType)
+		}
+	}
+	if hasSelfOKReaction(updated, c.accountID) {
+		selfTypes = append(selfTypes, "OK")
+	}
+	if err := c.persistReactionSnapshot(c.ctx, c.accountID, rec.chatID, event.MessageID, snapshots, selfTypes); err != nil {
+		c.logger.Warn("回应事件保存失败", "error", logging.RedactText(err.Error()))
+		c.state.ActionStatus = "回应状态保存失败，请重试"
+		return true
+	}
+	c.applyReactionSnapshotLocked(rec, index, snapshots, selfTypes)
+	return true
+}
+
+// BeginReply 从活动会话缓存或本地存储建立引用摘要，不触发网络查询。
+func (c *Controller) BeginReply(messageID string) error {
+	messageID = strings.TrimSpace(messageID)
+	c.mu.Lock()
+	rec := c.chats[c.state.ActiveChatID]
+	if rec == nil {
+		c.mu.Unlock()
+		return errors.New("请先选择消息所在会话")
+	}
+	var message coremodel.Message
+	found := false
+	for _, cached := range rec.log {
+		if cached.ID == messageID {
+			message, found = cached, true
+			break
+		}
+	}
+	if !found && c.store != nil {
+		row, ok, err := c.store.GetMessage(c.ctx, c.accountID, rec.chatID, messageID)
+		if err == nil && ok {
+			message, err = messageFromStore(row)
+			found = err == nil
+		}
+	}
+	if !found {
+		c.mu.Unlock()
+		return errors.New("消息不存在，无法引用")
+	}
+	name := strings.TrimSpace(message.SenderName)
+	if message.SenderID == c.accountID {
+		name = "你"
+	} else if name == "" {
+		name = strings.TrimSpace(c.resolvedNames[message.SenderID])
+	}
+	if name == "" {
+		name = message.SenderID
+	}
+	text := []rune(strings.TrimSpace(message.Text))
+	if len(text) > 120 {
+		text = text[:120]
+	}
+	c.state.ActiveReply = &ReplyReference{MessageID: messageID, SenderName: name, Text: string(text), ThreadID: message.ThreadID}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+	return nil
+}
+
+// CancelReply 清空 composer 引用态。
+func (c *Controller) CancelReply() {
+	c.update(func(state *State) { state.ActiveReply = nil })
+}
+
+// ForwardMessage 转发到已登记会话；失败不创建任何目标消息。
+func (c *Controller) ForwardMessage(ctx context.Context, messageID, targetChatID string) error {
+	messageID, targetChatID = strings.TrimSpace(messageID), strings.TrimSpace(targetChatID)
+	c.mu.Lock()
+	client := c.client
+	forwardClient, capable := client.(ForwardClient)
+	_, _, _, found := c.lookupActionMessageLocked(messageID)
+	_, targetFound := c.chats[targetChatID]
+	accountID, generation := c.accountID, c.generation
+	if !found {
+		c.mu.Unlock()
+		return errors.New("消息不存在，无法转发")
+	}
+	if !targetFound {
+		c.mu.Unlock()
+		return errors.New("请选择已登记的转发会话")
+	}
+	if !capable || client == nil || client.State() != coremodel.Connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用或当前客户端不支持转发")
+	}
+	if c.forwardBusy[messageID] {
+		c.mu.Unlock()
+		return errors.New("转发正在处理中，请稍候")
+	}
+	c.forwardBusy[messageID] = true
+	key := "forward:" + messageID
+	c.state.ActionBusy[key] = true
+	c.state.ActionStatus = "转发处理中…"
+	c.mu.Unlock()
+	c.changed()
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.forwardBusy, messageID)
+			delete(c.state.ActionBusy, key)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	result, err := forwardClient.ForwardMessage(ctx, messageID, []string{targetChatID}, false, "zh-CN")
+	if err == nil {
+		resultID := strings.TrimSpace(result[targetChatID])
+		if resultID == "" || strings.HasPrefix(resultID, "-") {
+			err = errors.New("转发结果未确认")
+		}
+	}
+	if err != nil {
+		c.logger.Warn("消息转发失败", "error", logging.RedactText(err.Error()))
+		c.setActionStatus("转发失败，请重试")
+		return errors.New("转发失败，请重试")
+	}
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	if current {
+		targetName := targetChatID
+		if target := c.chats[targetChatID]; target != nil && strings.TrimSpace(target.name) != "" {
+			targetName = target.name
+		}
+		c.state.ActionStatus = "已转发到 " + targetName
+	}
+	c.mu.Unlock()
+	if !current {
+		return context.Canceled
+	}
 	c.changed()
 	return nil
 }

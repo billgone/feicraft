@@ -87,6 +87,8 @@ type Client struct {
 	// receipts 是对端已读回执通道（iter-010 cmd 41）；生命周期与 messages
 	// 通道完全一致：构造时创建、容量相同、从不 close、重连复用同一通道。
 	receipts chan model.ReadReceipt
+	// reactions 是 cmd 27 回应事件通道；生命周期与 messages/receipts 一致。
+	reactions chan model.ReactionEvent
 
 	region            auth.Region
 	gatewayURL        string
@@ -156,7 +158,8 @@ func New(opts Options) (*Client, error) {
 		dial: opts.Dial, now: opts.Now,
 		messages: make(chan model.Message, opts.MessageBuffer),
 		receipts: make(chan model.ReadReceipt, opts.MessageBuffer), state: model.Disconnected,
-		region: opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
+		reactions: make(chan model.ReactionEvent, opts.MessageBuffer),
+		region:    opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
 		onConnected: opts.OnConnected,
 	}, nil
@@ -381,6 +384,9 @@ func (c *Client) runOnce(ctx context.Context) error {
 			// cmd 41 对端已读回执推送（iter-010）；解码失败等下一轮回执，
 			// 不中断连接。
 			_ = c.surfaceReadCount(ctx, packet.Payload)
+		case proto.CommandPushReactions:
+			// cmd 27 回应事件（iter-011）；坏载荷只丢弃该推送。
+			_ = c.surfaceReactions(ctx, packet.Payload)
 		}
 	}
 }
@@ -480,6 +486,22 @@ func (c *Client) surfaceReadCount(ctx context.Context, payload []byte) error {
 	for _, pair := range pairs {
 		select {
 		case c.receipts <- model.ReadReceipt{ChatID: pair.ChatID, MessageID: pair.MessageID, ReadCount: pair.ReadCount}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// surfaceReactions 解 cmd 27 回应事件并逐条投递；解码失败由分发层丢弃。
+func (c *Client) surfaceReactions(ctx context.Context, payload []byte) error {
+	events, err := proto.ParsePushReactions(payload)
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		select {
+		case c.reactions <- event:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -619,6 +641,9 @@ func (c *Client) Messages() <-chan model.Message { return c.messages }
 // ReadReceipts 返回对端已读回执通道（iter-010 cmd 41）；与 Messages() 同级
 // 的只读视图，通道从不关闭。
 func (c *Client) ReadReceipts() <-chan model.ReadReceipt { return c.receipts }
+
+// ReactionEvents 返回 cmd 27 回应事件只读通道；构造时创建且从不关闭。
+func (c *Client) ReactionEvents() <-chan model.ReactionEvent { return c.reactions }
 
 // putMessagePayload 用生成的官方类型构造 PutMessageRequest 载荷（cmd 5 的
 // payload）：富文本在 Content.rich_text=14，title=3 是字符串槽位保持空置。

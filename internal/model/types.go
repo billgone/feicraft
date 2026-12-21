@@ -113,6 +113,53 @@ type Message struct {
 	// SenderName/SenderAvatar 是可选的发送者展示快照，缺失时回退 SenderID。
 	SenderName   string `json:"sender_name,omitempty"`
 	SenderAvatar string `json:"sender_avatar,omitempty"`
+	// Reactions/SelfReactionTypes 是轻量回应快照；仅保存在 content_json。
+	// ReactionsKnown 区分“尚未拉取”与“已确认没有回应”。
+	Reactions         []MessageReaction `json:"reactions,omitempty"`
+	SelfReactionTypes []string          `json:"self_reaction_types,omitempty"`
+	ReactionsKnown    bool              `json:"reaction_known,omitempty"`
+}
+
+// Reaction 是单个回应类型的轻量投影；本轮 UI 仅把 OK 映射为 👍。
+type Reaction struct {
+	Type            string           `json:"type"`
+	Count           int32            `json:"count"`
+	UserIDs         []string         `json:"user_ids,omitempty"`
+	ChatterIDs      []string         `json:"chatter_ids,omitempty"`
+	UpdateTimes     map[string]int64 `json:"update_times,omitempty"`
+	NanoUpdateTimes map[string]int64 `json:"nano_update_times,omitempty"`
+	NanoUpdateTime  int64            `json:"nano_update_time,omitempty"`
+}
+
+// MessageReaction 是一条消息的回应快照，可随消息 content_json 持久化。
+type MessageReaction struct {
+	MessageID      string     `json:"message_id"`
+	Reactions      []Reaction `json:"reactions,omitempty"`
+	UpdateTime     int64      `json:"update_time,omitempty"`
+	NanoUpdateTime int64      `json:"nano_update_time,omitempty"`
+}
+
+// ReactionStatus 是 cmd 24 返回的本人回应状态。
+type ReactionStatus struct {
+	UserID         string `json:"user_id"`
+	MessageID      string `json:"message_id"`
+	ReactionType   string `json:"reaction_type"`
+	IsCancelled    bool   `json:"is_cancelled"`
+	NanoUpdateTime int64  `json:"nano_update_time,omitempty"`
+}
+
+// ReactionBatch 是 cmd 24 的列表与本人状态投影。
+type ReactionBatch struct {
+	MessageReactions   []MessageReaction `json:"message_reactions"`
+	SelfReactionStatus []ReactionStatus  `json:"self_reaction_status"`
+}
+
+// ReactionEvent 是 cmd 27 的单条消息事件；事件不携带本人状态。
+type ReactionEvent struct {
+	MessageID      string     `json:"message_id"`
+	Reactions      []Reaction `json:"reactions,omitempty"`
+	UpdateTime     int64      `json:"update_time,omitempty"`
+	NanoUpdateTime int64      `json:"nano_update_time,omitempty"`
 }
 
 // ChatInfo is one conversation summary resolved via cmd 64
