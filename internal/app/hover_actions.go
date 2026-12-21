@@ -150,6 +150,49 @@ func hoverDivider(c *ui.Context) {
 	ui.Box(c).Width(hoverDividerWidth).Height(16).Background(pal(c).HoverDivider).Shrink(0)
 }
 
+// hoverToolbarBridgeHovered 覆盖气泡与工具条之间的悬停间隙。真实指针从
+// 气泡移向工具条时必然先穿过这段空白；若只在气泡/工具条本体判断 Hovered，
+// 中间帧会误判为整体移出并闪断。桥使用 Overlay 内的绝对定位透明盒子，
+// 不参与消息行布局，也不改变工具条几何。
+func hoverToolbarBridgeHovered(c *ui.Context, bubble, bar ui.Rect, self bool) bool {
+	if bubble.W <= 0 || bubble.H <= 0 || bar.W <= 0 || bar.H <= 0 {
+		return false
+	}
+	var left, top, right, bottom float32
+	if self {
+		left = maxFloat(bubble.X, bar.X)
+		right = minFloat(bubble.X+bubble.W, bar.X+bar.W)
+		top = bubble.Y + bubble.H
+		bottom = bar.Y
+	} else {
+		left = bubble.X + bubble.W
+		right = bar.X
+		top = maxFloat(bubble.Y, bar.Y)
+		bottom = minFloat(bubble.Y+bubble.H, bar.Y+bar.H)
+	}
+	if right <= left || bottom <= top {
+		return false
+	}
+	// 1px 重叠避免浮点边界与抗锯齿边缘出现漏检。
+	bridge := ui.Box(c).Absolute().Left(left - 1).Top(top - 1).
+		Width(right - left + 2).Height(bottom - top + 2)
+	return bridge.Hovered()
+}
+
+func maxFloat(a, b float32) float32 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minFloat(a, b float32) float32 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // hoverTimeLabel 时间标签覆盖层：分组首条/带发送者头在气泡上方发送者
 // 头位置（完整格式，盖住下方名字），分组内后续在头像侧 gutter（短格
 // 式）；自己消息按同一逻辑镜像（官方无自己消息截图，镜像推断）。标签

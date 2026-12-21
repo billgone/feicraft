@@ -484,7 +484,8 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 				bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
 			}
 		}
-		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen {
+		bridgeHovered := hoverToolbarBridgeHovered(c, bubble.Bounds(), bar.Bounds(), self)
+		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen || bridgeHovered {
 			s.hoverKeep = key
 			return
 		}

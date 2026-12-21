@@ -57,6 +57,20 @@ func TestHoverToolbarSelfBelowBubbleLeftAligned(t *testing.T) {
 	if d := bar.X - (text.X - 12); d < -6 || d > 6 {
 		t.Fatalf("自己消息工具条应与气泡组左缘对齐: 工具条 X=%.1f 气泡左缘=%.1f", bar.X, text.X-12)
 	}
+	// 气泡 → 下方间隙 → 工具条：真实指针经过间隙时不得闪断。
+	bubbleBottom := text.Y + text.H + 8 // 气泡垂直内边距 8。
+	gapY := (bubbleBottom + bar.Y) / 2
+	gapX := bar.X + bar.W/2
+	tester.Move(gapX, gapY)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("指针进入自己气泡与工具条间隙时工具条消失: 间隙=(%.1f,%.1f) 气泡底=%.1f 工具条顶=%.1f", gapX, gapY, bubbleBottom, bar.Y)
+	}
+	tester.Move(gapX, bar.Y+bar.H/2)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("指针进入自己消息工具条后工具条消失: %v", tester.Texts())
+	}
 	// 不再侧旁：工具条不能整体落在气泡文本左侧。
 	if bar.X+bar.W <= text.X {
 		t.Fatalf("自己消息工具条不应再在气泡左侧（应为下方左对齐）: 工具条右缘=%.1f 文本左缘=%.1f", bar.X+bar.W, text.X)

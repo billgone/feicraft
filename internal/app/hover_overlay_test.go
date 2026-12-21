@@ -353,9 +353,25 @@ func TestHoverActionsKeepAndDismiss(t *testing.T) {
 	tester.Frame()
 	hoverTextCenter(t, tester, "吃了吗")
 
-	// 气泡 → 工具条：保持。
+	// 气泡 → 间隙 → 工具条：间隙也不能闪断，否则真实指针无法进入工具条。
 	if _, ok := tester.Find("引用"); !ok {
 		t.Fatalf("工具条引用入口未渲染: %v", tester.Texts())
+	}
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatalf("工具条容器未渲染: %v", tester.Texts())
+	}
+	text, ok := tester.Find("吃了吗")
+	if !ok {
+		t.Fatalf("气泡文本未渲染: %v", tester.Texts())
+	}
+	bubbleRight := text.X + text.W + 12 // 气泡水平内边距 12。
+	gapX := (bubbleRight + bar.X) / 2
+	gapY := bar.Y + bar.H/2
+	tester.Move(gapX, gapY)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("指针进入气泡与工具条间隙时工具条消失: 间隙=(%.1f,%.1f) 气泡右缘=%.1f 工具条左缘=%.1f", gapX, gapY, bubbleRight, bar.X)
 	}
 	hoverTextCenter(t, tester, "引用")
 	if _, ok := tester.Find("消息操作"); !ok {
