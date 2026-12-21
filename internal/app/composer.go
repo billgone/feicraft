@@ -76,6 +76,7 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			// 发送钮（iter-009 C-2）：无底描边箭头，触区 28×28；色变在
 			// 图标 TextColor 不在底色；Disabled(!sendable) 语义保留。
 			send := ui.ButtonBase(c).Size(28, 28).Label("发送").Center().Shrink(0).Disabled(!sendable)
+			applyHoverBackground(c, send, ui.Transparent, sendable)
 			send.Children(func() { ui.Icon(c, IconSend).FontSize(18).TextColor(composerSendIconColor(pal(c), state.draft)) })
 			if send.Clicked() {
 				a.sendNow()

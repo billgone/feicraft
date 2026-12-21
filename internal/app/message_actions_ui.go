@@ -209,6 +209,11 @@ func (a *App) viewMessageActionOverlays(c *ui.Context, state nativeState) {
 				}
 				selected := a.messageActions.forwardTarget == chat.ID
 				option := ui.ButtonBase(c).FillWidth().Height(34).Label("转发到 " + chat.Name).Disabled(a.messageActions.forwardPending)
+				base := ui.Transparent
+				if selected {
+					base = pal(c).BgSelected
+				}
+				applyHoverBackground(c, option, base, !a.messageActions.forwardPending)
 				option.Checked(selected)
 				if option.Clicked() {
 					a.messageActions.forwardTarget = chat.ID

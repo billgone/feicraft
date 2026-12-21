@@ -73,6 +73,7 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		}
 		like := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("点赞").
 			Checked(checked).Disabled(!state.connected || reactionBusy)
+		applyHoverBackground(c, like, ui.Transparent, state.connected && !reactionBusy)
 		like.Children(func() { ui.Icon(c, IconHoverLike).FontSize(hoverIconSize).TextColor(likeColor) })
 		if like.Clicked() && a != nil {
 			a.reactToMessageNow(messageID)
@@ -82,12 +83,14 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		hoverDivider(c)
 		forward := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("转发").
 			Disabled(!state.connected || forwardBusy)
+		applyHoverBackground(c, forward, ui.Transparent, state.connected && !forwardBusy)
 		forward.Children(func() { ui.Icon(c, IconHoverForward).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
 		if forward.Clicked() && a != nil {
 			a.openForwardNow(messageID)
 		}
 		hoverDivider(c)
 		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("收藏").Disabled(true)
+		applyHoverBackground(c, mark, ui.Transparent, false)
 		mark.Tooltip("收藏协议尚未接入")
 		mark.Children(func() { ui.Icon(c, IconHoverMark).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
 		hoverDivider(c)
@@ -97,6 +100,7 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		}
 		menu := ui.MenuBase(c, &open)
 		trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("更多")
+		applyHoverBackground(c, trigger, ui.Transparent, true)
 		trigger.Children(func() { ui.Icon(c, IconHoverMore).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
 		if a != nil {
 			a.messageActions.moreOpen = open
@@ -132,6 +136,7 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 // hoverQuoteCell 引用入口保持本地可点，不依赖网络连接。
 func hoverQuoteCell(c *ui.Context, a *App, messageID string) {
 	quote := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("引用")
+	applyHoverBackground(c, quote, ui.Transparent, true)
 	quote.Children(func() {
 		ui.Icon(c, IconHoverQuote).FontSize(hoverIconSize).TextColor(pal(c).TextMuted)
 	})

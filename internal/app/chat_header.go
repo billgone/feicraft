@@ -90,6 +90,7 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 			headerIconButton(c, "添加成员", IconAddMember)
 			headerToolCalendar(c)
 			more := ui.ButtonBase(c).Size(28, 28).Label("更多").Radius(6).Center().Shrink(0)
+			applyHoverBackground(c, more, ui.Transparent, true)
 			more.Children(func() { ui.Icon(c, IconToolMore).FontSize(18).TextColor(pal(c).TextSecondary) })
 			if more.Clicked() {
 				a.headerMoreOpen = !a.headerMoreOpen
@@ -163,6 +164,7 @@ func headerToolCalendar(c *ui.Context) {
 // menuItem 渲染"更多"菜单面板的一枚可点项。
 func menuItem(c *ui.Context, label string, onClick func()) {
 	item := ui.ButtonBase(c).Height(28).FillWidth().Radius(6).PaddingX(10)
+	applyHoverBackground(c, item, ui.Transparent, true)
 	item.Children(func() { ui.Text(c, label).FontSize(13).TextColor(pal(c).TextPrimary) })
 	if onClick != nil && item.Clicked() {
 		onClick()

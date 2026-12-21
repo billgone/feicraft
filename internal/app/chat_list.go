@@ -99,11 +99,13 @@ func (a *App) viewRail(c *ui.Context) {
 			item := item
 			active := item.name == "消息"
 			pill := ui.ButtonBase(c).Size(RailPillSize, RailPillSize).Radius(RadiusPill).Label(item.name).Center().Shrink(0)
+			base := ui.Transparent
 			if active {
-				pill.Background(pal(c).BgSelected)
+				base = pal(c).BgSelected
 			} else {
 				pill.Disabled(true).Opacity(0.45)
 			}
+			applyHoverBackground(c, pill, base, active)
 			pill.Children(func() {
 				ui.Icon(c, item.icon).FontSize(RailIconSize).TextColor(pal(c).TextSecondary)
 			})
@@ -141,9 +143,11 @@ func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect 
 // viewChatRow 渲染一行会话：头像 40 + 标题/徽标/预览 + 时间/未读（需求 R4）。
 func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect func(chatID string)) {
 	row := ui.ButtonBase(c).Height(64).FillWidth().MarginY(2).Radius(RadiusRow).Shrink(0)
+	base := ui.Transparent
 	if chat.Active {
-		row.Background(pal(c).BgSelected)
+		base = pal(c).BgSelected
 	}
+	applyHoverBackground(c, row, base, true)
 	row.Children(func() {
 		ui.Row(c).FillWidth().PaddingX(12).Gap(10).AlignItems(ui.Center).Children(func() {
 			avatarBox(c, chat.Name, ChatAvatarSize, true)

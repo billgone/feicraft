@@ -75,15 +75,18 @@ func (a *App) viewNav(c *ui.Context, state nativeState, width ...float32) {
 			avatarBoxWithURL(c, a.avatarLoader(), state.accountID, navDisplayName(state), state.selfAvatarURL, NavAvatarSize, false)
 			ui.Spacer(c)
 			newBtn := ui.ButtonBase(c).Size(NavNewButtonSize, NavNewButtonSize).Label("新建").Radius(6).Center().Shrink(0)
+			applyHoverBackground(c, newBtn, ui.Transparent, true)
 			newBtn.Children(func() { ui.Icon(c, IconPlus).FontSize(16).TextColor(pal(c).TextSecondary) })
 		})
 		// 搜索框样式按钮：触发现有搜索窗格。
 		ui.Row(c).MarginY(10).Children(func() {
 			search := ui.ButtonBase(c).Height(NavSearchHeight).FillWidth().Radius(8).
 				Background(pal(c).BgNavSearch).Center().Shrink(0)
-			if a.searchPane == nil {
+			searchEnabled := a.searchPane != nil
+			if !searchEnabled {
 				search.Disabled(true).Opacity(0.6)
 			}
+			applyHoverBackground(c, search, pal(c).BgNavSearch, searchEnabled)
 			search.Children(func() {
 				ui.Row(c).Gap(6).PaddingX(10).Center().Children(func() {
 					ui.Icon(c, IconSearch).FontSize(14).TextColor(pal(c).TextMuted)
@@ -164,9 +167,11 @@ func (a *App) viewAppearanceOption(c *ui.Context, p palette, current, setting ap
 	selected := current == setting
 	row := ui.ButtonBase(c).Height(28).FillWidth().Radius(6).Center().Shrink(0).PaddingX(8).Gap(8).
 		Label(appearanceLabel(setting))
+	base := ui.Transparent
 	if selected {
-		row.Background(p.BgSelected)
+		base = p.BgSelected
 	}
+	applyHoverBackground(c, row, base, true)
 	row.Children(func() {
 		ring := ui.Box(c).Size(14, 14).Radius(7).Center().Shrink(0)
 		if selected {
@@ -191,12 +196,14 @@ func (a *App) viewAppearanceOption(c *ui.Context, p palette, current, setting ap
 // viewNavItem 渲染单个标签项行。
 func (a *App) viewNavItem(c *ui.Context, item navItem) {
 	row := ui.ButtonBase(c).Height(NavItemHeight).FillWidth().MarginY(2).Radius(8).Shrink(0)
+	base := ui.Transparent
 	if item.active {
-		row.Background(pal(c).BgNavActive)
+		base = pal(c).BgNavActive
 	}
 	if !item.enabled {
 		row.Disabled(true).Opacity(0.45)
 	}
+	applyHoverBackground(c, row, base, item.enabled)
 	row.Children(func() {
 		ui.Row(c).Gap(10).PaddingX(10).Center().Children(func() {
 			if item.today {
@@ -244,6 +251,7 @@ func (a *App) viewAccountBar(c *ui.Context, state nativeState) ui.Element {
 				ui.Text(c, navDisplayName(state)).FontSize(12).TextColor(pal(c).TextPrimary).SingleLine().Ellipsis("…")
 			})
 			gear := ui.ButtonBase(c).Size(20, 20).Label("外观设置").Radius(4).Center().Shrink(0)
+			applyHoverBackground(c, gear, ui.Transparent, true)
 			gear.Children(func() { ui.Icon(c, IconChevronDown).FontSize(12).TextColor(pal(c).TextSecondary) })
 			if gear.Clicked() {
 				a.settingsOpen = !a.settingsOpen
@@ -253,17 +261,20 @@ func (a *App) viewAccountBar(c *ui.Context, state nativeState) ui.Element {
 			ui.Row(c).Gap(6).Children(func() {
 				connect := ui.ButtonBase(c).Height(22).Radius(6).Center().Shrink(0).PaddingX(8).
 					Disabled(state.busy || state.connected)
+				applyHoverBackground(c, connect, ui.Transparent, !state.busy && !state.connected)
 				connect.Children(func() { ui.Text(c, "连接").FontSize(11).TextColor(pal(c).TextSecondary) })
 				if connect.Clicked() {
 					a.connectNow()
 				}
 				disconnect := ui.ButtonBase(c).Height(22).Radius(6).Center().Shrink(0).PaddingX(8).
 					Disabled(!state.connected)
+				applyHoverBackground(c, disconnect, ui.Transparent, state.connected)
 				disconnect.Children(func() { ui.Text(c, "断开连接").FontSize(11).TextColor(pal(c).TextSecondary) })
 				if disconnect.Clicked() {
 					a.disconnectNow()
 				}
 				signOut := ui.ButtonBase(c).Height(22).Radius(6).Center().Shrink(0).PaddingX(8)
+				applyHoverBackground(c, signOut, ui.Transparent, true)
 				signOut.Children(func() { ui.Text(c, "退出登录").FontSize(11).TextColor(pal(c).TextSecondary) })
 				if signOut.Clicked() {
 					a.signOutNow()

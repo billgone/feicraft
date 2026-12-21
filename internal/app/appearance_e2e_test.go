@@ -302,6 +302,9 @@ func TestAppearanceE2EOfficialDarkOption(t *testing.T) {
 	}
 	assertNavActiveRowIs(t, tester, officialPalette)
 	assertNavActiveRowIsNot(t, tester, darkPalette)
+	// 选中项现在也有 hover；先移出指针，再断言非悬停选中底色。
+	tester.Move(0, 0)
+	tester.Frame()
 	assertOptionHighlight(t, tester, "官方深色", true)
 	assertOptionHighlight(t, tester, "深色", false)
 	if _, err := os.Stat(appearanceStatePath(dir)); err != nil {
@@ -461,6 +464,9 @@ func TestAppearanceE2EOfficialLightOption(t *testing.T) {
 	assertNavActiveRowIs(t, tester, officialLightPalette)
 	assertNavActiveRowIsNot(t, tester, lightPalette) // 与品牌浅色可区分（正向）
 	assertNavActiveRowIsNot(t, tester, darkPalette)
+	// 选中项现在也有 hover；先移出指针，再断言非悬停选中底色。
+	tester.Move(0, 0)
+	tester.Frame()
 	assertOptionHighlightIn(t, tester, officialLightPalette, "官方浅色", true)
 	assertOptionHighlightIn(t, tester, officialLightPalette, "深色", false)
 	if _, err := os.Stat(appearanceStatePath(dir)); err != nil {

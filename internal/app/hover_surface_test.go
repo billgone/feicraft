@@ -1,0 +1,355 @@
+package app
+
+import (
+	"bytes"
+	"testing"
+
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// 本文件钉住 iter-013 的自定义菜单/列表 hover：只允许背景视觉变化，选中
+// 层级、禁用态、布局与点击热区必须保持。headless Tester 固定 zoom=1、时钟
+// 与减少动效，全部通过 Move/Frame 驱动，不使用真实等待。
+
+func newHoverSurfaceTester(view func(*ui.Context), theme *ui.Theme) *ui.Tester {
+	return ui.NewTesterWith(func(c *ui.Context) {
+		ui.Themed(c, theme).Fill().Children(func() { view(c) })
+	}, 420, 760, ui.TesterOptions{
+		Dark:        theme.Dark,
+		Now:         hoverNow,
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+}
+
+// hoverSurfaceMix 独立按 sRGB source-over 计算期望像素，避免测试调用生产
+// helper 后自我证明。HoverFill 为半透明，base 为元素后方的不透明底色。
+func hoverSurfaceMix(base, fill ui.Color) ui.Color {
+	a := float32(fill.A) / 255
+	mix := func(dst, src uint8) uint8 {
+		return uint8(float32(dst)*(1-a) + float32(src)*a + 0.5)
+	}
+	return ui.RGB(mix(base.R, fill.R), mix(base.G, fill.G), mix(base.B, fill.B))
+}
+
+func hoverSurfaceAccess(t *testing.T, tester *ui.Tester, name string) ui.AccessInfo {
+	t.Helper()
+	info, ok := tester.Access(name)
+	if !ok {
+		t.Fatalf("缺少无障碍入口 %q: %v", name, tester.Texts())
+	}
+	return info
+}
+
+func hoverSurfacePixels(tester *ui.Tester) []byte {
+	img := tester.Image()
+	if img == nil {
+		return nil
+	}
+	return append([]byte(nil), img.Pix...)
+}
+
+func hoverSurfaceUnchanged(t *testing.T, tester *ui.Tester, before []byte, name string) {
+	t.Helper()
+	tester.Move(0, 0)
+	tester.Frame()
+	info := hoverSurfaceAccess(t, tester, name)
+	tester.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tester.Frame()
+	if !bytes.Equal(before, hoverSurfacePixels(tester)) {
+		t.Fatalf("禁用入口 %q 悬停不应改变任何像素", name)
+	}
+}
+
+// assertHoverSurface 验证默认无 hover、悬停出现令牌混色、移出恢复，且元素
+// Bounds 全程不变。backdrop 是透明元素后方的实际不透明底色。
+func assertHoverSurface(t *testing.T, tester *ui.Tester, p palette, name string, backdrop ui.Color) ui.AccessInfo {
+	t.Helper()
+	info := hoverSurfaceAccess(t, tester, name)
+	before := info.Bounds
+	want := hoverSurfaceMix(backdrop, p.HoverFill)
+	if n := countPixelsOfColor(tester.Image(), before, want, 3); n >= 100 {
+		t.Fatalf("%q 默认不应出现大面积 hover 混色（匹配像素 = %d）", name, n)
+	}
+	tester.Move(before.X+before.W/2, before.Y+before.H/2)
+	tester.Frame()
+	if got := hoverSurfaceAccess(t, tester, name).Bounds; got != before {
+		t.Fatalf("%q hover 改变了 Bounds: 前=%+v 后=%+v", name, before, got)
+	}
+	if n := countPixelsOfColor(tester.Image(), before, want, 3); n < 20 {
+		t.Fatalf("%q 悬停应出现 HoverFill 混色 %v（匹配像素 = %d）", name, want, n)
+	}
+	tester.Move(0, 0)
+	tester.Frame()
+	if got := hoverSurfaceAccess(t, tester, name).Bounds; got != before {
+		t.Fatalf("%q 移出后改变了 Bounds: 前=%+v 后=%+v", name, before, got)
+	}
+	if n := countPixelsOfColor(tester.Image(), before, want, 3); n >= 100 {
+		t.Fatalf("%q 移出后应恢复原背景（hover 匹配像素 = %d）", name, n)
+	}
+	return info
+}
+
+// hoverChatRowRect 从标题文本定位固定 64px 会话行；行内右侧留白用于采样，
+// 避开头像、标题与预览文字。行几何本身也是回归断言的一部分。
+func hoverChatRowRect(t *testing.T, tester *ui.Tester, name string) ui.Rect {
+	t.Helper()
+	text, ok := tester.Find(name)
+	if !ok {
+		t.Fatalf("会话标题 %q 未渲染: %v", name, tester.Texts())
+	}
+	return ui.Rect{X: 12, Y: text.Y - 16, W: 396, H: 64}
+}
+
+func assertChatRowHover(t *testing.T, tester *ui.Tester, name string) ui.Rect {
+	t.Helper()
+	row := hoverChatRowRect(t, tester, name)
+	want := hoverSurfaceMix(darkPalette.BgList, darkPalette.HoverFill)
+	if n := countPixelsOfColor(tester.Image(), row, want, 3); n >= 100 {
+		t.Fatalf("%q 默认不应出现大面积 hover（匹配像素 = %d）", name, n)
+	}
+	tester.Move(row.X+row.W-20, row.Y+5)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), row, want, 3); n < 100 {
+		t.Fatalf("%q 悬停应出现 HoverFill 混色（匹配像素 = %d）", name, n)
+	}
+	tester.Move(0, 0)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), row, want, 3); n != 0 {
+		t.Fatalf("%q 移出后应恢复原背景（hover 匹配像素 = %d）", name, n)
+	}
+	if got := hoverChatRowRect(t, tester, name); got != row {
+		t.Fatalf("%q hover 改变了会话行几何: 前=%+v 后=%+v", name, row, got)
+	}
+	return row
+}
+
+// TestChatRowHoverAndSelectedLayer 覆盖普通/话题群会话行、选中行层级与移出
+// 恢复。话题群与普通会话均通过 ChatEntry 复用生产 viewChatRow。
+func TestChatRowHoverAndSelectedLayer(t *testing.T) {
+	chats := []uimodel.ChatEntry{
+		{ID: "oc_normal", Name: "普通会话", LastMessage: "普通消息"},
+		{ID: "oc_topic", Name: "话题群：发布", LastMessage: "话题消息", AllMembers: true},
+		{ID: "oc_active", Name: "选中会话", LastMessage: "选中消息", Active: true},
+	}
+	view := func(c *ui.Context) {
+		ui.Column(c).Fill().Background(pal(c).BgList).Padding(12).Gap(2).Children(func() {
+			for _, chat := range chats {
+				viewChatRow(c, hoverNow, chat, nil)
+			}
+		})
+	}
+	tester := newHoverSurfaceTester(view, darkUITheme)
+	tester.Frame()
+	for _, name := range []string{"普通会话", "话题群：发布"} {
+		assertChatRowHover(t, tester, name)
+	}
+	selected := hoverChatRowRect(t, tester, "选中会话")
+	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
+	tester.Move(selected.X+selected.W-20, selected.Y+5)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), selected, want, 3); n < 100 {
+		t.Fatalf("选中会话悬停应保留 BgSelected 并叠 HoverFill（%v 匹配像素 = %d）", want, n)
+	}
+	transparentHover := hoverSurfaceMix(darkPalette.BgList, darkPalette.HoverFill)
+	if n := countPixelsOfColor(tester.Image(), selected, transparentHover, 3); n != 0 {
+		t.Fatalf("选中会话悬停不得闪回透明行层级（透明 hover 匹配像素 = %d）", n)
+	}
+	tester.Move(0, 0)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), selected, darkPalette.BgSelected, 3); n < 100 {
+		t.Fatalf("选中会话移出后应恢复 BgSelected（匹配像素 = %d）", n)
+	}
+}
+
+// TestNavAndAccountHoverAcrossThemes 验证四套主题下导航项、新建、搜索与账号
+// 栏 gear/连接/断开/退出均使用各自 HoverFill；激活项保持 BgNavActive 层级。
+func TestNavAndAccountHoverAcrossThemes(t *testing.T) {
+	cases := []struct {
+		name  string
+		theme *ui.Theme
+		pal   palette
+	}{
+		{"品牌浅色", lightUITheme, lightPalette},
+		{"品牌深色", darkUITheme, darkPalette},
+		{"官方浅色", officialLightUITheme, officialLightPalette},
+		{"官方深色", officialDarkUITheme, officialPalette},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &App{contacts: &ContactsPane{}, searchPane: &SearchPane{}}
+			state := nativeState{signedIn: true, identity: "测试账号", connected: false}
+			tester := newHoverSurfaceTester(func(c *ui.Context) { a.viewNav(c, state) }, tc.theme)
+			tester.Frame()
+			assertHoverSurface(t, tester, tc.pal, "通讯录", tc.pal.BgNav)
+			assertHoverSurface(t, tester, tc.pal, "新建", tc.pal.BgNav)
+			assertHoverSurface(t, tester, tc.pal, "搜索 (Ctrl + K)", tc.pal.BgNavSearch)
+			assertHoverSurface(t, tester, tc.pal, "外观设置", tc.pal.BgNav)
+			assertHoverSurface(t, tester, tc.pal, "连接", tc.pal.BgNav)
+			assertHoverSurface(t, tester, tc.pal, "退出登录", tc.pal.BgNav)
+
+			active := hoverSurfaceAccess(t, tester, "消息")
+			want := hoverSurfaceMix(tc.pal.BgNavActive, tc.pal.HoverFill)
+			tester.Move(active.Bounds.X+active.Bounds.W/2, active.Bounds.Y+active.Bounds.H/2)
+			tester.Frame()
+			if n := countPixelsOfColor(tester.Image(), active.Bounds, want, 3); n < 50 {
+				t.Fatalf("激活导航项应保留 BgNavActive 并叠 HoverFill（匹配像素 = %d）", n)
+			}
+
+			tester.Move(0, 0)
+			tester.Frame()
+			beforeDisabled := hoverSurfacePixels(tester)
+			hoverSurfaceUnchanged(t, tester, beforeDisabled, "知识问答")
+			state.connected = true
+			tester.Frame()
+			assertHoverSurface(t, tester, tc.pal, "断开连接", tc.pal.BgNav)
+			hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "连接")
+		})
+	}
+}
+
+// TestRailActiveHoverAndDisabledPlaceholders 验证图标栏激活药丸保留选中
+// 层级并显示 hover，置灰占位不响应。
+func TestRailActiveHoverAndDisabledPlaceholders(t *testing.T) {
+	a := &App{}
+	tester := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Background(pal(c).BgDetail).Children(func() {
+			a.viewRail(c)
+		})
+	}, darkUITheme)
+	tester.Frame()
+	active := hoverSurfaceAccess(t, tester, "消息")
+	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
+	tester.Move(active.Bounds.X+active.Bounds.W/2, active.Bounds.Y+active.Bounds.H/2)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), active.Bounds, want, 3); n < 50 {
+		t.Fatalf("激活图标栏项应保留 BgSelected 并叠 HoverFill（匹配像素 = %d）", n)
+	}
+	tester.Move(0, 0)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), active.Bounds, darkPalette.BgSelected, 3); n < 50 {
+		t.Fatalf("激活图标栏项移出后应恢复 BgSelected（匹配像素 = %d）", n)
+	}
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "动态")
+}
+
+// TestAppearanceOptionHoverAndSelectedLayer 验证外观选项未选中/选中两态。
+func TestAppearanceOptionHoverAndSelectedLayer(t *testing.T) {
+	a := &App{}
+	tester := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(pal(c).BgComposer).Padding(20).Children(func() {
+			a.viewAppearancePanel(c)
+		})
+	}, darkUITheme)
+	tester.Frame()
+	assertHoverSurface(t, tester, darkPalette, "浅色", darkPalette.BgComposer)
+	selected := hoverSurfaceAccess(t, tester, "跟随系统")
+	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
+	tester.Move(selected.Bounds.X+selected.Bounds.W/2, selected.Bounds.Y+selected.Bounds.H/2)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), selected.Bounds, want, 3); n < 50 {
+		t.Fatalf("选中外观选项应保留 BgSelected 并叠 HoverFill（匹配像素 = %d）", n)
+	}
+}
+
+// TestHeaderMoreAndMenuItemHover 验证头部更多与自定义菜单项；置灰工具图标
+// 继续保持禁用且无 hover。
+func TestHeaderMoreAndMenuItemHover(t *testing.T) {
+	a := &App{}
+	tester := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(pal(c).BgDetail).Children(func() {
+			a.viewChatHeader(c, chatHeaderData{name: "头部会话"})
+		})
+	}, darkUITheme)
+	tester.Frame()
+	assertHoverSurface(t, tester, darkPalette, "更多", darkPalette.BgDetail)
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "会话搜索")
+
+	menuTester := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Column(c).Width(180).Background(pal(c).BgComposer).Padding(4).Children(func() {
+			menuItem(c, "测试菜单项", nil)
+		})
+	}, darkUITheme)
+	menuTester.Frame()
+	assertHoverSurface(t, menuTester, darkPalette, "测试菜单项", darkPalette.BgComposer)
+}
+
+// TestHoverToolbarCellsAndDisabledMark 验证五个图标格 hover、工具条整体几何
+// 不变、禁用收藏格无 hover。原生 MenuBase.Item 不在覆盖范围内。
+func TestHoverToolbarCellsAndDisabledMark(t *testing.T) {
+	a := &App{}
+	state := nativeState{connected: true}
+	tester := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Center().Children(func() {
+			hoverToolbar(c, a, state, coremodel.Message{ID: "om_hover", Text: "消息"})
+		})
+	}, darkUITheme)
+	tester.Frame()
+	barBefore := hoverSurfaceAccess(t, tester, "消息操作").Bounds
+	for _, name := range []string{"点赞", "引用", "转发", "更多"} {
+		assertHoverSurface(t, tester, darkPalette, name, darkPalette.HoverBar)
+		if got := hoverSurfaceAccess(t, tester, "消息操作").Bounds; got != barBefore {
+			t.Fatalf("悬停 %q 改变了工具条整体 Bounds: 前=%+v 后=%+v", name, barBefore, got)
+		}
+	}
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "收藏")
+}
+
+// TestForwardTargetHoverAndSelectedLayer 验证转发目标行未选中/选中两态。
+func TestForwardTargetHoverAndSelectedLayer(t *testing.T) {
+	a := &App{messageActions: messageActionsUIState{forwardOpen: true, forwardMessageID: "om_1", forwardTarget: "oc_b"}}
+	state := nativeState{
+		activeChatID: "oc_active",
+		chats: []uimodel.ChatEntry{
+			{ID: "oc_active", Name: "当前会话", Active: true},
+			{ID: "oc_a", Name: "甲会话"},
+			{ID: "oc_b", Name: "乙会话"},
+		},
+	}
+	tester := newHoverSurfaceTester(func(c *ui.Context) { a.viewMessageActionOverlays(c, state) }, darkUITheme)
+	tester.Frame()
+	assertHoverSurface(t, tester, darkPalette, "转发到 甲会话", darkPalette.BgDetail)
+	selected := hoverSurfaceAccess(t, tester, "转发到 乙会话")
+	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
+	tester.Move(selected.Bounds.X+selected.Bounds.W/2, selected.Bounds.Y+selected.Bounds.H/2)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), selected.Bounds, want, 3); n < 50 {
+		t.Fatalf("选中转发目标应保留 BgSelected 并叠 HoverFill（匹配像素 = %d）", n)
+	}
+}
+
+// TestComposerSendHoverAndDisabled 验证可用发送钮 hover，禁用发送钮与置灰
+// 占位图标无 hover。
+func TestComposerSendHoverAndDisabled(t *testing.T) {
+	a := &App{}
+	state := nativeState{draft: "你好", hasChat: true, connected: true}
+	tester := newHoverSurfaceTester(func(c *ui.Context) { a.viewComposer(c, state) }, darkUITheme)
+	tester.Frame()
+	assertHoverSurface(t, tester, darkPalette, "发送", darkPalette.BgComposer)
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "表情")
+
+	state.draft = ""
+	tester.Frame()
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "发送")
+}
+
+// 保证像素采样辅助只接受不透明渲染帧，避免测试在透明图上假通过。
+func TestHoverSurfaceFramesAreOpaque(t *testing.T) {
+	tester := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Box(c).Size(10, 10).Background(darkPalette.BgDetail)
+	}, darkUITheme)
+	tester.Frame()
+	img := tester.Image()
+	if img == nil {
+		t.Fatal("无渲染帧")
+	}
+	for y := 0; y < img.Bounds().Dy(); y++ {
+		for x := 0; x < img.Bounds().Dx(); x++ {
+			if img.Pix[img.PixOffset(x, y)+3] != 255 {
+				t.Fatalf("渲染帧像素 (%d,%d) 不透明", x, y)
+			}
+		}
+	}
+}
