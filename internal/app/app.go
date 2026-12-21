@@ -122,8 +122,12 @@ type nativeState struct {
 	chats          []uimodel.ChatEntry
 	// peerRead/peerReadKnown 是活动会话的对端已读水位快照（iter-010，
 	// State.ActivePeerRead* 投影），供视图写入 messageList 两态判据。
-	peerRead      int32
-	peerReadKnown bool
+	peerRead        int32
+	peerReadKnown   bool
+	activeReactions map[string][]uimodel.ReactionView
+	actionStatus    string
+	actionBusy      map[string]bool
+	activeReply     *uimodel.ReplyReference
 }
 
 // selfNameFromState 返回当前登录用户的真实显示名；未登录、空白或占位
@@ -177,14 +181,15 @@ type Wave3Options struct {
 
 // App is the native application shell. Its controller can run headlessly in tests.
 type App struct {
-	config      Config
-	controller  *uimodel.Controller
-	login       func(context.Context) error
-	messageList messageListState
-	chatList    chatListState
-	contacts    *ContactsPane
-	searchPane  *SearchPane
-	modules     *WebViewShell
+	config         Config
+	controller     *uimodel.Controller
+	login          func(context.Context) error
+	messageList    messageListState
+	messageActions messageActionsUIState
+	chatList       chatListState
+	contacts       *ContactsPane
+	searchPane     *SearchPane
+	modules        *WebViewShell
 
 	waveMu      sync.Mutex
 	waveOptions Wave3Options
@@ -496,10 +501,14 @@ func (a *App) projectState(state uimodel.State) nativeState {
 		messageRows: a.controller.ChatMessages(state.ActiveChatID), activeChatID: state.ActiveChatID,
 		busy: state.Busy, signedIn: state.SignedIn,
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
-		canLoadEarlier: state.CanLoadEarlier,
-		chats:          state.Chats,
-		peerRead:       state.ActivePeerReadPosition,
-		peerReadKnown:  state.ActivePeerReadKnown,
+		canLoadEarlier:  state.CanLoadEarlier,
+		chats:           state.Chats,
+		peerRead:        state.ActivePeerReadPosition,
+		peerReadKnown:   state.ActivePeerReadKnown,
+		activeReactions: state.ActiveReactions,
+		actionStatus:    state.ActionStatus,
+		actionBusy:      state.ActionBusy,
+		activeReply:     state.ActiveReply,
 	}
 }
 
@@ -531,7 +540,20 @@ func (a *App) loginNow() {
 
 func (a *App) connectNow()    { go func() { _ = a.controller.Connect(context.Background()) }() }
 func (a *App) disconnectNow() { go func() { _ = a.controller.Disconnect() }() }
-func (a *App) sendNow()       { go func() { _ = a.controller.Send(context.Background()) }() }
+func (a *App) sendNow() {
+	hadReply := a.controller.State().ActiveReply != nil
+	if hadReply {
+		if a.messageActions.noticeDone == nil {
+			a.messageActions.noticeDone = make(chan string, 1)
+		}
+		a.messageActions.notice = ""
+	}
+	go func() {
+		if err := a.controller.Send(context.Background()); err != nil && hadReply {
+			a.messageActions.noticeDone <- "发送失败，请重试"
+		}
+	}()
+}
 func (a *App) loadEarlierNow() {
 	go func() { _ = a.controller.LoadEarlierMessages(context.Background()) }()
 }
@@ -975,6 +997,8 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 	a.messageList.peerRead = state.peerRead
 	a.messageList.peerReadKnown = state.peerReadKnown
 	a.messageList.avatars = a.avatarLoader()
+	a.messageList.app = a
+	a.messageList.reactions = projectMessageReactions(state.activeReactions)
 	entry, hasEntry := activeChatEntry(state)
 	ui.Column(c).Grow(1).FillHeight().Gap(0).Children(func() {
 		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟
@@ -1014,5 +1038,6 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 		})
 		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
 		a.viewComposer(c, state)
+		a.viewMessageActionOverlays(c, state)
 	})
 }

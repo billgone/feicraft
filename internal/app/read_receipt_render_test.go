@@ -353,13 +353,15 @@ func TestReadReceiptTwoStatesE2E(t *testing.T) {
 	tester.Frame()
 	// 详情区新消息行检测带：发送后预览尾条变为"刚发的消息"，"对方补充"
 	// 只剩详情区一处，以其气泡为锚；发送消息的 CreatedAt 为注入时钟外的
-	// 真实 now，行前会插"今天"日期分隔（≈30px），故带高 80 覆盖整行。灰勾
-	// 判定 tol=20：分隔文字 #7C838C（B 通道差 23）恰好被排除，互斥成立。
+	// 真实 now，行前会插"今天"日期分隔（≈30px）。iter-011 起每条消息还有
+	// 24px 固定回应槽，检测带需覆盖上一行空槽+分隔+新气泡，高度取 120；
+	// 灰/绿颜色与互斥断言不变。灰勾判定 tol=20：分隔文字 #7C838C（B 通道
+	// 差 23）恰好被排除。
 	suppRect, ok := tester.Find("对方补充")
 	if !ok {
 		t.Fatalf("上一行对方消息未渲染: %v", tester.Texts())
 	}
-	detailBand := ui.Rect{X: 640, Y: suppRect.Y + suppRect.H + 2, W: 316, H: 80}
+	detailBand := ui.Rect{X: 640, Y: suppRect.Y + suppRect.H + 2, W: 316, H: 120}
 	if n := countPixelsOfColor(tester.Image(), detailBand, palReadCheckUnread, 20); n < 3 {
 		t.Fatalf("新消息应渲染未读灰勾（灰像素 = %d，带=%+v）", n, detailBand)
 	}

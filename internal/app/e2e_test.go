@@ -30,6 +30,7 @@ import (
 	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	"github.com/qiangyt/FeiCraft/internal/store"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
@@ -157,6 +158,11 @@ type gatewayConfig struct {
 	// 试记录本次发送的 message id）。nil 时保持既有固定桩（fake-reply 断
 	// 言 + 固定确认 id），行为不变。
 	putMessage func(body []byte) []byte
+	// cmd24/25/26/51 hooks 让消息动作全链路只访问本地假网关。
+	pullReactions   func(body []byte) []byte
+	putReaction     func(body []byte) []byte
+	deleteReaction  func(body []byte) []byte
+	transmitMessage func(body []byte) []byte
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
@@ -253,6 +259,38 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(putMessageResponse("om_confirmed"))
+		case "24":
+			if cfg.pullReactions == nil {
+				t.Errorf("场景未配置 24 拉取回应响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.pullReactions(body))
+		case "25":
+			if cfg.putReaction == nil {
+				t.Errorf("场景未配置 25 新增回应响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.putReaction(body))
+		case "26":
+			if cfg.deleteReaction == nil {
+				t.Errorf("场景未配置 26 撤销回应响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.deleteReaction(body))
+		case "51":
+			if cfg.transmitMessage == nil {
+				t.Errorf("场景未配置 51 转发响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.transmitMessage(body))
 		case "12001":
 			if cfg.pullBySids == nil {
 				t.Errorf("场景未配置 12001 补拉响应")
@@ -582,14 +620,22 @@ func waitState(t *testing.T, c *uimodel.Controller, predicate func(uimodel.State
 
 // buildTextPush 构造带自定义文本的 P2P 文本推送（cmd 6 payload）。
 func buildTextPush(id, sender, text string) []byte {
+	return buildTextPushInChat(id, sender, text, "oc_chat")
+}
+
+func buildTextPushInChat(id, sender, text, chatID string) []byte {
+	return buildTextPushInChatType(id, sender, text, chatID, proto.ChatP2P)
+}
+
+func buildTextPushInChatType(id, sender, text, chatID string, chatType int) []byte {
 	content := wireBytes(1, []byte(text))
 	message := wireBytes(1, []byte(id))
 	message = append(message, wireVarint(2, proto.MessageText)...)
 	message = append(message, wireBytes(3, []byte(sender))...)
 	message = append(message, wireVarint(4, 1)...)
 	message = append(message, wireBytes(5, content)...)
-	message = append(message, wireBytes(10, []byte("oc_chat"))...)
-	message = append(message, wireVarint(46, proto.ChatP2P)...)
+	message = append(message, wireBytes(10, []byte(chatID))...)
+	message = append(message, wireVarint(46, uint64(chatType))...)
 	entry := wireBytes(1, []byte(id))
 	entry = append(entry, wireBytes(2, message)...)
 	return wireBytes(1, entry)
@@ -1484,12 +1530,12 @@ func TestReadReceiptGatewayE2E(t *testing.T) {
 	idA := sentIDs[0]
 	sendMu.Unlock()
 	// 详情区 A 检测带：锚定上一行（om_open 的"开场"）文本底缘，覆盖日期
-	// 分隔（≈30px）与 A 整行（带高 80，同 M2）。
+	// 分隔（≈30px）、上一行固定回应槽（24px）与 A 整行（带高 120，同 M2）。
 	helloRect, ok := tester.Find("开场")
 	if !ok {
 		t.Fatalf("开场消息未渲染: %v", tester.Texts())
 	}
-	bandA := ui.Rect{X: 640, Y: helloRect.Y + helloRect.H + 2, W: 316, H: 80}
+	bandA := ui.Rect{X: 640, Y: helloRect.Y + helloRect.H + 2, W: 316, H: 120}
 	tester.Frame()
 	// 水位未知：A 保守已读绿勾，无灰勾（未知保守已读）。
 	if s := controller.State(); s.ActivePeerReadKnown {
@@ -1537,12 +1583,12 @@ func TestReadReceiptGatewayE2E(t *testing.T) {
 	sendMu.Unlock()
 	// 详情区 B 检测带：发送后预览尾条变为 B，"对方补充" 只剩详情区一处，
 	// 以其气泡为锚（他人行无勾，带内排除自己上一行的绿勾干扰）；B 行前有
-	// 日期分隔（≈30px），带高 80 覆盖整行。
+	// 固定回应槽（24px）与日期分隔（≈30px），带高 120 覆盖整行。
 	tailRect, ok := tester.Find("对方补充")
 	if !ok {
 		t.Fatalf("上一行对方消息未渲染: %v", tester.Texts())
 	}
-	bandB := ui.Rect{X: 640, Y: tailRect.Y + tailRect.H + 2, W: 316, H: 80}
+	bandB := ui.Rect{X: 640, Y: tailRect.Y + tailRect.H + 2, W: 316, H: 120}
 	tester.Frame()
 	if n := countPixelsOfColorE2E(tester.Image(), bandB, palReadCheckUnreadE2E, 20); n < 3 {
 		t.Fatalf("B 应渲染未读灰勾（灰像素 = %d）", n)
@@ -1583,4 +1629,237 @@ func TestReadReceiptGatewayE2E(t *testing.T) {
 	if n := countPixelsOfColorE2E(tester.Image(), previewCheckRegionE2E(prevRect), palReadCheckUnreadE2E, 28); n != 0 {
 		t.Fatalf("预览已读态不应残留灰勾（灰像素 = %d）", n)
 	}
+}
+
+// gatewayMessageReaction 构造既有回应快照，列表与 cmd27 推送共用同一形状。
+func gatewayMessageReaction(ids []string, nano int64) *pbentities.MessageReaction {
+	count := int32(len(ids))
+	return &pbentities.MessageReaction{
+		MessageId: goproto.String("om_1"), NanoUpdateTime: goproto.Int64(nano),
+		Reactions: []*pbentities.MessageReaction_Reaction{{Type: goproto.String("OK"), Count: goproto.Int32(count), UserIds: ids}},
+	}
+}
+
+func gatewayActionsHover(t *testing.T, tester *ui.Tester, text string) {
+	t.Helper()
+	rect, ok := tester.Find(text)
+	if !ok {
+		t.Fatalf("网关消息 %q 未渲染: %v", text, tester.Texts())
+	}
+	tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("网关场景工具条未弹出: %v", tester.Texts())
+	}
+}
+
+// TestMessageActionsFakeGatewayE2E 覆盖连接→消息→悬停刷新→点赞→cmd27→pill，
+// 再验证引用 cmd5 字段、转发 cmd51 字段与更多复制零网络。
+func TestMessageActionsFakeGatewayE2E(t *testing.T) {
+	var putRoot, putParent string
+	var putThreadReply, putQuote bool
+	var transmittedID string
+	var transmittedChats []string
+	var pulledIDs []string
+	var reactionType string
+	var deleted bool
+	pushSink := make(chan []byte, 1)
+	g := newFakeGatewayWith(t, gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			proto.WrapFrame(proto.Packet{SID: "target", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: buildTextPushInChat("om_target", "ou_target", "目标文本", "oc_target")}, time.Unix(1, 0)),
+			proto.WrapFrame(proto.Packet{SID: "source", PayloadType: proto.PayloadPB, Command: proto.CommandPush, Payload: buildTextPushInChatType("om_1", "ou_peer", "网关动作文本", "oc_chat", proto.ChatGroup)}, time.Unix(2, 0)),
+		},
+		pushSink: pushSink,
+		pullChatters: func(body []byte) []byte {
+			resp := &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
+				"ou_peer": {Id: goproto.String("ou_peer"), Name: goproto.String("对方用户")},
+			}}
+			return actionTestResponse(46, resp)
+		},
+		pullChats: func(body []byte) []byte {
+			resp := &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{
+				"oc_chat":   {Id: goproto.String("oc_chat"), Name: goproto.String("来源会话")},
+				"oc_target": {Id: goproto.String("oc_target"), Name: goproto.String("转发目标")},
+			}}
+			return actionTestResponse(64, resp)
+		},
+		pullReactions: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd24 信封解析失败: %v", err)
+			}
+			var req pbreactions.PullReactionsRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("cmd24 请求解析失败: %v", err)
+			}
+			pulledIDs = append([]string(nil), req.GetMessageIds()...)
+			resp := &pbreactions.PullReactionsResponse{MessageReactions: []*pbentities.MessageReaction{gatewayMessageReaction([]string{"ou_peer"}, 1)}}
+			return actionTestResponse(24, resp)
+		},
+		putReaction: func(body []byte) []byte {
+			packet, _ := proto.ParsePacket(body)
+			var req pbreactions.PutReactionRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("cmd25 请求解析失败: %v", err)
+			}
+			reactionType = req.GetReactionType()
+			return actionTestResponse(25, &pbreactions.PutReactionResponse{Count: goproto.Int32(2)})
+		},
+		deleteReaction: func(body []byte) []byte {
+			packet, _ := proto.ParsePacket(body)
+			var req pbreactions.DeleteReactionRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("cmd26 请求解析失败: %v", err)
+			}
+			deleted = req.GetMessageId() == "om_1" && req.GetReactionType() == "OK"
+			return actionTestResponse(26, &pbreactions.DeleteReactionResponse{})
+		},
+		putMessage: func(body []byte) []byte {
+			packet, _ := proto.ParsePacket(body)
+			var req pbmessages.PutMessageRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("cmd5 请求解析失败: %v", err)
+			}
+			putRoot, putParent, putThreadReply, putQuote = req.GetRootId(), req.GetParentId(), req.GetIsReplyInThread(), req.GetContent().GetRichText().GetInnerText() == "引用发送"
+			return putMessageResponse("om_quote")
+		},
+		transmitMessage: func(body []byte) []byte {
+			packet, _ := proto.ParsePacket(body)
+			var req pbmessages.PutTransmitMessageRequest
+			if err := goproto.Unmarshal(packet.Payload, &req); err != nil {
+				t.Errorf("cmd51 请求解析失败: %v", err)
+			}
+			transmittedID, transmittedChats = req.GetMessageId(), append([]string(nil), req.GetChatIds()...)
+			return actionTestResponse(51, &pbmessages.PutTransmitMessageResponse{Messages: map[string]*pbentities.Message{"oc_target": {Id: goproto.String("om_forwarded")}}})
+		},
+	})
+	defer close(pushSink)
+	vault := newMemoryVault()
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: g.http})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session model.SessionData) (uimodel.Client, error) {
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"})
+		},
+	})
+	defer controller.Close()
+	a, err := app.NewWithController(app.Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Login(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && len(a.Controller().ChatMessages("oc_chat")) == 1
+	})
+	if err := controller.SelectChat("oc_chat"); err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	gatewayActionsHover(t, tester, "网关动作文本")
+	waitState(t, controller, func(s uimodel.State) bool { return s.ActionStatus == "回应已刷新" })
+	tester.Frame()
+	if fmt.Sprint(pulledIDs) != "[om_1]" {
+		t.Fatalf("cmd24 message_ids = %v", pulledIDs)
+	}
+	if !tester.HasText("对方用户") {
+		t.Fatalf("已有回应 pill 未展示成员: %v", tester.Texts())
+	}
+	if err := tester.Click("点赞"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "已添加回应") })
+	if reactionType != "OK" {
+		t.Fatalf("cmd25 reaction_type = %q", reactionType)
+	}
+	event := &pbreactions.PushReactions{MessageReactions: []*pbentities.MessageReaction{gatewayMessageReaction([]string{"ou_peer", "ou_self"}, 2)}}
+	pushSink <- proto.WrapFrame(proto.Packet{SID: "reaction", PayloadType: proto.PayloadPB, Command: proto.CommandPushReactions, Payload: mustGatewayPayload(t, event)}, time.Unix(3, 0))
+	waitState(t, controller, func(s uimodel.State) bool {
+		views := s.ActiveReactions["om_1"]
+		return len(views) == 1 && views[0].Count == 2
+	})
+	tester.Frame()
+	if !tester.HasText("对方用户") {
+		t.Fatalf("cmd27 后 pill 未保留成员: %v", tester.Texts())
+	}
+	gatewayActionsHover(t, tester, "网关动作文本")
+	if err := tester.Click("点赞"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool {
+		views := s.ActiveReactions["om_1"]
+		return strings.Contains(s.ActionStatus, "已撤销回应") && len(views) == 1 && !views[0].Self && views[0].Count == 1
+	})
+	if !deleted {
+		t.Fatal("第二次点击应发送 cmd26 撤销 OK 回应")
+	}
+
+	gatewayActionsHover(t, tester, "网关动作文本")
+	if err := tester.Click("引用"); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.SetDraft("引用发送"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool { return s.Draft == "" && s.ActiveReply == nil })
+	if putRoot != "om_1" || putParent != "om_1" || putThreadReply || !putQuote {
+		t.Fatalf("引用 cmd5 root=%q parent=%q is_reply_in_thread=%v quote=%v", putRoot, putParent, putThreadReply, putQuote)
+	}
+
+	gatewayActionsHover(t, tester, "网关动作文本")
+	if err := tester.Click("转发"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("转发到 转发目标"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("确认转发"); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, controller, func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "已转发到") })
+	if transmittedID != "om_1" || fmt.Sprint(transmittedChats) != "[oc_target]" {
+		t.Fatalf("cmd51 message_id=%q chat_ids=%v", transmittedID, transmittedChats)
+	}
+
+	gatewayActionsHover(t, tester, "网关动作文本")
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatalf("更多操作前工具条消失: %v", tester.Texts())
+	}
+	tester.ClickAt(bar.X+bar.W-17, bar.Y+bar.H/2)
+	tester.Frame()
+	if err := tester.Click("复制文本"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.Clipboard() != "网关动作文本" {
+		t.Fatalf("更多复制剪贴板 = %q", tester.Clipboard())
+	}
+	commands := waitGatewayCommand(t, g, "64")
+	if commands["24"] != 1 || commands["25"] != 1 || commands["26"] != 1 || commands["51"] != 1 || commands["5"] != 1 {
+		t.Fatalf("消息动作请求次数错误: %v", commands)
+	}
+}
+
+func mustGatewayPayload(t *testing.T, message goproto.Message) []byte {
+	t.Helper()
+	payload, err := goproto.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
 }

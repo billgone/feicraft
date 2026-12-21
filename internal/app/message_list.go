@@ -20,8 +20,11 @@ import (
 
 // messageReaction 是一条消息的回应展示数据（派生展示字段）。
 type messageReaction struct {
-	emoji string // 回应 emoji
-	names string // 回应者名字摘要
+	emoji   string // 回应 emoji；未知协议类型回退为 type
+	names   string // 回应者名字摘要
+	count   int32
+	userIDs []string
+	self    bool
 }
 
 // displayRow 是消息流的一行：日期分隔或消息。
@@ -150,10 +153,12 @@ type messageListState struct {
 	peerReadKnown bool
 	avatars       *avatarLoader
 	Media         *MediaUI
-	// reactions 是回应 pill 的派生展示数据，键为消息 ID。协议层暂未提供
-	// 回应事件，集成层可后续填充。
+	// reactions 是回应 pill 的派生展示数据，键为消息 ID。
 	reactions map[string][]messageReaction
-	selected  int
+	// quoteSummaries 仅从当前缓存消息构建 parentID→摘要，不触发网络查询。
+	quoteSummaries map[string]string
+	app            *App
+	selected       int
 
 	// hoverKeep 是上一帧悬停工具条仍应显示的消息键（气泡或工具条自身被
 	// 悬停时写入）。工具条是窗口覆盖层，不在行内：指针从气泡移到工具条
@@ -302,6 +307,22 @@ func (s *messageListState) cachedLabels(messages []coremodel.Message) string {
 }
 
 func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emptyText string) {
+	s.quoteSummaries = make(map[string]string, len(messages))
+	for _, message := range messages {
+		if message.ID == "" {
+			continue
+		}
+		sender := messageListSender(message)
+		if message.SenderID != "" && message.SenderID == s.selfID {
+			sender = "你"
+		}
+		summary := sender + ": " + messageListBody(message)
+		runes := []rune(summary)
+		if len(runes) > 120 {
+			summary = string(runes[:120])
+		}
+		s.quoteSummaries[message.ID] = summary
+	}
 	if s.Media != nil {
 		s.Media.mu.Lock()
 		s.Media.invalidate = c.Invalidate
@@ -395,7 +416,7 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 				bubble = s.otherMessageRow(c, message, row.avatar, row.header)
 			}
 		})
-		s.hoverActionsOverlay(c, s.hoverKey(row, message), row.self, row.avatar, bubble, message.CreatedAt)
+		s.hoverActionsOverlay(c, s.hoverKey(row, message), row.self, row.avatar, bubble, message.CreatedAt, message)
 		s.reactionRow(c, message.ID)
 	})
 }
@@ -417,7 +438,7 @@ func (s *messageListState) hoverKey(row displayRow, message coremodel.Message) s
 // hoverKeep 保持可见；全部移出时先整帧隐藏（保留节点，不与同帧对话框
 // 等覆盖层竞争指针与离场动画），下一帧再撤除。整条规则只依赖帧内
 // Hovered 读数，确定性、无定时器。
-func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, first bool, bubble ui.Element, at time.Time) {
+func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, first bool, bubble ui.Element, at time.Time, message coremodel.Message) {
 	if s.Media != nil && s.Media.previewOpen {
 		// 对话框打开时不构建工具条：覆盖层与模态同帧竞争指针会吞掉
 		// 对话框按钮的点击（真机与 headless 一致复现）。
@@ -425,12 +446,21 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		return
 	}
 	bubbleHovered := bubble.Hovered()
+	menuOpen := s.app != nil && s.app.messageActions.moreOpen && s.app.messageActions.moreMessageID == key
+	if menuOpen {
+		s.hoverKeep = key
+	}
 	if !bubbleHovered && s.hoverKeep != key {
 		return
 	}
+	var actionState nativeState
+	if s.app != nil {
+		actionState = s.app.nativeState()
+		s.app.refreshReactionsNow(message.ChatID, message.ID)
+	}
 	ui.Overlay(c, func() {
 		label := hoverTimeLabel(c, key, self, first, bubble, at)
-		bar := hoverToolbar(c)
+		bar := hoverToolbar(c, s.app, actionState, message)
 		bar.Key("hover-toolbar:" + key)
 		if self {
 			// 自己消息：工具条在气泡下方、左对齐（气泡组左缘，iter-009
@@ -454,7 +484,7 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 				bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
 			}
 		}
-		if bubbleHovered || bar.Hovered() || label.Hovered() {
+		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen {
 			s.hoverKeep = key
 			return
 		}
@@ -546,7 +576,7 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 	default:
 		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).Children(func() {
 			if message.ParentID != "" {
-				quoteBar(c)
+				quoteBar(c, s.quoteSummaries[message.ParentID])
 			}
 			s.bodyContent(c, message)
 		})
@@ -679,28 +709,36 @@ func codeLineRich(c *ui.Context, line string) {
 	}
 }
 
-// quoteBar 渲染引用缩略条。
-func quoteBar(c *ui.Context) {
+// quoteBar 渲染缓存引用摘要；父消息缺失时使用稳定占位。
+func quoteBar(c *ui.Context, summary string) {
+	if strings.TrimSpace(summary) == "" {
+		summary = "引用了一条消息"
+	}
 	ui.Row(c).Gap(6).PaddingY(2).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Width(2).Height(12).Background(pal(c).Accent).Shrink(0)
-		ui.Text(c, "引用了一条消息").FontSize(FontAux).TextColor(pal(c).TextMuted)
+		ui.Text(c, summary).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
 	})
 }
 
-// reactionRow 渲染回应 pill（emoji + 名字）。
+// reactionRow 使用固定高度常驻槽位，新增/撤销回应不改变消息行高。
 func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
-	if len(s.reactions) == 0 {
-		return
-	}
-	list, ok := s.reactions[messageID]
-	if !ok || len(list) == 0 {
-		return
-	}
-	ui.Row(c).Gap(4).PaddingX(2).Children(func() {
-		for _, reaction := range list {
-			ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgBubble).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(reactionSlotHeight).Gap(4).PaddingX(2).AlignItems(ui.Center).Children(func() {
+		for _, reaction := range s.reactions[messageID] {
+			summary := reactionSummary(reaction)
+			pill := ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgBubble).AlignItems(ui.Center).
+				Label(reaction.emoji + " " + summary)
+			pill.Children(func() {
 				ui.Text(c, reaction.emoji).FontSize(FontAux)
-				ui.Text(c, reaction.names).FontSize(FontAux).TextColor(pal(c).TextMuted)
+				if summary != "" {
+					ui.Text(c, summary).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
+				}
+			})
+			ui.TooltipBase(c, pill, func(tip ui.Element) {
+				tip.Children(func() {
+					ui.Box(c).Radius(6).Background(pal(c).HoverTip).Padding(4, 10).Children(func() {
+						ui.Text(c, reactionNamesTooltip(reaction)).FontSize(FontAux).TextColor(pal(c).TextOnTip).SingleLine()
+					})
+				})
 			})
 		}
 	})

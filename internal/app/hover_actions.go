@@ -2,16 +2,20 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"time"
+
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )
 
 // 消息悬停覆盖层（对照官方截图 captures/ui-iter006/official-hover-*.png）：
 // 分段图标工具条（5 格 4 线；iter-009 N-5 裁决：自己消息锚定气泡底缘下方
-// 左对齐，他人消息维持气泡右侧垂直居中待样本）与时间标签（分组首条在
-// 气泡上方发送者头位置、后续在侧 gutter），悬停时间标签出现精确时间
-// tooltip。全部为窗口覆盖层，不参与行布局。
+// 左对齐，他人消息经官方样本 official-hover-opponent-first.png 确认为
+// 气泡右侧、垂直居中——D2 缺陷修复见 message_list.go 挂载注释）与时间
+// 标签（分组首条在气泡上方发送者头位置、后续在侧 gutter），悬停时间
+// 标签出现精确时间 tooltip。全部为窗口覆盖层，不参与行布局。
 
 // 悬停覆盖层配色（HoverBar/Line/Divider/Tip 令牌）iter-008 起集中于
 // theme.go（spec §1.1），T-B 起经 pal(c) 按生效主题取表；官方截图主色统计
@@ -28,6 +32,8 @@ const (
 	hoverLabelGap    = 4  // 时间标签与气泡的间隙
 	hoverGutterGap   = 6  // gutter 标签与气泡的间隙
 	hoverTipFontSize = 13 // tooltip 文字
+
+	hoverDividerWidth = 1 // 格间分隔线宽
 )
 
 // hoverTimeText 时间标签文案：分组首条/带发送者头为“M月D日 HH:MM”，
@@ -48,22 +54,64 @@ func hoverTimePrecise(at time.Time) string {
 		at.Year(), int(at.Month()), at.Day(), at.Hour(), at.Minute(), at.Second())
 }
 
-// hoverToolbar 分段图标工具条：圆角矩形容器内 5 个等宽图标 cell、竖直
-// 分隔线（点赞/引用/转发/收藏/更多，官方截图 1/2）。仅引用入口可点，
-// 其余占位；图标为自绘 SVG，禁止提取官方素材。
-func hoverToolbar(c *ui.Context) ui.Element {
+// hoverToolbar 保留官方五格四线几何，并接入视图线程动作入口。生产路径
+// 使用 MenuBase.Trigger 作为“更多”格，使 Escape/外部点击/焦点由原生组件处理。
+func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Message) ui.Element {
+	messageID := message.ID
+	reactionBusy := state.actionBusy["reaction:"+messageID]
+	if a != nil && a.messageActions.reactionPending[messageID] {
+		reactionBusy = true
+	}
+	forwardBusy := state.actionBusy["forward:"+messageID] || (a != nil && a.messageActions.forwardPending)
 	bar := ui.Row(c).Height(hoverBarHeight).Radius(8).
 		Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).
 		AlignItems(ui.Center).Label("消息操作").Children(func() {
-		hoverCell(c, IconHoverLike, "")
+		checked := a != nil && hasSelfOKReaction(state, messageID)
+		likeColor := pal(c).TextMuted
+		if checked {
+			likeColor = pal(c).Accent
+		}
+		like := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("点赞").
+			Checked(checked).Disabled(!state.connected || reactionBusy)
+		like.Children(func() { ui.Icon(c, IconHoverLike).FontSize(hoverIconSize).TextColor(likeColor) })
+		if like.Clicked() && a != nil {
+			a.reactToMessageNow(messageID)
+		}
 		hoverDivider(c)
-		hoverQuoteCell(c)
+		hoverQuoteCell(c, a, messageID)
 		hoverDivider(c)
-		hoverCell(c, IconHoverForward, "")
+		forward := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("转发").
+			Disabled(!state.connected || forwardBusy)
+		forward.Children(func() { ui.Icon(c, IconHoverForward).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
+		if forward.Clicked() && a != nil {
+			a.openForwardNow(messageID)
+		}
 		hoverDivider(c)
-		hoverCell(c, IconHoverMark, "")
+		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("收藏").Disabled(true)
+		mark.Tooltip("收藏协议尚未接入")
+		mark.Children(func() { ui.Icon(c, IconHoverMark).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
 		hoverDivider(c)
-		hoverCell(c, IconHoverMore, "")
+		open := false
+		if a != nil {
+			open = a.messageActions.moreOpen && a.messageActions.moreMessageID == messageID
+		}
+		menu := ui.MenuBase(c, &open)
+		trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("更多")
+		trigger.Children(func() { ui.Icon(c, IconHoverMore).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
+		if a != nil {
+			a.messageActions.moreOpen = open
+			a.messageActions.moreMessageID = messageID
+			a.messageActions.moreText = messageListBody(message)
+		}
+		menu.Popup(func(panel ui.Element) {
+			panel.Padding(4).Radius(8).Background(pal(c).BgComposer).Border(1, pal(c).HoverLine)
+			text := messageListBody(message)
+			item := menu.Item().Label("复制文本").Disabled(strings.TrimSpace(text) == "")
+			if item.Clicked() && a != nil {
+				a.copyMessageTextNow(c, text)
+			}
+			item.Children(func() { ui.Text(c, "复制文本").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
+		})
 	})
 	return bar
 }
@@ -81,21 +129,20 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 	return cell
 }
 
-// hoverQuoteCell 引用入口 cell：图标按钮，保持可点（后续迭代接入引用
-// 内容组装）。
-func hoverQuoteCell(c *ui.Context) {
+// hoverQuoteCell 引用入口保持本地可点，不依赖网络连接。
+func hoverQuoteCell(c *ui.Context, a *App, messageID string) {
 	quote := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("引用")
 	quote.Children(func() {
 		ui.Icon(c, IconHoverQuote).FontSize(hoverIconSize).TextColor(pal(c).TextMuted)
 	})
-	if quote.Clicked() {
-		// 引用入口本轮仅可点；回复引用内容组装在后续迭代接入。
+	if quote.Clicked() && a != nil {
+		a.beginReplyNow(messageID)
 	}
 }
 
 // hoverDivider 格间竖直分隔线。
 func hoverDivider(c *ui.Context) {
-	ui.Box(c).Width(1).Height(16).Background(pal(c).HoverDivider).Shrink(0)
+	ui.Box(c).Width(hoverDividerWidth).Height(16).Background(pal(c).HoverDivider).Shrink(0)
 }
 
 // hoverTimeLabel 时间标签覆盖层：分组首条/带发送者头在气泡上方发送者

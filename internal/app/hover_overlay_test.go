@@ -111,16 +111,19 @@ func TestHoverToolbarOverlayNoLayoutShift(t *testing.T) {
 	if hovered.X != below.X {
 		t.Logf("被悬停文本 %+v", hovered)
 	}
-	// 分段图标条：容器可见；旧中文文本按钮不再出现（“引用”保留为图标
-	// cell 的无障碍标签，恰好一次）；5 格 4 线。
+	// 分段图标条：容器可见；五格均保留图标 cell 的无障碍标签，收藏禁用；
+	// 5 格 4 线。旧“不得出现点赞/转发/收藏/更多文本”的占位断言已随功能接线退役。
 	bar, ok := tester.Find("消息操作")
 	if !ok {
 		t.Fatalf("悬停工具条容器未渲染: %v", tester.Texts())
 	}
-	for _, gone := range []string{"点赞", "转发", "收藏", "更多"} {
-		if tester.HasText(gone) {
-			t.Fatalf("旧文本按钮 %q 仍出现（应改为图标 cell）: %v", gone, tester.Texts())
+	for _, name := range []string{"点赞", "引用", "转发", "收藏", "更多"} {
+		if _, ok := tester.Access(name); !ok {
+			t.Fatalf("工具条缺少无障碍入口 %q: %v", name, tester.Texts())
 		}
+	}
+	if favorite, _ := tester.Access("收藏"); !favorite.Disabled {
+		t.Fatal("收藏协议非目标，入口应禁用")
 	}
 	if n := countExactText(tester.Texts(), "引用"); n != 1 {
 		t.Fatalf("引用入口应恰好一处（图标 cell 无障碍标签）: %d: %v", n, tester.Texts())
@@ -154,6 +157,56 @@ func TestHoverToolbarOtherMessageRightAndCenter(t *testing.T) {
 	centerDelta := (bar.Y + bar.H/2) - (text.Y + text.H/2)
 	if centerDelta < -4 || centerDelta > 4 {
 		t.Fatalf("工具条应与气泡垂直居中: 偏差 %.1f", centerDelta)
+	}
+}
+
+// hoverWidePaneMessages D2 真机几何场景：接近行宽上限的他人消息。真机
+// 三栏布局（导航列+分隔+图标栏+会话列表，与生产 app.go 的
+// NavWidth+NavDividerWidth+RailWidth+ChatListWidth 一致）把消息区推到
+// 窗口右侧，宽气泡右缘逼近窗口右缘，工具条的气泡右侧挂载空间不足。
+func hoverWidePaneMessages() []coremodel.Message {
+	at := func(min, sec int) time.Time {
+		return time.Date(2026, 12, 18, 11, min, sec, 0, hoverZone)
+	}
+	return []coremodel.Message{
+		{ID: "hm_wide", SenderID: "ou_a", SenderName: "张三", CreatedAt: at(9, 40),
+			Text: "这是一条很长很长的他人消息，用来把气泡撑到行宽上限附近，复现真机截图里工具条被挪到气泡左侧沟槽的缺陷形态，官方基准中它应当在气泡右侧垂直居中"},
+	}
+}
+
+// TestHoverToolbarOtherMessageRightOfBubbleOnWidePane 缺陷 D2 复现（真机
+// 2026-12-21 确诊）：生产窗口几何（1306×912 逻辑像素、消息区左邻 627 宽
+// 三栏）下，宽他人气泡的工具条必须仍锚定在气泡右缘（右缘 + hoverGap）、
+// 与气泡垂直居中，不得因 vendor AttachTo 的越界跨目标翻转
+// （alongTarget）被挪到气泡与头像之间的左侧沟槽。官方唯一权威基准
+// captures/ui-iter006/official-hover-opponent-first.png：5 图标分段工具条
+// 位于气泡右侧、与气泡垂直居中。
+func TestHoverToolbarOtherMessageRightOfBubbleOnWidePane(t *testing.T) {
+	messages := hoverWidePaneMessages()
+	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Row(c).Fill().Gap(0).Children(func() {
+			ui.Box(c).Width(NavWidth + NavDividerWidth + RailWidth + ChatListWidth).FillHeight().Shrink(0)
+			state.view(c, messages, "暂无消息")
+		})
+	}, 1306, 912, ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	text := hoverTextCenter(t, tester, hoverWidePaneMessages()[0].Text)
+	bubbleRight := text.X + text.W + 12 // 气泡水平内边距 12
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatalf("他人消息工具条未渲染: %v", tester.Texts())
+	}
+	// 右缘锚定：工具条左缘 = 气泡右缘 + hoverGap(8)，容差 2。翻转缺陷下
+	// 工具条整体落在气泡左侧沟槽（右缘 ≈ 气泡左缘 − 间隙），左缘必然
+	// 远小于气泡右缘，此断言即翻转探测器。
+	if d := bar.X - (bubbleRight + hoverGap); d < -2 || d > 2 {
+		t.Fatalf("他人消息工具条应锚定气泡右缘+hoverGap（D2：不得翻转到气泡左侧沟槽）: 工具条 X=%.1f 期望=%.1f 气泡右缘=%.1f",
+			bar.X, bubbleRight+hoverGap, bubbleRight)
+	}
+	// 垂直居中：工具条中线与气泡文本中线偏差 ≤4（官方形态的一半）。
+	if delta := (bar.Y + bar.H/2) - (text.Y + text.H/2); delta < -4 || delta > 4 {
+		t.Fatalf("工具条应与气泡垂直居中: 偏差 %.1f", delta)
 	}
 }
 
@@ -409,56 +462,5 @@ func TestHoverToolbarReactionRowUnaffected(t *testing.T) {
 	}
 	if pill.Y <= hovered.Y {
 		t.Fatalf("回应 pill 应在悬停消息下方: pill %+v 悬停行 %+v", pill, hovered)
-	}
-}
-
-// hoverWidePaneMessages D2 真机几何场景：接近行宽上限的他人消息。真机
-// 三栏布局（导航列+分隔+图标栏+会话列表，与生产 app.go 的
-// NavWidth+NavDividerWidth+RailWidth+ChatListWidth 一致）把消息区推到
-// 窗口右侧，宽气泡右缘逼近窗口右缘，工具条的气泡右侧挂载空间不足。
-func hoverWidePaneMessages() []coremodel.Message {
-	at := func(min, sec int) time.Time {
-		return time.Date(2026, 12, 18, 11, min, sec, 0, hoverZone)
-	}
-	return []coremodel.Message{
-		{ID: "hm_wide", SenderID: "ou_a", SenderName: "张三", CreatedAt: at(9, 40),
-			Text: "这是一条很长很长的他人消息，用来把气泡撑到行宽上限附近，复现真机截图里工具条被挪到气泡左侧沟槽的缺陷形态，官方基准中它应当在气泡右侧垂直居中"},
-	}
-}
-
-// TestHoverToolbarOtherMessageRightOfBubbleOnWidePane 缺陷 D2 回归钉住
-// （真机 2026-12-21 确诊）：生产窗口几何（1306×912 逻辑像素、消息区左邻
-// 627 宽三栏）下，宽他人气泡的工具条必须仍锚定在气泡右缘（右缘 +
-// hoverGap）、与气泡垂直居中，不得因 vendor AttachTo 的越界跨目标翻转
-// （alongTarget）被挪到气泡与头像之间的左侧沟槽。官方唯一权威基准
-// captures/ui-iter006/official-hover-opponent-first.png：5 图标分段工具条
-// 位于气泡右侧、与气泡垂直居中。修复本体为 hoverActionsOverlay 他人
-// 分支的 Bounds 窗口坐标 Absolute 定位（首帧回退 AttachTo）。
-func TestHoverToolbarOtherMessageRightOfBubbleOnWidePane(t *testing.T) {
-	messages := hoverWidePaneMessages()
-	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
-	tester := ui.NewTesterWith(func(c *ui.Context) {
-		ui.Row(c).Fill().Gap(0).Children(func() {
-			ui.Box(c).Width(NavWidth + NavDividerWidth + RailWidth + ChatListWidth).FillHeight().Shrink(0)
-			state.view(c, messages, "暂无消息")
-		})
-	}, 1306, 912, ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
-	tester.Frame()
-	text := hoverTextCenter(t, tester, hoverWidePaneMessages()[0].Text)
-	bubbleRight := text.X + text.W + 12 // 气泡水平内边距 12
-	bar, ok := tester.Find("消息操作")
-	if !ok {
-		t.Fatalf("他人消息工具条未渲染: %v", tester.Texts())
-	}
-	// 右缘锚定：工具条左缘 = 气泡右缘 + hoverGap(8)，容差 2。翻转缺陷下
-	// 工具条整体落在气泡左侧沟槽（右缘 ≈ 气泡左缘 − 间隙），左缘必然
-	// 远小于气泡右缘，此断言即翻转探测器。
-	if d := bar.X - (bubbleRight + hoverGap); d < -2 || d > 2 {
-		t.Fatalf("他人消息工具条应锚定气泡右缘+hoverGap（D2：不得翻转到气泡左侧沟槽）: 工具条 X=%.1f 期望=%.1f 气泡右缘=%.1f",
-			bar.X, bubbleRight+hoverGap, bubbleRight)
-	}
-	// 垂直居中：工具条中线与气泡文本中线偏差 ≤4（官方形态的一半）。
-	if delta := (bar.Y + bar.H/2) - (text.Y + text.H/2); delta < -4 || delta > 4 {
-		t.Fatalf("工具条应与气泡垂直居中: 偏差 %.1f", delta)
 	}
 }

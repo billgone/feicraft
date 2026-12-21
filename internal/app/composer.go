@@ -49,6 +49,15 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 	draft := state.draft
 	sendable := !state.busy && state.connected && state.hasChat && strings.TrimSpace(draft) != ""
 	ui.Column(c).FillWidth().Shrink(0).Padding(ComposerInset).Children(func() {
+		// 引用与动作反馈均使用固定高度槽位，进入/取消不改变消息区高度。
+		ui.Row(c).Height(replySlotHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
+			if reply := state.activeReply; reply != nil {
+				ui.Text(c, "引用 "+reply.SenderName+": "+reply.Text).FontSize(FontAux).TextColor(pal(c).TextMuted).Grow(1).SingleLine()
+				if ui.Button(c, "取消引用").Height(22).Clicked() {
+					a.cancelReplyNow()
+				}
+			}
+		})
 		ui.Row(c).Height(ComposerHeight).FillWidth().Radius(RadiusComposer).Background(pal(c).BgComposer).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
 			input := ui.TextInputBase(c, &draft).Label("消息输入框").Grow(1).Placeholder(placeholder)
 			if input.Changed() {
@@ -76,6 +85,11 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			ui.Box(c).Size(1, 16).Background(pal(c).HoverLine).Shrink(0)
 			drop := ui.ButtonBase(c).Size(24, 24).Label("发送下拉").Radius(6).Center().Shrink(0).Disabled(true).Opacity(0.45)
 			drop.Children(func() { ui.Icon(c, IconChevronDown).FontSize(14).TextColor(pal(c).TextSecondary) })
+		})
+		ui.Row(c).Height(actionStatusHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
+			if status := a.actionStatusText(state); status != "" {
+				ui.Text(c, status).Key("action-status").FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
+			}
 		})
 	})
 }

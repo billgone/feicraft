@@ -1,0 +1,414 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/qiangyt/FeiCraft/internal/feishu"
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// messageActionsClient 在既有 messageListClient 上扩展 M1 可选能力，供 UI
+// 线程与控制器 goroutine 的确定性协作测试使用。
+type messageActionsClient struct {
+	*messageListClient
+
+	actionMu       sync.Mutex
+	pullCalls      int
+	putCalls       int
+	deleteCalls    int
+	forwardCalls   int
+	sendCalls      int
+	forwardTargets []string
+	sendOptions    feishu.SendTextOptions
+	pullBatch      coremodel.ReactionBatch
+	pullErr        error
+	putErr         error
+	forwardErr     error
+	sendErr        error
+	pullGate       chan struct{}
+	forwardGate    chan struct{}
+	sendGate       chan struct{}
+	events         chan coremodel.ReactionEvent
+}
+
+func newMessageActionsClient() *messageActionsClient {
+	return &messageActionsClient{
+		messageListClient: &messageListClient{messages: make(chan coremodel.Message, 8), state: coremodel.Connected},
+		events:            make(chan coremodel.ReactionEvent, 4),
+	}
+}
+
+func (c *messageActionsClient) PullReactions(context.Context, string) (coremodel.ReactionBatch, error) {
+	c.actionMu.Lock()
+	c.pullCalls++
+	batch, err, gate := c.pullBatch, c.pullErr, c.pullGate
+	c.actionMu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return batch, err
+}
+func (c *messageActionsClient) PutReaction(context.Context, string) (int32, error) {
+	c.actionMu.Lock()
+	c.putCalls++
+	err := c.putErr
+	c.actionMu.Unlock()
+	return 1, err
+}
+func (c *messageActionsClient) DeleteReaction(context.Context, string) (int32, error) {
+	c.actionMu.Lock()
+	c.deleteCalls++
+	c.actionMu.Unlock()
+	return 0, nil
+}
+func (c *messageActionsClient) ReactionEvents() <-chan coremodel.ReactionEvent { return c.events }
+func (c *messageActionsClient) ForwardMessage(_ context.Context, _ string, chatIDs []string, _ bool, _ string) (map[string]string, error) {
+	c.actionMu.Lock()
+	c.forwardCalls++
+	c.forwardTargets = append([]string(nil), chatIDs...)
+	err, gate := c.forwardErr, c.forwardGate
+	c.actionMu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, id := range chatIDs {
+		out[id] = "om_forwarded"
+	}
+	return out, nil
+}
+func (c *messageActionsClient) SendTextWithOptions(_ context.Context, _, _ string, opts feishu.SendTextOptions) (string, error) {
+	c.actionMu.Lock()
+	c.sendCalls++
+	c.sendOptions = opts
+	err, gate := c.sendErr, c.sendGate
+	c.actionMu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	return "om_sent", err
+}
+func (c *messageActionsClient) counts() (pull, put, del, forward, send int) {
+	c.actionMu.Lock()
+	defer c.actionMu.Unlock()
+	return c.pullCalls, c.putCalls, c.deleteCalls, c.forwardCalls, c.sendCalls
+}
+
+func newMessageActionsApp(t *testing.T, client *messageActionsClient) (*App, *ui.Tester) {
+	t.Helper()
+	controller := uimodel.NewController(uimodel.ControllerConfig{
+		Authenticator: messageListAuth{},
+		NewClient:     func(coremodel.SessionData) (uimodel.Client, error) { return client, nil },
+	})
+	t.Cleanup(func() { _ = controller.Close() })
+	if err := controller.LoginWith(context.Background(), func(context.Context) (coremodel.SessionData, error) {
+		return coremodel.SessionData{User: coremodel.User{ID: "ou_me", Name: "我"}, AppKey: "test-app", WebAppID: "161471", DeviceID: "test-device"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewWithController(Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.UseScreenReader()
+	if err := controller.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, controller, func(s uimodel.State) bool { return s.Connection == coremodel.Connected && !s.Busy })
+	return a, tester
+}
+
+func deliverActionsMessage(t *testing.T, a *App, tester *ui.Tester, client *messageActionsClient, id, chatID, sender, text string) {
+	t.Helper()
+	client.messages <- coremodel.Message{ID: id, ChatID: chatID, SenderID: sender, SenderName: "测试用户", Text: text, Position: 1, ChatType: coremodel.ChatTypeGroup, CreatedAt: bubbleNow}
+	waitMessageListState(t, tester, a.Controller(), func(_ uimodel.State) bool {
+		for _, message := range a.Controller().ChatMessages(chatID) {
+			if message.ID == id {
+				return true
+			}
+		}
+		return false
+	})
+	if !tester.HasText(text) {
+		t.Fatalf("消息 %q 未渲染: %v", text, tester.Texts())
+	}
+}
+
+func hoverActionsMessage(t *testing.T, tester *ui.Tester, text string) {
+	t.Helper()
+	rect, ok := tester.Find(text)
+	if !ok {
+		t.Fatalf("消息 %q 未渲染: %v", text, tester.Texts())
+	}
+	tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("工具条未弹出: %v", tester.Texts())
+	}
+}
+
+func clickHoverMore(t *testing.T, tester *ui.Tester) {
+	t.Helper()
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatalf("工具条未渲染: %v", tester.Texts())
+	}
+	tester.ClickAt(bar.X+bar.W-hoverCellSize/2-2, bar.Y+bar.H/2)
+	tester.Frame()
+}
+
+func waitActionText(t *testing.T, tester *ui.Tester, text string) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		tester.Frame()
+		if tester.HasText(text) {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("未显示动作反馈 %q: %v", text, tester.Texts())
+}
+
+func TestMessageActionsToolbarAccessibleRefreshAndOffline(t *testing.T) {
+	client := newMessageActionsClient()
+	client.pullBatch = coremodel.ReactionBatch{
+		MessageReactions:   []coremodel.MessageReaction{{MessageID: "om_action", Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_me"}}}}},
+		SelfReactionStatus: []coremodel.ReactionStatus{{MessageID: "om_action", ReactionType: "OK"}},
+	}
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "工具条测试")
+	hoverActionsMessage(t, tester, "工具条测试")
+	for _, name := range []string{"点赞", "引用", "转发", "收藏"} {
+		if _, ok := tester.AccessByRole(ui.RoleButton, name); !ok {
+			t.Fatalf("工具条缺少可访问按钮 %q", name)
+		}
+	}
+	if _, ok := tester.AccessByRole(ui.RoleMenuButton, "更多"); !ok {
+		t.Fatalf("工具条缺少更多菜单按钮: %v", tester.Texts())
+	}
+	if info, _ := tester.AccessByRole(ui.RoleButton, "收藏"); !info.Disabled {
+		t.Fatal("收藏应禁用")
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return s.ActionStatus == "回应已刷新" })
+	like, _ := tester.AccessByRole(ui.RoleButton, "点赞")
+	if !like.Checked {
+		t.Fatalf("本人 OK 回应应派生 Checked: %+v", like)
+	}
+	hoverActionsMessage(t, tester, "工具条测试")
+	if pull, _, _, _, _ := client.counts(); pull != 1 {
+		t.Fatalf("同一消息首次悬停应只刷新一次，实际 %d", pull)
+	}
+	if err := a.Controller().Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	for _, name := range []string{"点赞", "转发"} {
+		info, ok := tester.AccessByRole(ui.RoleButton, name)
+		if !ok || !info.Disabled {
+			t.Fatalf("断线时 %q 应禁用: %+v", name, info)
+		}
+	}
+}
+
+func TestMessageActionsReactionPillTooltipAndStableGeometry(t *testing.T) {
+	messages := []coremodel.Message{{ID: "om_1", SenderID: "ou_a", SenderName: "张三", Text: "第一条"}, {ID: "om_2", SenderID: "ou_b", SenderName: "李四", Text: "下一条"}}
+	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480, ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	before, _ := tester.Find("下一条")
+	state.reactions = map[string][]messageReaction{"om_1": {{emoji: "👍", count: 2, names: "李四、你", userIDs: []string{"ou_b", "ou_me"}, self: true}}}
+	tester.Frame()
+	after, _ := tester.Find("下一条")
+	if before != after {
+		t.Fatalf("新增回应 pill 不得推动下一条: 前=%+v 后=%+v", before, after)
+	}
+	if !tester.HasText("李四、你") {
+		t.Fatalf("pill 缺少成员摘要: %v", tester.Texts())
+	}
+	hoverTextCenter(t, tester, "李四、你")
+	tester.Advance(2 * time.Second)
+	tester.Frame()
+	if !tester.HasText("成员：李四、你") {
+		t.Fatalf("pill tooltip 缺少完整成员名: %v", tester.Texts())
+	}
+	state.reactions["om_1"][0].count = 3
+	state.reactions["om_1"][0].names = "李四、你、王五"
+	state.reactions["om_1"][0].userIDs = []string{"ou_b", "ou_me", "ou_c"}
+	tester.Frame()
+	if got, _ := tester.Find("下一条"); got != before {
+		t.Fatalf("回应变更后下一条仍不得位移: %+v", got)
+	}
+	state.reactions["om_1"] = nil
+	tester.Frame()
+	if got, _ := tester.Find("下一条"); got != before {
+		t.Fatalf("撤销回应后下一条仍不得位移: %+v", got)
+	}
+}
+
+func TestMessageActionsComposerReplyFailureAndQuoteCard(t *testing.T) {
+	client := newMessageActionsClient()
+	client.sendErr = errors.New("本地假发送失败")
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "被引用消息")
+	inputBefore, _ := tester.Find("消息输入框")
+	hoverActionsMessage(t, tester, "被引用消息")
+	if err := tester.Click("引用"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("引用 测试用户: 被引用消息") {
+		t.Fatalf("composer 缺少引用摘要: %v", tester.Texts())
+	}
+	inputAfter, _ := tester.Find("消息输入框")
+	if inputBefore.Y != inputAfter.Y {
+		t.Fatalf("进入引用态不应改变 composer 几何: 前=%+v 后=%+v", inputBefore, inputAfter)
+	}
+	_ = a.Controller().SetDraft("保留草稿")
+	tester.Frame()
+	if err := tester.Click("发送"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return strings.Contains(s.Status, "not sent") })
+	waitActionText(t, tester, "发送失败，请重试")
+	state := a.Controller().State()
+	if state.Draft != "保留草稿" || state.ActiveReply == nil || state.ActiveReply.MessageID != "om_action" {
+		t.Fatalf("发送失败必须保留草稿与引用: %+v", state)
+	}
+	if !tester.HasText("发送失败，请重试") {
+		t.Fatalf("动作状态应可见: %v", tester.Texts())
+	}
+	if err := tester.Click("取消引用"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if a.Controller().State().ActiveReply != nil {
+		t.Fatal("取消引用后引用态应清空")
+	}
+	if got, _ := tester.Find("消息输入框"); got.Y-inputBefore.Y < -1 || got.Y-inputBefore.Y > 1 {
+		t.Fatalf("取消引用不应改变 composer 几何: 前=%+v 后=%+v", inputBefore, got)
+	}
+
+	messages := []coremodel.Message{{ID: "parent", SenderID: "ou_me", Text: "缓存父消息"}, {ID: "child", ParentID: "parent", SenderID: "ou_a", SenderName: "张三", Text: "缓存回复"}}
+	list := &messageListState{chatID: "oc_1", selfID: "ou_me"}
+	quoteTester := ui.NewTesterWith(func(c *ui.Context) { list.view(c, messages, "暂无消息") }, 660, 480, ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	quoteTester.Frame()
+	if !quoteTester.HasText("你: 缓存父消息") {
+		t.Fatalf("引用卡应展示缓存父消息且自己显示你: %v", quoteTester.Texts())
+	}
+}
+
+func TestMessageActionsForwardModalFailureRetryAndSingleFlight(t *testing.T) {
+	client := newMessageActionsClient()
+	client.forwardErr = errors.New("本地假转发失败")
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_target", "oc_b", "ou_b", "目标会话消息")
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "转发测试")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	hoverActionsMessage(t, tester, "转发测试")
+	if err := tester.Click("转发"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("转发消息") {
+		t.Fatalf("转发 Modal 未打开: %v", tester.Texts())
+	}
+	if err := tester.Click("转发到 乙会话"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("确认转发"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "转发失败") })
+	if !tester.HasText("转发消息") {
+		t.Fatal("转发失败必须保留弹层")
+	}
+	client.actionMu.Lock()
+	client.forwardErr = nil
+	client.forwardGate = make(chan struct{})
+	client.actionMu.Unlock()
+	if err := tester.Click("确认转发"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	// 本地 pending 在视图线程同步置位，下一帧确认按钮即禁用。
+	confirm, _ := tester.AccessByRole(ui.RoleButton, "确认转发")
+	if !confirm.Disabled {
+		t.Fatal("busy 时确认按钮应禁用")
+	}
+	_ = tester.Click("确认转发")
+	close(client.forwardGate)
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "已转发到") })
+	if tester.HasText("转发消息") {
+		t.Fatal("转发成功应关闭弹层")
+	}
+	_, _, _, forwards, _ := client.counts()
+	if forwards != 2 {
+		t.Fatalf("失败一次+成功一次应恰好两次请求，实际 %d", forwards)
+	}
+	client.actionMu.Lock()
+	targets := append([]string(nil), client.forwardTargets...)
+	client.actionMu.Unlock()
+	if fmt.Sprint(targets) != "[oc_b]" {
+		t.Fatalf("转发目标错误: %v", targets)
+	}
+}
+
+func TestMessageActionsMoreCopyAndVisibleFeedback(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "复制这段文本")
+	hoverActionsMessage(t, tester, "复制这段文本")
+	clickHoverMore(t, tester)
+	if !tester.HasText("复制文本") {
+		t.Fatalf("更多菜单缺少复制文本: %v", tester.Texts())
+	}
+	if err := tester.Click("复制文本"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.Clipboard() != "复制这段文本" {
+		t.Fatalf("剪贴板内容 = %q", tester.Clipboard())
+	}
+	if tester.HasText("复制文本") {
+		t.Fatal("复制后菜单应关闭")
+	}
+	if !tester.HasText("文本已复制") {
+		t.Fatalf("复制成功应有可见反馈: %v", tester.Texts())
+	}
+	_, _, _, _, _ = client.counts()
+	if pull, _, _, _, _ := client.counts(); pull != 1 {
+		t.Fatalf("首次悬停刷新之外，更多复制不应发网络请求，实际拉取 %d", pull)
+	}
+	_ = a
+}
+
+func TestNativeStateProjectsMessageActions(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "投影消息")
+	if err := a.Controller().BeginReply("om_action"); err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Controller().RefreshReactions(context.Background(), "om_action")
+	s := a.nativeState()
+	if s.activeReactions == nil || s.actionBusy == nil || s.actionStatus == "" || s.activeReply == nil || s.activeReply.MessageID != "om_action" {
+		t.Fatalf("nativeState 未完整投影动作字段: %+v", s)
+	}
+}
