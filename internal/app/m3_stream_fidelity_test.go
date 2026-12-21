@@ -77,6 +77,34 @@ func TestHoverToolbarSelfBelowBubbleLeftAligned(t *testing.T) {
 	}
 }
 
+// TestHoverToolbarSelfSurvivesGapWithoutExtraFrame 覆盖自己消息首次显示后
+// 立即进入下方间隙的真机指针节奏，不额外 Frame 准备覆盖层。
+func TestHoverToolbarSelfSurvivesGapWithoutExtraFrame(t *testing.T) {
+	messages := m3SelfBelowMessages()
+	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 800, 480,
+		ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	text, ok := tester.Find(m3SelfBelowMessages()[0].Text)
+	if !ok {
+		t.Fatalf("自己消息未渲染: %v", tester.Texts())
+	}
+	tester.Move(text.X+text.W/2, text.Y+text.H/2)
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatalf("首次悬停后工具条未渲染: %v", tester.Texts())
+	}
+	bubbleBottom := text.Y + text.H + 8
+	tester.Move(bar.X+bar.W/2, (bubbleBottom+bar.Y)/2)
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("自己消息首次显示后立即进入间隙，工具条仍消失: 气泡底=%.1f 工具条顶=%.1f", bubbleBottom, bar.Y)
+	}
+	tester.Move(bar.X+bar.W/2, bar.Y+bar.H/2)
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("进入自己消息工具条后仍消失: %v", tester.Texts())
+	}
+}
+
 // m3FileMessages #14 文件卡场景：自己与他人的文件消息各一条。
 func m3FileMessages() []coremodel.Message {
 	return []coremodel.Message{

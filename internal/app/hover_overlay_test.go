@@ -345,6 +345,33 @@ func TestHoverTimeTooltipPreciseAndFlip(t *testing.T) {
 	}
 }
 
+// TestHoverToolbarSurvivesGapWithoutExtraFrame 模拟真机指针事件节奏：
+// Move 自身只结算一帧，首次显示工具条后立即移向间隙，不额外 Frame 给
+// 覆盖层准备时间。旧实现会在这一帧因 bar.Bounds 尚不可用而闪断。
+func TestHoverToolbarSurvivesGapWithoutExtraFrame(t *testing.T) {
+	messages := hoverMessages()
+	tester, _ := newHoverTester(messages, nil)
+	tester.Frame()
+	text, ok := tester.Find("吃了吗")
+	if !ok {
+		t.Fatalf("目标消息未渲染: %v", tester.Texts())
+	}
+	tester.Move(text.X+text.W/2, text.Y+text.H/2)
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatalf("首次悬停后工具条未渲染: %v", tester.Texts())
+	}
+	bubbleRight := text.X + text.W + 12
+	tester.Move((bubbleRight+bar.X)/2, bar.Y+bar.H/2)
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("首次显示后立即进入间隙，工具条仍消失: 气泡右缘=%.1f 工具条左缘=%.1f", bubbleRight, bar.X)
+	}
+	tester.Move(bar.X+bar.W/2, bar.Y+bar.H/2)
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("进入工具条后仍消失: %v", tester.Texts())
+	}
+}
+
 // TestHoverActionsKeepAndDismiss 指针从气泡滑入工具条或时间标签时保持
 // 显示；移出整体后撤除。
 func TestHoverActionsKeepAndDismiss(t *testing.T) {

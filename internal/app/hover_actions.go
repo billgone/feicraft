@@ -155,8 +155,17 @@ func hoverDivider(c *ui.Context) {
 // 中间帧会误判为整体移出并闪断。桥使用 Overlay 内的绝对定位透明盒子，
 // 不参与消息行布局，也不改变工具条几何。
 func hoverToolbarBridgeHovered(c *ui.Context, bubble, bar ui.Rect, self bool) bool {
-	if bubble.W <= 0 || bubble.H <= 0 || bar.W <= 0 || bar.H <= 0 {
+	if bubble.W <= 0 || bubble.H <= 0 {
 		return false
+	}
+	if bar.W <= 0 || bar.H <= 0 {
+		// 工具条首次出现时还没有上一帧 Bounds；按既定锚点几何推导目标矩形，
+		// 让真实指针在首个指针事件后立即进入间隙也能被桥接住。
+		if self {
+			bar = ui.Rect{X: bubble.X, Y: bubble.Y + bubble.H + hoverGap, W: bubble.W, H: hoverBarHeight}
+		} else {
+			bar = ui.Rect{X: bubble.X + bubble.W + hoverGap, Y: bubble.Y + (bubble.H-hoverBarHeight)/2, W: 1, H: hoverBarHeight}
+		}
 	}
 	var left, top, right, bottom float32
 	if self {
