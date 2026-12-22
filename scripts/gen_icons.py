@@ -109,7 +109,7 @@ README_CONTENT = """# FeiCraft 品牌图标导出物
 
 ## 真源
 
-- `branding/feicraft-icon.svg`：透明底主标识（纯橙填充圆 + 蓝紫折纸飞机 + 白色外框与垂尾 + 琥珀点；整体 1.48× 撑满画布）
+- `branding/feicraft-icon.svg`：透明底主标识（纯橙填充圆 + 蓝紫折纸飞机 + 白色折痕与纯紫垂尾 + 琥珀点；整体 1.48× 撑满画布）
 - `branding/feicraft-mark.svg`：透明底完整标识（用于 Android 自适应前景与宽幅标记）
 - `branding/feicraft-background.svg`：纯色底板 `#F2F5FA`（用于不透明平台与圆角/圆形底板）
 - `branding/feicraft-mark-mono.svg`：`currentColor` 单色标识

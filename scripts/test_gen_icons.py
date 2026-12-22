@@ -501,9 +501,11 @@ class GenIconsTest(unittest.TestCase):
                 self.assertTrue(has_pixel(image, is_brand_purple), "缺少品牌紫像素")
                 if size >= 32:
                     step = 2 if size >= 512 else 1
-                    self.assertTrue(has_pixel(image, is_white, step=step), "缺少白色像素")
-                    self.assertTrue(has_pixel(image, is_brand_orange, step=step), "缺少暖橙圆弧像素")
+                    self.assertTrue(has_pixel(image, is_brand_orange, step=step), "缺少纯橙圆盘像素")
                     self.assertTrue(has_pixel(image, is_amber, step=step), "缺少琥珀点像素")
+                if size >= 48:
+                    step = 2 if size >= 512 else 1
+                    self.assertTrue(has_pixel(image, is_white, step=step), "缺少白色折痕像素")
             with self.subTest(kind="rounded", size=size):
                 image = self.load_png(
                     self.icons / "png" / "rounded" / ("feicraft-%d.png" % size)
@@ -526,10 +528,11 @@ class GenIconsTest(unittest.TestCase):
                 self.assertTrue(has_pixel(image, is_brand_blue), "缺少品牌蓝像素")
                 self.assertTrue(has_pixel(image, is_brand_purple), "缺少品牌紫像素")
                 if size >= 32:
-                    self.assertTrue(has_pixel(image, is_white, step=2 if size >= 512 else 1),
-                                    "缺少白色像素")
                     self.assertTrue(has_pixel(image, is_brand_orange, step=2 if size >= 512 else 1),
-                                    "缺少暖橙圆弧像素")
+                                    "缺少纯橙圆盘像素")
+                if size >= 48:
+                    self.assertTrue(has_pixel(image, is_white, step=2 if size >= 512 else 1),
+                                    "缺少白色折痕像素")
 
     def test_png_1024_key_brand_colors(self):
         plain = self.load_png(self.icons / "png" / "feicraft-1024.png")
@@ -819,9 +822,10 @@ class GenIconsTest(unittest.TestCase):
                 self.assertTrue(has_pixel(image, is_brand_blue, step=step))
                 self.assertTrue(has_pixel(image, is_brand_purple, step=step))
                 if size >= 32:
-                    self.assertTrue(has_pixel(image, is_white, step=step))
                     self.assertTrue(has_pixel(image, is_brand_orange, step=step))
                     self.assertTrue(has_pixel(image, is_amber, step=step))
+                if size >= 48:
+                    self.assertTrue(has_pixel(image, is_white, step=step))
 
     def test_web_assets_and_manifest(self):
         web = self.icons / "web"
