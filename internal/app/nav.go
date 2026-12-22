@@ -43,14 +43,16 @@ func (a *App) navItems(state nativeState) []navItem {
 	}
 	badge := unreadBadgeText(unread)
 	contactsEnabled := a.contacts != nil
+	calendarEnabled := a.calendar != nil
 	searchEnabled := a.searchPane != nil
 	_ = searchEnabled
 	items := []navItem{
-		{name: "消息", icon: IconNavMessage, enabled: true, active: a.section != sectionContacts, badge: badge,
+		{name: "消息", icon: IconNavMessage, enabled: true, active: a.section == sectionChats, badge: badge,
 			onClick: func() { a.selectSection(sectionChats) }},
 		{name: "知识问答", icon: IconNavQA},
 		{name: "视频会议", icon: IconNavMeeting},
-		{name: "日历", icon: IconNavCal, today: true},
+		{name: "日历", icon: IconNavCal, today: true, enabled: calendarEnabled, active: a.section == sectionCalendar,
+			onClick: func() { a.selectSection(sectionCalendar) }},
 		{name: "云文档", icon: IconNavDocs},
 		{name: "多维表格", icon: IconNavSheets},
 		{name: "工作台", icon: IconNavBench},
@@ -207,7 +209,11 @@ func (a *App) viewNavItem(c *ui.Context, item navItem) {
 	row.Children(func() {
 		ui.Row(c).Gap(10).PaddingX(10).Center().Children(func() {
 			if item.today {
-				calendarIconWithDay(c)
+				now := time.Now()
+				if a.now != nil {
+					now = a.now()
+				}
+				calendarIconWithDay(c, now)
 			} else {
 				ui.Icon(c, item.icon).FontSize(20).TextColor(pal(c).TextSecondary)
 			}
@@ -223,9 +229,9 @@ func (a *App) viewNavItem(c *ui.Context, item navItem) {
 	}
 }
 
-// calendarIconWithDay 渲染日历图标并叠加当天日期数字（需求 R3）。
-func calendarIconWithDay(c *ui.Context) {
-	day := fmt.Sprintf("%d", time.Now().Day())
+// calendarIconWithDay 渲染日历图标并叠加注入时钟的当天日期数字（需求 R3）。
+func calendarIconWithDay(c *ui.Context, now time.Time) {
+	day := fmt.Sprintf("%d", now.Day())
 	ui.Box(c).Size(20, 20).Children(func() {
 		ui.Icon(c, IconNavCal).FontSize(20).TextColor(pal(c).TextSecondary)
 		ui.Text(c, day).FontSize(9).FontWeight(700).TextColor(pal(c).TextSecondary).

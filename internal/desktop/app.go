@@ -171,6 +171,13 @@ func New(opts Options) (*App, error) {
 		return chatID, nil
 	})
 	shell.SetContactsService(contactService)
+	if err := shell.SetCalendarService(&desktopCalendarGateway{inner: gateway}); err != nil {
+		_ = controller.Close()
+		if ownsStore {
+			_ = messageStore.Close()
+		}
+		return nil, fmt.Errorf("initialize calendar service: %w", err)
+	}
 	mediaDir := opts.MediaDir
 	if mediaDir == "" {
 		mediaDir, err = mygo.App.Path(mygo.PathCache)

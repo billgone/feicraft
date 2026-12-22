@@ -134,9 +134,11 @@ func TestIter006NavCalendarShowsToday(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Controller().Close()
+	fixed := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return fixed }
 	tester := newIter006Tester(t, a)
 	tester.Frame()
-	want := fmt.Sprintf("%d", time.Now().Day())
+	want := fmt.Sprintf("%d", fixed.Day())
 	if !tester.HasText(want) {
 		t.Fatalf("日历图标缺少当天日期 %s: %v", want, tester.Texts())
 	}

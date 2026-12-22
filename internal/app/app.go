@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qiangyt/FeiCraft/internal/calendar"
 	"github.com/qiangyt/FeiCraft/internal/media"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/notify"
@@ -159,6 +160,7 @@ type nativeSection int
 const (
 	sectionChats nativeSection = iota
 	sectionContacts
+	sectionCalendar
 	sectionSearch
 	sectionModules
 )
@@ -174,10 +176,11 @@ type Wave3MediaOptions struct {
 
 // Wave3Options 将 Wave 3 组件挂载到原生壳；每个边界均可由桌面或测试注入。
 type Wave3Options struct {
-	Media         Wave3MediaOptions
-	SearchService SearchService
-	Session       func() model.SessionData
-	Modules       func(model.SessionData) (*webview.Manager, error)
+	Media           Wave3MediaOptions
+	SearchService   SearchService
+	CalendarService calendar.Reader
+	Session         func() model.SessionData
+	Modules         func(model.SessionData) (*webview.Manager, error)
 }
 
 // App is the native application shell. Its controller can run headlessly in tests.
@@ -189,8 +192,10 @@ type App struct {
 	messageActions messageActionsUIState
 	chatList       chatListState
 	contacts       *ContactsPane
+	calendar       *CalendarPane
 	searchPane     *SearchPane
 	modules        *WebViewShell
+	now            func() time.Time
 
 	waveMu      sync.Mutex
 	waveOptions Wave3Options
@@ -268,7 +273,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 		return nil, fmt.Errorf("application controller is required")
 	}
 	a := &App{
-		config: normalized, controller: controller, zoom: 1,
+		config: normalized, controller: controller, zoom: 1, now: time.Now,
 		navWidth: NavWidth, chatColumnWidth: ChatListWidth,
 	}
 	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))
@@ -401,6 +406,9 @@ func (a *App) ResetAccountState() {
 	if a.contacts != nil {
 		a.contacts.Reset()
 	}
+	if a.calendar != nil {
+		a.calendar.Reset()
+	}
 	a.headerMoreOpen = false
 }
 
@@ -418,6 +426,24 @@ func (a *App) resetAccountScopedState(signedIn bool) {
 	if changed {
 		a.ResetAccountState()
 	}
+}
+
+// SetCalendarService 挂载原生日历窗格；nil 时保持日历入口关闭。
+func (a *App) SetCalendarService(service calendar.Reader) error {
+	if service == nil {
+		return fmt.Errorf("日历服务未配置")
+	}
+	now := a.now
+	if now == nil {
+		now = time.Now
+	}
+	pane, err := NewCalendarPane(service, CalendarPaneOptions{Now: now, Location: time.Local})
+	if err != nil {
+		return err
+	}
+	pane.SetChangeHandler(a.invalidateWindow)
+	a.calendar = pane
+	return nil
 }
 
 // SetContactsService 挂载原生通讯录窗格；nil 时保留聊天主视图。
@@ -625,6 +651,11 @@ func (a *App) ConfigureWave3(options Wave3Options) error {
 		}
 		a.searchPane = pane
 	}
+	if options.CalendarService != nil {
+		if err := a.SetCalendarService(options.CalendarService); err != nil {
+			return err
+		}
+	}
 	if options.Modules != nil {
 		shell := newWebViewShell(nil, func() { a.selectSection(sectionChats) })
 		shell.SetRefreshHandler(func() { a.invalidateWindow() })
@@ -752,6 +783,9 @@ func (a *App) selectSection(section nativeSection) {
 	a.stateMu.Unlock()
 	if section == sectionModules {
 		_ = a.ensureModules()
+	}
+	if section == sectionCalendar && a.calendar != nil {
+		a.calendar.Load()
 	}
 	a.invalidateWindow()
 }
@@ -1132,6 +1166,12 @@ func (a *App) viewDetail(c *ui.Context, state nativeState) {
 				contactsPane.View(c)
 			} else {
 				a.detailPlaceholder(c, "通讯录服务未配置")
+			}
+		case sectionCalendar:
+			if a.calendar != nil {
+				a.calendar.View(c)
+			} else {
+				a.detailPlaceholder(c, "日历服务未配置")
 			}
 		case sectionSearch:
 			if searchPane != nil {
