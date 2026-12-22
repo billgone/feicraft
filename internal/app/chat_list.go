@@ -147,6 +147,20 @@ func groupCounts(chats []uimodel.ChatEntry) map[groupFilterKind]int {
 	return counts
 }
 
+// GroupPanelAnimDuration 是分组面板收展动画时长（iter-017 复验 D1）。官方
+// 为滑动渐变过渡；时长与 EaseOut 曲线为推断设计（对齐 MyGo collapsible
+// 披露动画量级），待真机录屏校准。ReduceMotion/DisableAnimations 时 vendor
+// 即达，不播放动画。
+const GroupPanelAnimDuration = 180 * time.Millisecond
+
+// groupPanelOpenTarget 把面板展开态布尔映射为 Animate 目标值（1 展开/0 收起）。
+func groupPanelOpenTarget(open bool) float32 {
+	if open {
+		return 1
+	}
+	return 0
+}
+
 // groupEntry 是分组面板的一枚条目（顺序固定，需求 R3、设计 §8）。
 type groupEntry struct {
 	kind groupFilterKind

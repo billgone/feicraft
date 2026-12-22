@@ -209,6 +209,10 @@ type App struct {
 	groupPanelOpen bool
 	groupFilter    groupFilterKind
 	groupTagsOpen  bool
+	// groupPanelApplied 是已计入 chatColumnWidth 的面板宽（复验 D1：随收展
+	// 动画逐帧推进，展开收尾为 GroupPanelWidth、收起收尾为 0，见
+	// viewChatColumn 的逐帧增量回写）。
+	groupPanelApplied float32
 
 	// navWidth/chatColumnWidth 是两条分隔线拖动后的列宽，仅视图线程读写。
 	// chatColumnWidth 是会话窗格列宽（iter-017 起无固定图标栏；面板展开时
@@ -866,7 +870,7 @@ func (a *App) view(c *ui.Context) {
 				}, func() {
 					if inChats {
 						ui.Split(c, &a.chatColumnWidth, func() {
-							a.viewChatColumn(c, state, a.chatColumnWidth)
+							a.viewChatColumn(c, state)
 						}, func() {
 							a.viewDetail(c, state)
 						}).Fill().SplitGap(0).
@@ -914,25 +918,39 @@ func (a *App) currentSection() nativeSection {
 	return a.section
 }
 
-// viewChatColumn 渲染消息栏（iter-017）：可选分组面板（展开时占 178）+ 会话
-// 列表，列表吃剩余宽度。过滤只作用于列表可见副本（filterChats 纯函数，
-// Active 标记保留原会话，详情选择不受影响，需求 R6）。展开时列表宽不缩
-// （toggle 时已把聊天列加宽一个面板宽）；此处仅兜底直接状态翻转（如测试
-// 直写 groupPanelOpen）且窗口不足的场景：把聊天列提到面板+列表最小宽，
-// 窗口本身不足时由 Split 按窗口宽收敛，列表可低于下限不再保（设计 §6）。
-func (a *App) viewChatColumn(c *ui.Context, state nativeState, width float32) {
+// viewChatColumn 渲染消息栏（iter-017）：可选分组面板 + 会话列表，列表吃
+// 剩余宽度。过滤只作用于列表可见副本（filterChats 纯函数，Active 标记保留
+// 原会话，详情选择不受影响，需求 R6）。
+// 复验 D1（收展顺滑）：面板宽经 row.Animate 沿 EaseOut 在 0↔GroupPanelWidth
+// 间滑动过渡（官方为渐变滑动；时长/曲线为推断设计待真机校准），ReduceMotion
+// 或 DisableAnimations 时 vendor 即达。聊天列 Split 直接绑定 chatColumnWidth
+// （拖拽直写该字段），动画期间由本函数逐帧把面板宽增量计入 chatColumnWidth
+//（groupPanelApplied 记已计入部分，收尾恰为 ±GroupPanelWidth），故列表宽
+// chatColumnWidth−panelWidth 全程恒定（R2 列表宽不缩，随面板右移）。面板经
+// ClipX 裁剪揭示（vendor collapsible.Panel 同款）：外列随动画增宽、内列恒
+// 178 自左向右渐显。切出消息区后动画状态随节点销毁，回切后首次收展即达
+//——已知小限制（报告 iter-017 §9）。
+func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 	chats := filterChats(state.chats, a.groupFilter)
-	listWidth := width
-	if a.groupPanelOpen {
-		listWidth = width - GroupPanelWidth
-		if listWidth < ChatListMinWidth && a.chatColumnWidth < GroupPanelWidth+ChatListMinWidth {
-			a.chatColumnWidth = GroupPanelWidth + ChatListMinWidth
-			listWidth = ChatListMinWidth
-		}
+	row := ui.Row(c).FillHeight().Shrink(0).Gap(0)
+	panelWidth := row.Animate("group-panel-width", groupPanelOpenTarget(a.groupPanelOpen), GroupPanelAnimDuration) * float32(GroupPanelWidth)
+	if delta := panelWidth - a.groupPanelApplied; delta != 0 {
+		a.chatColumnWidth += delta
+		a.groupPanelApplied = panelWidth
 	}
-	ui.Row(c).Width(width).FillHeight().Shrink(0).Gap(0).Children(func() {
-		if a.groupPanelOpen {
-			a.viewGroupPanel(c, chats)
+	listWidth := a.chatColumnWidth - panelWidth
+	if listWidth < float32(ChatListMinWidth) && a.chatColumnWidth < panelWidth+float32(ChatListMinWidth) {
+		// 窗口不足兜底（原 iter-017 语义）：把聊天列提到面板+列表最小宽；
+		// 窗口本身不足时由 Split 按窗口宽收敛，列表可低于下限不再保（§6）。
+		a.chatColumnWidth = panelWidth + float32(ChatListMinWidth)
+		listWidth = float32(ChatListMinWidth)
+	}
+	row.Width(a.chatColumnWidth).Children(func() {
+		if a.groupPanelOpen || panelWidth > 0 {
+			clip := ui.Column(c).Width(panelWidth).FillHeight().Shrink(0).ClipX()
+			clip.Children(func() {
+				a.viewGroupPanel(c, chats)
+			})
 		}
 		a.chatList.ToggleOpen = a.groupPanelOpen
 		a.chatList.OnTogglePanel = a.toggleGroupPanel
@@ -941,18 +959,12 @@ func (a *App) viewChatColumn(c *ui.Context, state nativeState, width float32) {
 }
 
 // toggleGroupPanel 切换分组面板展开/收起（iter-017 内存态，需求 R8）。
-// 展开时列表宽不缩（R2）：聊天列加宽一个面板宽（下限=面板+列表最小宽），
-// 窗口不足的部分由 Split 收敛（列表最多压至 280）；收起时对称还原。
+// 复验 D1：宽度增减由 viewChatColumn 的动画逐帧计入 chatColumnWidth（列表
+// 宽全程恒定），此处只翻布尔；ReduceMotion/禁用动画时 vendor 即达（等效旧
+// 瞬时 ±178 路径，ReduceMotion 下的既有 E2E 行为不变）。
 func (a *App) toggleGroupPanel() {
 	a.groupPanelOpen = !a.groupPanelOpen
-	if a.groupPanelOpen {
-		a.chatColumnWidth += GroupPanelWidth
-		if minHeight := float32(GroupPanelWidth + ChatListMinWidth); a.chatColumnWidth < minHeight {
-			a.chatColumnWidth = minHeight
-		}
-	} else if a.chatColumnWidth > float32(GroupPanelWidth+ChatListMinWidth) {
-		a.chatColumnWidth -= GroupPanelWidth
-	}
+	a.invalidateWindow()
 }
 
 // Zoom 返回当前整体缩放（1 为 100%）；并发安全。

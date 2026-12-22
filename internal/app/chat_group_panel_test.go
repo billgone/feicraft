@@ -39,17 +39,20 @@ func (c *groupPanelClient) PullChats(_ context.Context, ids []string) ([]coremod
 }
 
 // newGroupPanelTester 构造挂载生产主视图的 headless 测试窗（1280×800）。
-func newGroupPanelTester(t *testing.T, a *App) *ui.Tester {
+// reduceMotion 缺省真（既有 E2E 均为即达路径）；复验 D1 动画测试传 false
+// 沿 Advance 逐帧驱动真实缓动。
+func newGroupPanelTester(t *testing.T, a *App, reduceMotion ...bool) *ui.Tester {
 	t.Helper()
+	reduce := len(reduceMotion) == 0 || reduceMotion[0]
 	return ui.NewTesterWith(a.NativeView(), 1280, 800, ui.TesterOptions{
 		Dark:        true,
 		Now:         groupPanelNow,
-		Preferences: ui.Preferences{ReduceMotion: true},
+		Preferences: ui.Preferences{ReduceMotion: reduce},
 	})
 }
 
 // newGroupPanelApp 构造已注入分组夹具的生产 App（含控制器与测试窗）。
-func newGroupPanelApp(t *testing.T) (*App, *uimodel.Controller, *ui.Tester) {
+func newGroupPanelApp(t *testing.T, reduceMotion ...bool) (*App, *uimodel.Controller, *ui.Tester) {
 	t.Helper()
 	client := &groupPanelClient{messageListClient: messageListClient{
 		messages: make(chan coremodel.Message, 8), state: coremodel.Disconnected,
@@ -68,7 +71,7 @@ func newGroupPanelApp(t *testing.T) (*App, *uimodel.Controller, *ui.Tester) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tester := newGroupPanelTester(t, a)
+	tester := newGroupPanelTester(t, a, reduceMotion...)
 	// 连接后经生产消息通道注入夹具：戊聊最先到达成为活动会话（已读）。
 	client.state = coremodel.Connected
 	if err := tester.Click("连接"); err != nil {
@@ -430,5 +433,137 @@ func TestChatColumnNoRail(t *testing.T) {
 	rowRestored, ok := tester.Find("甲群")
 	if !ok || rowRestored.X != rowCollapsed.X {
 		t.Fatalf("收起后会话行未复原: %+v vs %+v", rowRestored, rowCollapsed)
+	}
+}
+
+// TestGroupPanelSlideAnimation（iter-017 复验 D1）：收起/展开为宽度滑动
+// 过渡而非瞬跳——ReduceMotion 关闭（真实缓动）+ Advance 逐帧驱动：
+// 点击同帧列表不动（动画刚起步）；随后单调增宽、列表恒宽右移
+//（chatColumnWidth − groupPanelApplied == ChatListWidth 不变量，R2）；
+// 越过时长后收尾恰 +GroupPanelWidth；收起对称回退且复原；展开途中反向
+// 点击收起，过渡从当前宽度接续（vendor 中途换向）不瞬跳。
+func TestGroupPanelSlideAnimation(t *testing.T) {
+	a, _, tester := newGroupPanelApp(t, false)
+	tester.Frame()
+	collapsed, ok := tester.Find("甲群")
+	if !ok {
+		t.Fatalf("收起态列表缺少甲群: %v", tester.Texts())
+	}
+	if a.chatColumnWidth != float32(ChatListWidth) || a.groupPanelApplied != 0 {
+		t.Fatalf("收起态基线：chatColumnWidth=%.1f groupPanelApplied=%.1f", a.chatColumnWidth, a.groupPanelApplied)
+	}
+	// 展开：点击同帧动画刚起步（面板宽 ≈0），列表不瞬跳、聊天列不瞬增。
+	if err := tester.Click("分组切换"); err != nil {
+		t.Fatalf("点击分组切换失败: %v", err)
+	}
+	tester.Frame()
+	if !a.groupPanelOpen {
+		t.Fatal("点击后面板未展开")
+	}
+	sameFrame, _ := tester.Find("甲群")
+	if sameFrame.X != collapsed.X {
+		t.Fatalf("点击同帧列表就位瞬跳：%.1f → %.1f", collapsed.X, sameFrame.X)
+	}
+	if a.chatColumnWidth != float32(ChatListWidth) {
+		t.Fatalf("点击同帧聊天列就应增宽：%.1f", a.chatColumnWidth)
+	}
+	// 展开即渲染（裁剪揭示）：条目立即可访问。
+	if _, ok := panelRegionNode(t, tester, "消息 4"); !ok {
+		t.Fatalf("展开后面板条目应立即在无障碍树中: %v", tester.Texts())
+	}
+	// 逐帧推进（每步 40ms，共 6 步 > 时长）：单调增宽、列表恒宽、行持续右移。
+	prevW, prevX := a.chatColumnWidth, sameFrame.X
+	for step := 0; step < 6; step++ {
+		tester.Advance(40 * time.Millisecond)
+		w := a.chatColumnWidth
+		if w < prevW {
+			t.Fatalf("第 %d 步动画宽度回退：%.1f < %.1f", step, w, prevW)
+		}
+		if inv := a.chatColumnWidth - a.groupPanelApplied; inv < float32(ChatListWidth)-0.01 || inv > float32(ChatListWidth)+0.01 {
+			t.Fatalf("第 %d 步列表恒宽不变量破坏：%.1f（面板宽 %.1f）", step, inv, a.groupPanelApplied)
+		}
+		x, ok := tester.Find("甲群")
+		if !ok {
+			t.Fatal("动画帧列表缺少甲群")
+		}
+		if x.X < prevX {
+			t.Fatalf("第 %d 步会话行左移：%.1f < %.1f", step, x.X, prevX)
+		}
+		prevW, prevX = w, x.X
+	}
+	// 收尾：恰 +GroupPanelWidth；列表恒宽（行恰右移面板宽）。
+	if d := a.chatColumnWidth - float32(ChatListWidth+GroupPanelWidth); d < -0.01 || d > 0.01 {
+		t.Fatalf("展开收尾聊天列宽 = %.1f，期望 %d", a.chatColumnWidth, ChatListWidth+GroupPanelWidth)
+	}
+	if a.groupPanelApplied != float32(GroupPanelWidth) {
+		t.Fatalf("展开收尾 groupPanelApplied = %.1f，期望 %d", a.groupPanelApplied, GroupPanelWidth)
+	}
+	expanded, _ := tester.Find("甲群")
+	if d := expanded.X - collapsed.X - float32(GroupPanelWidth); d < -0.5 || d > 0.5 {
+		t.Fatalf("展开收尾会话行右移 = %.1f，期望恰面板宽 %d", expanded.X-collapsed.X, GroupPanelWidth)
+	}
+	// 收起：点击同帧仍满宽（动画起步），逐帧单调递减、列表恒宽，越过时长复原。
+	if err := tester.Click("收起分组"); err != nil {
+		t.Fatalf("点击收起分组失败: %v", err)
+	}
+	tester.Frame()
+	if a.groupPanelOpen {
+		t.Fatal("收起点击后仍展开")
+	}
+	if d := a.chatColumnWidth - float32(ChatListWidth+GroupPanelWidth); d < -0.01 || d > 0.01 {
+		t.Fatalf("收起点击同帧聊天列不应瞬减：%.3f", a.chatColumnWidth)
+	}
+	prevW, prevX = a.chatColumnWidth, expanded.X
+	for step := 0; step < 6; step++ {
+		tester.Advance(40 * time.Millisecond)
+		w := a.chatColumnWidth
+		if w > prevW {
+			t.Fatalf("收起第 %d 步动画宽度回增：%.1f > %.1f", step, w, prevW)
+		}
+		if inv := a.chatColumnWidth - a.groupPanelApplied; inv < float32(ChatListWidth)-0.01 || inv > float32(ChatListWidth)+0.01 {
+			t.Fatalf("收起第 %d 步列表恒宽不变量破坏：%.1f（面板宽 %.1f）", step, inv, a.groupPanelApplied)
+		}
+		x, ok := tester.Find("甲群")
+		if !ok {
+			t.Fatal("收起动画帧列表缺少甲群")
+		}
+		if x.X > prevX {
+			t.Fatalf("收起第 %d 步会话行右移：%.1f > %.1f", step, x.X, prevX)
+		}
+		prevW, prevX = w, x.X
+	}
+	if d := a.chatColumnWidth - float32(ChatListWidth); d < -0.01 || d > 0.01 {
+		t.Fatalf("收起复原聊天列宽 = %.1f，期望 %d", a.chatColumnWidth, ChatListWidth)
+	}
+	if a.groupPanelApplied != 0 {
+		t.Fatalf("收起复原 groupPanelApplied = %.1f，期望 0", a.groupPanelApplied)
+	}
+	if _, ok := panelRegionNode(t, tester, "消息 4"); ok {
+		t.Fatal("收起复原后面板条目不应残留")
+	}
+	restored, _ := tester.Find("甲群")
+	if restored.X != collapsed.X {
+		t.Fatalf("收起复原后会话行未回到原位: %.1f vs %.1f", restored.X, collapsed.X)
+	}
+	// 展开途中反向：部分推进后点收起，过渡从当前宽度接续且最终复原。
+	if err := tester.Click("分组切换"); err != nil {
+		t.Fatalf("再次展开失败: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(80 * time.Millisecond)
+	midW := a.chatColumnWidth
+	if midW <= float32(ChatListWidth) || midW >= float32(ChatListWidth+GroupPanelWidth) {
+		t.Fatalf("二次展开应处于中间宽度：%.1f", midW)
+	}
+	if err := tester.Click("收起分组"); err != nil {
+		t.Fatalf("中途收起失败: %v", err)
+	}
+	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
+	if d := a.chatColumnWidth - float32(ChatListWidth); d < -0.01 || d > 0.01 {
+		t.Fatalf("中途反向收起未复原：%.1f", a.chatColumnWidth)
+	}
+	if a.groupPanelApplied != 0 {
+		t.Fatalf("中途反向收起 groupPanelApplied = %.1f，期望 0", a.groupPanelApplied)
 	}
 }
