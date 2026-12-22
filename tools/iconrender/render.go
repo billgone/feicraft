@@ -636,19 +636,20 @@ func (r *renderer) renderTile(key frameKey, mode string) (*image.NRGBA, error) {
 	return premulToNRGBA(canvas), nil
 }
 
-// renderForeground 把标记缩放到画布 80% 并居中（偶数居中调整，避免半像素偏移）。
+// renderForeground 把标记缩放到画布 64% 并居中（保证 1.48× 满幅标识落在
+// Android 自适应 66/108dp 安全圆内；偶数居中调整，避免半像素偏移）。
 func (r *renderer) renderForeground(key frameKey) (*image.NRGBA, error) {
 	svg, err := r.loadSVG(key.svg, false)
 	if err != nil {
 		return nil, err
 	}
 	short := minInt(key.width, key.height)
-	inner := int(math.Round(0.8 * float64(short)))
+	inner := int(math.Round(0.64 * float64(short)))
 	if inner < 1 {
 		inner = 1
 	}
 	if inner < short && (short-inner)%2 != 0 {
-		target := 0.8 * float64(short)
+		target := 0.64 * float64(short)
 		lower, upper := inner-1, inner+1
 		if lower < 1 {
 			inner = upper

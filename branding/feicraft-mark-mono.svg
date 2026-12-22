@@ -1,9 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <path d="M724 259 A330 330 0 1 0 724 765" fill="none" stroke="currentColor" stroke-width="36" stroke-linecap="round"/>
-  <g transform="translate(72 72) scale(0.86)" fill="currentColor">
-    <polygon points="880,300 150,380 360,520"/>
-    <polygon points="880,300 265,745 360,520"/>
-    <polygon points="460,482 285,255 354,528"/>
+  <g transform="translate(-245.76 -245.76) scale(1.48)">
+    <circle cx="512" cy="512" r="330" fill="currentColor"/>
+    <g transform="translate(72 72) scale(0.86)" fill="currentColor">
+      <polygon points="880,300 150,380 360,520"/>
+      <polygon points="880,300 265,745 360,520"/>
+      <polygon points="460,482 285,255 354,528"/>
+    </g>
+    <circle cx="812" cy="556" r="22" fill="currentColor"/>
   </g>
-  <circle cx="812" cy="556" r="22" fill="currentColor"/>
 </svg>

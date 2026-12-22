@@ -109,7 +109,7 @@ README_CONTENT = """# FeiCraft 品牌图标导出物
 
 ## 真源
 
-- `branding/feicraft-icon.svg`：透明底主标识（暖橙圆弧 + 蓝紫折纸飞机 + 白色外框与垂尾 + 琥珀点）
+- `branding/feicraft-icon.svg`：透明底主标识（纯橙填充圆 + 蓝紫折纸飞机 + 白色外框与垂尾 + 琥珀点；整体 1.48× 撑满画布）
 - `branding/feicraft-mark.svg`：透明底完整标识（用于 Android 自适应前景与宽幅标记）
 - `branding/feicraft-background.svg`：纯色底板 `#F2F5FA`（用于不透明平台与圆角/圆形底板）
 - `branding/feicraft-mark-mono.svg`：`currentColor` 单色标识
@@ -148,7 +148,8 @@ python -I scripts/render_logo_candidates.py --check
   统一使用 `#F2F5FA` 824/1024 内容网格、圆角半径 186 与柔和投影。
 - iOS：`ios/AppIcon.appiconset/` 全套不透明 `#F2F5FA` 全幅合成 PNG 与 `Contents.json`。
 - Android：`android/res/mipmap-<density>/` 的 legacy 圆角/圆形底板图标、自适应前景
-  （透明底完整标识 80% 居中）与 `#F2F5FA` 背景；`mipmap-anydpi-v26/` 提供自适应图标 XML。
+  （透明底完整标识 64% 居中，落入 66/108dp 安全圆）与 `#F2F5FA` 背景；
+  `mipmap-anydpi-v26/` 提供自适应图标 XML。
 - Linux：`linux/hicolor/<N>x<N>/apps/feicraft.png`（透明底主标识）。
 - Web：`web/` 下的 favicon.ico/PNG（透明底）、apple-touch-icon 与 android-chrome
   （`#F2F5FA` 不透明全幅）、`site.webmanifest` 与 `mask-icon.svg`（单色）。

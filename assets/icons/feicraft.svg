@@ -5,17 +5,19 @@
       <stop offset="1" stop-color="#3370FF"/>
     </linearGradient>
   </defs>
-  <path d="M724 259 A330 330 0 1 0 724 765" fill="none" stroke="#FF9F43" stroke-width="36" stroke-linecap="round"/>
-  <g transform="translate(72 72) scale(0.86)">
-    <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="28" stroke-linejoin="round">
-      <polygon points="880,300 150,380 360,520"/>
-      <polygon points="880,300 265,745 360,520"/>
-      <polygon points="460,482 285,255 354,528"/>
+  <g transform="translate(-245.76 -245.76) scale(1.48)">
+    <circle cx="512" cy="512" r="330" fill="#FF9F43"/>
+    <g transform="translate(72 72) scale(0.86)">
+      <g fill="#FFFFFF" stroke="#FFFFFF" stroke-width="28" stroke-linejoin="round">
+        <polygon points="880,300 150,380 360,520"/>
+        <polygon points="880,300 265,745 360,520"/>
+        <polygon points="460,482 285,255 354,528"/>
+      </g>
+      <polygon points="880,300 150,380 360,520" fill="url(#gu)"/>
+      <polygon points="880,300 265,745 360,520" fill="#4B32D9"/>
+      <polygon points="460,482 285,255 354,528" fill="#4B32D9"/>
+      <path d="M880 300 L360 520" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round"/>
     </g>
-    <polygon points="880,300 150,380 360,520" fill="url(#gu)"/>
-    <polygon points="880,300 265,745 360,520" fill="#4B32D9"/>
-    <polygon points="460,482 285,255 354,528" fill="#4B32D9"/>
-    <path d="M880 300 L360 520" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="812" cy="556" r="22" fill="#FFB020"/>
   </g>
-  <circle cx="812" cy="556" r="22" fill="#FFB020"/>
 </svg>
