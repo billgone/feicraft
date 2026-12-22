@@ -533,6 +533,9 @@ func (a *App) restore() {
 			// Restore records the signed-out state; raw errors may include vault details.
 			return
 		}
+		// 启动恢复会话成功后自动连接网关（官方行为）；此前缺失导致启动后
+		// 停留在离线旧消息，需手动点击“连接”。
+		a.autoConnect()
 	}()
 }
 
@@ -542,9 +545,28 @@ func (a *App) loginNow() {
 	}
 	go func() {
 		// The controller owns safe status updates; raw auth/vault errors are not displayed.
-		_ = a.login(context.Background())
+		if err := a.login(context.Background()); err != nil {
+			return
+		}
+		// 登录成功后自动连接，与官方客户端一致。
+		a.autoConnect()
 	}()
 }
+
+// autoConnect 在已登录且未连接/未在连接时触发连接。Controller.Connect 对
+// 重复调用幂等（Connected/Connecting 直接返回），此处只做快速前置判断。
+func (a *App) autoConnect() {
+	state := a.controller.State()
+	if state.SignedIn && state.Connection != model.Connected && state.Connection != model.Connecting {
+		a.connectNow()
+	}
+}
+
+// RestoreForTest 导出 restore 供外部测试包驱动启动恢复路径（headless）。
+func (a *App) RestoreForTest() { a.restore() }
+
+// LoginNowForTest 导出 loginNow 供外部测试包驱动登录路径（headless）。
+func (a *App) LoginNowForTest() { a.loginNow() }
 
 func (a *App) connectNow()    { go func() { _ = a.controller.Connect(context.Background()) }() }
 func (a *App) disconnectNow() { go func() { _ = a.controller.Disconnect() }() }
