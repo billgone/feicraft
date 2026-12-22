@@ -159,10 +159,11 @@ type SystemEvent struct {
 }
 
 // SystemValue 是系统消息模板变量的结构化值：CHATTER 型携带 chatter id 列表
-// 且实证 is_clickable=true，TEXT 型携带显示文本。
+// 且实证 is_clickable=true，TEXT 型携带显示文本；USER 型（typeNum=208
+// USER_LEAVE_CIRCLE 实证）携带用户 id 但无 is_clickable，不可点。
 type SystemValue struct {
-	Kind      string   `json:"kind,omitempty"` // CHATTER | TEXT（枚举名）
-	IDs       []string `json:"ids,omitempty"`  // CHATTER 的 chatter id
+	Kind      string   `json:"kind,omitempty"` // CHATTER | TEXT | USER（枚举名）
+	IDs       []string `json:"ids,omitempty"`  // CHATTER/USER 的 id 列表
 	Text      string   `json:"text,omitempty"` // TEXT 的文本
 	Clickable bool     `json:"clickable,omitempty"`
 }
