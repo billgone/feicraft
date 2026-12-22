@@ -1,0 +1,53 @@
+package feishu
+
+import (
+	"context"
+	"testing"
+
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	goproto "google.golang.org/protobuf/proto"
+)
+
+// 迭代 014 M1：cmd 46 资料投影扩展（Alias/Email/EnterpriseEmail/Description/
+// LeaderName）。直属上级取 Department[].DeptLeaders[] 中直属（LeaderType 判
+// 定）且内嵌 Leader 的姓名。
+func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: 46, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 46, message: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
+		"ou_full": {Id: goproto.String("ou_full"), Name: goproto.String("余强"),
+			Alias:           goproto.String("yuqiang"),
+			Email:           goproto.String("yuqiang@example.com"),
+			EnterpriseEmail: goproto.String("yuqiang@corp.example.com"),
+			Description:     goproto.String("平台研发"),
+			Department: []*pbentities.Department{{Id: goproto.String("dept"), Name: goproto.String("研发"), DeptLeaders: []*pbentities.DepartmentLeader{{
+				LeaderType: pbentities.LeaderType_MainLeader.Enum(), LeaderID: goproto.Int64(7),
+				Leader: &pbentities.Chatter{Id: goproto.String("ou_leader"), Name: goproto.String("王总监")},
+			}}}},
+		},
+		"ou_noemail": {Id: goproto.String("ou_noemail"), Name: goproto.String("无名"),
+			Department: []*pbentities.Department{{Id: goproto.String("dept2"), DeptLeaders: []*pbentities.DepartmentLeader{{
+				// 有直属记录但无内嵌 Leader：LeaderName 必须留空。
+				LeaderType: pbentities.LeaderType_MainLeader.Enum(), LeaderID: goproto.Int64(8),
+			}}}},
+		},
+	}}}})
+	profiles, err := client.PullChattersByIds(context.Background(), []string{"ou_full", "ou_noemail"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("资料数量 = %d, want 2", len(profiles))
+	}
+	full := profiles[0]
+	if full.Alias != "yuqiang" || full.Email != "yuqiang@example.com" ||
+		full.EnterpriseEmail != "yuqiang@corp.example.com" || full.Description != "平台研发" {
+		t.Fatalf("资料卡字段投影缺失: %+v", full)
+	}
+	if full.LeaderName != "王总监" {
+		t.Fatalf("直属上级姓名 = %q, want %q", full.LeaderName, "王总监")
+	}
+	// 无内嵌 Leader：直属上级留空（协议明确可为空，不算静默兜底）。
+	if profiles[1].LeaderName != "" {
+		t.Fatalf("无内嵌 Leader 时直属上级应留空: %q", profiles[1].LeaderName)
+	}
+}

@@ -61,6 +61,16 @@ const (
 	ColorTabFile  = "#FFB020" // 详情页签"文件"黄色文件夹小图标
 	ColorTabCloud = "#3370FF" // 详情页签"云文档"蓝色云朵小图标（品牌主色同族）
 
+	// 迭代 014 M3/M1：OK 回应橙色与成员资料卡底色。官方对 OK 回应渲染为橙
+	// 色艺术字（近品牌橙）；明色主题文字用深橙保证对比度，官方浅色表按
+	// "色相不换相"裁定回落官方黄橙族。资料卡底色为消息区之上的浮层卡：
+	// 暗/官方深取条底同族深灰，明/官方浅取白卡。
+	ColorReactionOK              = "#FFB020" // OK 回应橙色艺术字（暗/官方深）
+	ColorLightReactionOK         = "#B25E00" // OK 回应橙色（明色深橙，对白 4.67:1）
+	ColorOfficialLightReactionOK = "#D8A516" // OK 回应橙色（官方浅色，官方黄橙族）
+	ColorBgProfileCard           = "#1F1F1F" // 成员资料卡底（暗/官方深，浮层深灰卡）
+	ColorLightBgProfileCard      = "#FFFFFF" // 成员资料卡底（明/官方浅，白卡）
+
 	// 消息悬停覆盖层（官方截图主色统计实测；iter-008 自 hover_actions.go 收编）。
 	ColorHoverBar     = "#1C1C1C" // 工具条底
 	ColorHoverLine    = "#2E2E2E" // 工具条边框
@@ -246,6 +256,8 @@ type palette struct {
 	CodeKey         ui.Color
 	TabFile         ui.Color // 页签"文件"黄小图标（iter-009，双主题同值）
 	TabCloud        ui.Color // 页签"云文档"蓝小图标（iter-009，双主题同值）
+	ReactionOK      ui.Color // OK 回应橙色（迭代 014 M3）
+	BgProfileCard   ui.Color // 成员资料卡底色（迭代 014 M1）
 }
 
 // avatarPaletteFor 按帧首主题单选作者板（§10/§11 四表）：官方深/浅色单例
@@ -298,6 +310,8 @@ var darkPalette = palette{
 	CodeKey:         tokenColor(ColorCodeKey),
 	TabFile:         tokenColor(ColorTabFile),
 	TabCloud:        tokenColor(ColorTabCloud),
+	ReactionOK:      tokenColor(ColorReactionOK),
+	BgProfileCard:   tokenColor(ColorBgProfileCard),
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
@@ -340,6 +354,8 @@ var lightPalette = palette{
 	CodeKey:         tokenColor(ColorCodeKey),
 	TabFile:         tokenColor(ColorTabFile),
 	TabCloud:        tokenColor(ColorTabCloud),
+	ReactionOK:      tokenColor(ColorLightReactionOK),
+	BgProfileCard:   tokenColor(ColorLightBgProfileCard),
 }
 
 // officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
@@ -384,6 +400,8 @@ var officialPalette = palette{
 	CodeKey:         tokenColor(ColorOfficialCodeKey),
 	TabFile:         tokenColor(ColorOfficialTabFile),
 	TabCloud:        tokenColor(ColorTabCloud),
+	ReactionOK:      tokenColor(ColorReactionOK),
+	BgProfileCard:   tokenColor(ColorBgProfileCard),
 }
 
 // officialLightPalette 官方浅色令牌表（iter-008 §11 第五主题，推断设计待
@@ -430,6 +448,8 @@ var officialLightPalette = palette{
 	CodeKey:         tokenColor(ColorOfficialCodeKey),
 	TabFile:         tokenColor(ColorOfficialTabFile),
 	TabCloud:        tokenColor(ColorTabCloud),
+	ReactionOK:      tokenColor(ColorOfficialLightReactionOK),
+	BgProfileCard:   tokenColor(ColorLightBgProfileCard),
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即

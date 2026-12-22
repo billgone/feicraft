@@ -1804,6 +1804,15 @@ func TestMessageActionsFakeGatewayE2E(t *testing.T) {
 	}
 
 	gatewayActionsHover(t, tester, "网关动作文本")
+	// 迭代 014 M2 起回应 pill 内嵌气泡、气泡变高，悬停工具条（窗口覆盖层）
+	// 的按钮命中以"指针已进入按钮"的帧为准——与真实用户指针轨迹一致：
+	// 指针先移动到目标格（悬停建立）再点击。
+	if rect, ok := tester.Find("引用"); !ok {
+		t.Fatal("引用格未渲染")
+	} else {
+		tester.Move(rect.X+rect.W/2, rect.Y+rect.H/2)
+		tester.Frame()
+	}
 	if err := tester.Click("引用"); err != nil {
 		t.Fatal(err)
 	}

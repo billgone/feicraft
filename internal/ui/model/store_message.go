@@ -19,6 +19,8 @@ type storedMessageContent struct {
 	Reactions         []coremodel.MessageReaction `json:"reactions,omitempty"`
 	SelfReactionTypes []string                    `json:"self_reaction_types,omitempty"`
 	ReactionsKnown    bool                        `json:"reactions_known,omitempty"`
+	// Mentions 是富文本 @提及段（迭代 014 M1）；旧消息无该字段回退空。
+	Mentions []coremodel.Mention `json:"mentions,omitempty"`
 }
 
 // storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
@@ -37,6 +39,7 @@ func messageToStore(accountID string, message coremodel.Message, origin string, 
 		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
+		Mentions: message.Mentions,
 	})
 	if err != nil {
 		return store.Message{}, fmt.Errorf("编码消息内容失败: %w", err)
@@ -80,6 +83,7 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		message.Reactions = content.Reactions
 		message.SelfReactionTypes = content.SelfReactionTypes
 		message.ReactionsKnown = content.ReactionsKnown
+		message.Mentions = content.Mentions
 	}
 	if row.MediaJSON != "" {
 		var media storedMessageMedia

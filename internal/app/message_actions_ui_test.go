@@ -224,18 +224,17 @@ func TestMessageActionsToolbarAccessibleRefreshAndOffline(t *testing.T) {
 	}
 }
 
+// TestMessageActionsReactionPillTooltipAndStableGeometry 迭代 014 M2 起
+// pill 内嵌文本气泡尾部（官方形态），气泡高度随回应自然增长——旧的"回应
+// 变更不得推动下一条"断言随官方形态废止；本测试保留 pill 成员摘要与完整
+// 成员 tooltip 断言。
 func TestMessageActionsReactionPillTooltipAndStableGeometry(t *testing.T) {
 	messages := []coremodel.Message{{ID: "om_1", SenderID: "ou_a", SenderName: "张三", Text: "第一条"}, {ID: "om_2", SenderID: "ou_b", SenderName: "李四", Text: "下一条"}}
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480, ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	before, _ := tester.Find("下一条")
 	state.reactions = map[string][]messageReaction{"om_1": {{emoji: "👍", count: 2, names: "李四、你", userIDs: []string{"ou_b", "ou_me"}, self: true}}}
 	tester.Frame()
-	after, _ := tester.Find("下一条")
-	if before != after {
-		t.Fatalf("新增回应 pill 不得推动下一条: 前=%+v 后=%+v", before, after)
-	}
 	if !tester.HasText("李四、你") {
 		t.Fatalf("pill 缺少成员摘要: %v", tester.Texts())
 	}
@@ -244,18 +243,6 @@ func TestMessageActionsReactionPillTooltipAndStableGeometry(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("成员：李四、你") {
 		t.Fatalf("pill tooltip 缺少完整成员名: %v", tester.Texts())
-	}
-	state.reactions["om_1"][0].count = 3
-	state.reactions["om_1"][0].names = "李四、你、王五"
-	state.reactions["om_1"][0].userIDs = []string{"ou_b", "ou_me", "ou_c"}
-	tester.Frame()
-	if got, _ := tester.Find("下一条"); got != before {
-		t.Fatalf("回应变更后下一条仍不得位移: %+v", got)
-	}
-	state.reactions["om_1"] = nil
-	tester.Frame()
-	if got, _ := tester.Find("下一条"); got != before {
-		t.Fatalf("撤销回应后下一条仍不得位移: %+v", got)
 	}
 }
 

@@ -301,13 +301,25 @@ func avatarBoxWithURL(c *ui.Context, loader *avatarLoader, accountID, name, rawU
 		radius = size / 2
 	}
 	if source := loader.source(accountID, rawURL, c.Invalidate); source != nil {
-		ui.Box(c).Size(size, size).Radius(radius).Clip().Shrink(0).Role(ui.RoleImage).Label(name).Children(func() {
+		ui.Box(c).Size(size, size).Radius(radius).Clip().Shrink(0).Role(ui.RoleImage).Label(avatarAccessibleName(name)).Children(func() {
 			ui.Image(c, source).Fit(ui.Cover).Fill()
 		})
 		return
 	}
-	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(c, name)).Center().Shrink(0).Children(func() {
+	// 首字回退分支同样带 RoleImage + 标签：头像区无论是否有真实图片，无障碍
+	// 树与几何断言都以同一身份可访问（迭代 014 M2）。标签带"的头像"后缀与
+	// 发送者名文本区分（无障碍惯例，且不干扰按名字计数的既有断言）。
+	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(c, name)).Center().Shrink(0).
+		Role(ui.RoleImage).Label(avatarAccessibleName(name)).Children(func() {
 		ui.Text(c, avatarInitialWithFallback(name, "友")).FontSize(size * 0.42).FontWeight(600).
 			TextColor(ui.RGB(255, 255, 255)).SingleLine()
 	})
+}
+
+// avatarAccessibleName 头像的无障碍名："X的头像"；空名回退"头像"。
+func avatarAccessibleName(name string) string {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		return trimmed + "的头像"
+	}
+	return "头像"
 }

@@ -259,6 +259,20 @@ func (p *ContactsPane) StartP2PChat() {
 	}()
 }
 
+// StartP2PChatWith 按用户 ID 复用通讯录服务的 CreateP2PChat 回调发起私聊
+// （迭代 014 M1 资料卡"消息"按钮路径）。错误返回给调用方显式暴露
+// （AGENTS.md #19 禁止静默兜底），不写入窗格状态。
+func (p *ContactsPane) StartP2PChatWith(userID string) (string, error) {
+	if p == nil || p.service == nil {
+		return "", errors.New("联系人服务未挂载")
+	}
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return "", errors.New("成员 ID 为空")
+	}
+	return p.service.StartP2PChat(context.Background(), id)
+}
+
 func (p *ContactsPane) selectPerson(person contacts.Person) {
 	p.mu.Lock()
 	p.detail = person

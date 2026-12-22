@@ -301,7 +301,11 @@ type Controller struct {
 	// 允许下一个触发点（再次选中、下一轮补收）重试（F1）。随会话注册表
 	// 重置清空。
 	memberAttempts map[string]struct{}
-	consuming      map[Client]struct{}
+	// profileFailures 记录资料卡显式失败态（迭代 014 M1）：EnsureProfile
+	// 解析失败或无解析能力时置位，ProfileFailure 供资料卡渲染可见错误态。
+	// 禁止静默兜底（AGENTS.md #19）：解析失败不得伪装成"查不到资料"。
+	profileFailures map[string]bool
+	consuming       map[Client]struct{}
 	// reactionBusy/forwardBusy 按消息 ID 共享单飞；reactionUpdateMu 串行化落库与提交。
 	reactionBusy         map[string]bool
 	forwardBusy          map[string]bool
@@ -325,6 +329,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		resolvedProfiles:     map[string]feishu.Profile{},
 		resolving:            map[string]bool{},
 		memberAttempts:       map[string]struct{}{},
+		profileFailures:      map[string]bool{},
 		consuming:            map[Client]struct{}{},
 		reactionBusy:         map[string]bool{},
 		forwardBusy:          map[string]bool{},
@@ -1769,6 +1774,91 @@ func (c *Controller) scheduleSelfProfileLocked(client Client, accountID string, 
 		return
 	}
 	go c.resolveMemberNames(client, accountID, generation, ids, nil)
+}
+
+// ProfileOf 返回跨会话资料缓存中的成员资料（迭代 014 M1，资料卡数据源）。
+// 未命中返回 ok=false；解析失败不在这里伪装——失败态由 ProfileFailure 单独
+// 表达，避免"查不到"掩盖真实错误。
+func (c *Controller) ProfileOf(userID string) (feishu.Profile, bool) {
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return feishu.Profile{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	profile, ok := c.resolvedProfiles[id]
+	return profile, ok
+}
+
+// ProfileFailure 返回成员资料解析是否处于显式失败态（迭代 014 M1）。
+// 资料卡据此渲染可见的"资料加载失败"错误态；禁止静默降级为"无资料"。
+func (c *Controller) ProfileFailure(userID string) bool {
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.profileFailures[id]
+}
+
+// EnsureProfile 异步解析单个成员资料（迭代 014 M1，资料卡打开时调用一次）：
+// 复用 resolveMemberNames 的 cmd 46 批处理与防重标记；解析完成或失败后记录
+// 终态并触发变更回调。解析失败或当前无解析能力（未连接/客户端无 cmd 46）
+// 时置位显式失败态并记 Error 日志，由资料卡渲染可见错误态（AGENTS.md #19
+// 禁止静默兜底）。在途重复调用直接忽略（resolving 防重）。
+func (c *Controller) EnsureProfile(userID string) {
+	id := strings.TrimSpace(userID)
+	if id == "" {
+		return
+	}
+	c.mu.Lock()
+	client, generation, accountID := c.client, c.generation, c.accountID
+	_, inFlight := c.resolving[id]
+	// nil 接口类型断言安全返回 ok=false，无需特判 client == nil。
+	_, hasChatters := client.(ChattersClient)
+	c.mu.Unlock()
+	if client == nil || !hasChatters || inFlight || c.ctx.Err() != nil {
+		c.recordProfileFailure(id, "无可用解析通道")
+		return
+	}
+	c.mu.Lock()
+	_, attempted := c.memberAttempts[id]
+	c.resolving[id] = true
+	c.mu.Unlock()
+	go func() {
+		// resolving 防重标记无论成败都解除（resolveMemberNames 的 defer 也会
+		// 清理同批 id，这里兜住提前返回路径）。
+		defer func() {
+			c.mu.Lock()
+			delete(c.resolving, id)
+			c.mu.Unlock()
+		}()
+		// memberAttempts 已登记（此前批量解析成功覆盖）但资料仍缺失：
+		// cmd 46 未返回该成员（注销/不可见），直接记失败不再重复请求。
+		if attempted {
+			c.recordProfileFailure(id, "成员不可见或已注销")
+			return
+		}
+		c.resolveMemberNames(client, accountID, generation, []string{id}, nil)
+		if _, ok := c.ProfileOf(id); ok {
+			c.mu.Lock()
+			delete(c.profileFailures, id)
+			c.mu.Unlock()
+			c.changed()
+			return
+		}
+		c.recordProfileFailure(id, "cmd 46 未返回该成员")
+	}()
+}
+
+// recordProfileFailure 置位显式失败态并记 Error 日志（快速暴露，禁止静默）。
+func (c *Controller) recordProfileFailure(id, reason string) {
+	c.mu.Lock()
+	c.profileFailures[id] = true
+	c.mu.Unlock()
+	c.logger.Error("资料卡成员解析失败", "user_id", logging.RedactText(id), "reason", reason)
+	c.changed()
 }
 
 // p2pPeerIDForChat 返回单聊的对端用户 id：优先 cmd 64 的 owner_id，缺失时

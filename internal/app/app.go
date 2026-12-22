@@ -1051,6 +1051,24 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 	a.messageList.avatars = a.avatarLoader()
 	a.messageList.app = a
 	a.messageList.reactions = projectMessageReactions(state.activeReactions)
+	// 迭代 014 M1/M3：资料卡与发送者别名钩子每帧从控制器注入。
+	a.messageList.profileResolver = func(userID string) profileCardData {
+		profile, ok := a.controller.ProfileOf(userID)
+		if ok {
+			return profileCardData{found: true, name: profile.Name, avatarURL: profile.AvatarURL,
+				description: profile.Description, email: profileCardEmail(profile.Email, profile.EnterpriseEmail), leaderName: profile.LeaderName}
+		}
+		// 未命中时区分显式失败与加载中；失败态由控制器 EnsureProfile 记录。
+		return profileCardData{failed: a.controller.ProfileFailure(userID)}
+	}
+	a.messageList.ensureProfile = a.controller.EnsureProfile
+	a.messageList.startP2PChat = a.startP2PChatFromCard
+	a.messageList.senderAlias = func(senderID string) string {
+		if profile, ok := a.controller.ProfileOf(senderID); ok {
+			return strings.TrimSpace(profile.Alias)
+		}
+		return ""
+	}
 	entry, hasEntry := activeChatEntry(state)
 	ui.Column(c).Grow(1).FillHeight().Gap(0).Children(func() {
 		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟

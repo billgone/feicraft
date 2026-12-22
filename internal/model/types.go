@@ -118,6 +118,24 @@ type Message struct {
 	Reactions         []MessageReaction `json:"reactions,omitempty"`
 	SelfReactionTypes []string          `json:"self_reaction_types,omitempty"`
 	ReactionsKnown    bool              `json:"reaction_known,omitempty"`
+	// Mentions 是富文本 @提及段的轻量投影（迭代 014）：AT 元素展开为一段，
+	// 携带 AtProperty.UserId 与显示文本（属性 Content，含 "@"）。随消息
+	// content_json 持久化；旧消息无该字段时回退空。
+	Mentions []Mention `json:"mentions,omitempty"`
+}
+
+// Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询
+// 与资料卡打开），Text 是显示文本（"@名字"）。
+type Mention struct {
+	UserID string `json:"user_id"`
+	Text   string `json:"text"`
+}
+
+// Segment 是富文本解码的有序段：普通文本段（Mention=nil）或 AT 段。
+// decodeRichText 拼接全部段文本，与旧纯文本提取行为一致。
+type Segment struct {
+	Text    string
+	Mention *Mention
 }
 
 // Reaction 是单个回应类型的轻量投影；本轮 UI 仅把 OK 映射为 👍。

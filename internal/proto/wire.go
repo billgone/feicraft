@@ -426,6 +426,9 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 		return model.Message{}, false, err
 	}
 	out := model.Message{
+		// @提及段投影（迭代 014 M1）：push 与历史路径共用本入口，TEXT 与
+		// POST 的富文本 AT 元素在这里展开为 Mentions。
+		Mentions:  decodeMessageMentions(m),
 		ID:        m.GetId(),
 		ChatID:    m.GetChatId(),
 		SenderID:  m.GetFromId(),
@@ -502,6 +505,23 @@ func decodeMessageText(m *pbentities.Message) (string, error) {
 		// 未实现占位映射的类型（表情、合并转发、共享群等）一律按未知类型
 		// 占位，不误报为文本。
 		return placeholderUnkown, nil
+	}
+}
+
+// decodeMessageMentions 按消息类型提取 @提及段：TEXT 走 TextContent 富文本，
+// POST 走 PostContent.rich_text；其余类型无 @提及投影。
+func decodeMessageMentions(m *pbentities.Message) []model.Mention {
+	switch m.GetType() {
+	case pbentities.Message_TEXT:
+		return decodeContentMentions(m.GetContent())
+	case pbentities.Message_POST:
+		var content pbentities.PostContent
+		if err := goproto.Unmarshal(m.GetContent(), &content); err != nil {
+			return nil
+		}
+		return mentionsOfSegments(decodeRichTextSegments(content.GetRichText()))
+	default:
+		return nil
 	}
 }
 
@@ -647,16 +667,27 @@ func decodeTextContent(b []byte) (string, error) {
 	return content.GetText(), nil
 }
 
-// decodeRichText 依照官方 schema 遍历富文本树：从 element_ids 根出发，
-// 按 child_ids 递归，取 TEXT/P 元素的 TextProperty.content、AT 元素的
-// AtProperty.content（@某人显示为属性内容）与 A 元素的 AnchorProperty.
-// content 拼接纯文本（属性定义见研究文档 §3.1）。
+// decodeRichText 依照官方 schema 遍历富文本树拼接纯文本：内部实现为
+// decodeRichTextSegments 的段拼接，行为与拆分前零变化（迭代 014 M1）。
 func decodeRichText(rich *pbentities.RichText) string {
-	if rich.GetInnerText() != "" {
-		return rich.GetInnerText()
+	var out strings.Builder
+	for _, segment := range decodeRichTextSegments(rich) {
+		out.WriteString(segment.Text)
+	}
+	return out.String()
+}
+
+// decodeRichTextSegments 依照官方 schema 遍历富文本树，产出有序段列表：
+// 从 element_ids 根出发，按 child_ids 递归，取 TEXT/P 元素的
+// TextProperty.content、AT 元素的 AtProperty（@某人显示为属性内容，携带
+// UserId 供资料卡查询）与 A 元素的 AnchorProperty.content（属性定义见研究
+// 文档 §3.1）。innerText 非空时整条消息按单一普通文本段返回。
+func decodeRichTextSegments(rich *pbentities.RichText) []model.Segment {
+	if text := rich.GetInnerText(); text != "" {
+		return []model.Segment{{Text: text}}
 	}
 	dict := rich.GetElements().GetDictionary()
-	var out string
+	var segments []model.Segment
 	seen := map[string]bool{}
 	var visit func(string)
 	visit = func(id string) {
@@ -673,17 +704,21 @@ func decodeRichText(rich *pbentities.RichText) string {
 			case pbentities.RichTextElement_TEXT, pbentities.RichTextElement_P:
 				var prop pbentities.RichTextElement_TextProperty
 				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
-					out += prop.GetContent()
+					segments = append(segments, model.Segment{Text: prop.GetContent()})
 				}
 			case pbentities.RichTextElement_AT:
 				var prop pbentities.RichTextElement_AtProperty
 				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
-					out += prop.GetContent()
+					// AT 段显示文本取属性 Content（含 "@"）；UserId 供成员
+					// 资料查询。Content 缺省（协议 deprecated 字段）时无可
+					// 展示文本，保留 UserID 供数据层消费、渲染层跳过空段。
+					segments = append(segments, model.Segment{Text: prop.GetContent(),
+						Mention: &model.Mention{UserID: prop.GetUserId(), Text: prop.GetContent()}})
 				}
 			case pbentities.RichTextElement_A:
 				var prop pbentities.RichTextElement_AnchorProperty
 				if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil {
-					out += prop.GetContent()
+					segments = append(segments, model.Segment{Text: prop.GetContent()})
 				}
 			}
 			return
@@ -695,7 +730,29 @@ func decodeRichText(rich *pbentities.RichText) string {
 	for _, root := range rich.GetElementIds() {
 		visit(root)
 	}
-	return out
+	return segments
+}
+
+// decodeContentMentions 从 TextContent/PostContent 的富文本里提取 @提及段
+// （迭代 014 M1）。解不开或无 AT 元素返回 nil；同一字节序列已在文本解码
+// 处 fail closed，这里不再重复报错。
+func decodeContentMentions(b []byte) []model.Mention {
+	var content pbentities.TextContent
+	if err := goproto.Unmarshal(b, &content); err != nil {
+		return nil
+	}
+	return mentionsOfSegments(decodeRichTextSegments(content.GetRichText()))
+}
+
+// mentionsOfSegments 收集段列表中的 AT 段，保持元素树顺序。
+func mentionsOfSegments(segments []model.Segment) []model.Mention {
+	var mentions []model.Mention
+	for _, segment := range segments {
+		if segment.Mention != nil && segment.Mention.UserID != "" {
+			mentions = append(mentions, *segment.Mention)
+		}
+	}
+	return mentions
 }
 
 // ParsePullChatsByIdsResponse 解 cmd 64 响应（chats.PullChatsByIdsResponse

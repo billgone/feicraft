@@ -7,10 +7,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )
+
+// appLogger 是消息流渲染层的显式错误日志（AGENTS.md #19 禁止静默兜底：
+// 数据不一致等异常必须留下 Error 记录，不悄悄降级）。
+var appLogger = logging.Component("app")
 
 // iter-006 T4：消息流气泡化（需求 R5）。
 // 日期分隔居中灰 12；同一发送者连续消息分组（首条头像+名字）；他人气泡
@@ -20,11 +25,12 @@ import (
 
 // messageReaction 是一条消息的回应展示数据（派生展示字段）。
 type messageReaction struct {
-	emoji   string // 回应 emoji；未知协议类型回退为 type
-	names   string // 回应者名字摘要
-	count   int32
-	userIDs []string
-	self    bool
+	emoji        string // 回应 emoji；未知协议类型回退为 type
+	reactionType string // 协议回应类型（如 "OK"）；OK 渲染橙色艺术字（M3）
+	names        string // 回应者名字摘要
+	count        int32
+	userIDs      []string
+	self         bool
 }
 
 // displayRow 是消息流的一行：日期分隔或消息。
@@ -160,6 +166,22 @@ type messageListState struct {
 	app            *App
 	selected       int
 
+	// profileResolver/ensureProfile/startP2PChat 是资料卡数据与动作钩子，
+	// 由 viewChatDetail 每帧从控制器/集成层注入；测试注入假实现
+	// （迭代 014 M1）。
+	profileResolver func(userID string) profileCardData
+	ensureProfile   func(userID string)
+	startP2PChat    func(userID string)
+	// senderAlias 按发送者 ID 返回资料别名（M3）；空串表示无别名。
+	senderAlias func(senderID string) string
+	// card 是打开的成员资料卡（nil 关闭）；cardNote 是备注输入的本地状态
+	// （仅本地，不落库）。cardAnchor 是当前帧命中的 @段元素（锚点），每帧
+	// 在 view 开头重置、bodyContent 构建命中段时记录。
+	card          *openProfileCard
+	cardNote      string
+	cardAnchor    ui.Element
+	cardAnchorSet bool
+
 	// hoverKeep 是上一帧悬停工具条仍应显示的消息键（气泡或工具条自身被
 	// 悬停时写入）。工具条是窗口覆盖层，不在行内：指针从气泡移到工具条
 	// 上时气泡已不悬停，靠它保持工具条不闪没；两者都移出后下一帧清除。
@@ -173,6 +195,9 @@ type messageListState struct {
 	labelRebuildNn int
 	labelRows      []displayRow
 	labelSelfID    string
+	// labelAliasPrint 是发送者别名的缓存键组成部分（M3）：别名来自控制器
+	// 资料缓存，消息内容指纹不含它；别名解析到达时必须重建标签缓存。
+	labelAliasPrint uint64
 	// labelNowDay 记录标签缓存构建时的本地日历日键（YYYYMMDD）：相对日期
 	// 分隔文案（今天/昨天）随时间推移而变化，跨天后必须重建缓存。
 	labelNowDay int
@@ -264,31 +289,54 @@ func (s *messageListState) revealMessage(chatID, messageID string) {
 	s.reset(chatID)
 }
 
-// cachedModel 返回无障碍摘要与行模型缓存；指纹、selfID 或本地日历日变化时
-// 重建（相对日期分隔文案跨天要刷新）。
+// cachedModel 返回无障碍摘要与行模型缓存；指纹、别名指纹、selfID 或本地
+// 日历日变化时重建（相对日期分隔文案跨天要刷新）。
 func (s *messageListState) cachedModel(messages []coremodel.Message) (string, []displayRow) {
 	print := messageListFingerprint(messages)
+	aliasPrint := s.aliasFingerprint(messages)
 	now := s.clock()
 	nowDay := messageListDayKey(now)
 	s.labelMu.Lock()
 	defer s.labelMu.Unlock()
-	if s.labelPrint == print && s.labelTexts != nil && s.labelSelfID == s.selfID && s.labelNowDay == nowDay {
+	if s.labelPrint == print && s.labelAliasPrint == aliasPrint && s.labelTexts != nil && s.labelSelfID == s.selfID && s.labelNowDay == nowDay {
 		return s.labelSummary, s.labelRows
 	}
 	labels := make([]string, len(messages))
 	for i := range messages {
-		labels[i] = messageListLabel(messages[i])
+		labels[i] = s.labelFor(messages[i])
 	}
 	summary := strings.Join(labels, "\n")
 	rows := buildDisplayRows(messages, s.selfID, now)
 	s.labelTexts = labels
 	s.labelSummary = summary
 	s.labelPrint = print
+	s.labelAliasPrint = aliasPrint
 	s.labelRows = rows
 	s.labelSelfID = s.selfID
 	s.labelNowDay = nowDay
 	s.labelRebuildNn++
 	return summary, rows
+}
+
+// aliasFingerprint 计算消息切片发送者别名的廉价指纹（M3）：别名在消息内容
+// 不变时仍可能因资料解析到达而变化，标签缓存必须随之重建。
+func (s *messageListState) aliasFingerprint(messages []coremodel.Message) uint64 {
+	if s.senderAlias == nil {
+		return 0
+	}
+	var h uint64
+	for _, message := range messages {
+		id := message.SenderID
+		alias := s.aliasOf(id)
+		if alias == "" {
+			continue
+		}
+		h ^= uint64(len(id))<<32 ^ uint64(len(alias))
+		for _, r := range id + alias {
+			h = h*31 + uint64(r)
+		}
+	}
+	return h
 }
 
 // cachedTexts 返回当前消息切片的标签文本；指纹未变化时复用缓存，避免每帧
@@ -307,12 +355,16 @@ func (s *messageListState) cachedLabels(messages []coremodel.Message) string {
 }
 
 func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emptyText string) {
+	// 资料卡锚点每帧重置：命中段在本帧 bodyContent 构建时重新记录，
+	// 行滚出视口后锚点缺失即不再绘制覆盖层。
+	s.cardAnchor = ui.Element{}
+	s.cardAnchorSet = false
 	s.quoteSummaries = make(map[string]string, len(messages))
 	for _, message := range messages {
 		if message.ID == "" {
 			continue
 		}
-		sender := messageListSender(message)
+		sender := s.senderName(message)
 		if message.SenderID != "" && message.SenderID == s.selfID {
 			sender = "你"
 		}
@@ -406,18 +458,24 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 	}
 	// 行容器：悬停工具条与时间标签画进窗口覆盖层（不参与行布局，行高
 	// 稳定）；回应 pill 常驻消息下方。
+	key := s.hoverKey(row, message)
 	ui.Column(c).FillWidth().Padding(2, 12).Gap(2).Children(func() {
 		body := ui.Box(c).FillWidth()
 		var bubble ui.Element
 		body.Children(func() {
 			if row.self {
-				bubble = s.selfMessageRow(c, message, row.avatar)
+				bubble = s.selfMessageRow(c, message, row.avatar, key)
 			} else {
-				bubble = s.otherMessageRow(c, message, row.avatar, row.header)
+				bubble = s.otherMessageRow(c, message, row.avatar, row.header, key)
 			}
 		})
-		s.hoverActionsOverlay(c, s.hoverKey(row, message), row.self, row.avatar, bubble, message.CreatedAt, message)
-		s.reactionRow(c, message.ID)
+		s.hoverActionsOverlay(c, key, row.self, row.avatar, bubble, message.CreatedAt, message)
+		s.profileCardOverlay(c, key, message)
+		// 图片/文件卡保留行内外部槽位；文本气泡的回应 pill 已内嵌
+		// （bubbleBody 尾部，迭代 014 M2）。
+		if message.Kind == coremodel.MessageKindImage || message.Kind == coremodel.MessageKindFile {
+			s.reactionRow(c, message.ID)
+		}
 	})
 }
 
@@ -497,12 +555,13 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 }
 
 // otherMessageRow 渲染他人消息：头像 32 + 名字（组首）+ 左对齐气泡。
-// 内容列直接挂在定宽行下并按行宽上限收缩（≈详情区宽 − 96）。返回气泡
-// 元素供悬停覆盖层锚定。
-func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Message, avatar, header bool) ui.Element {
-	sender := messageListSender(message)
+// 内容列直接挂在定宽行下并按行宽上限收缩（≈详情区宽 − 96）。头像列顶部
+// 对齐（迭代 014 M2，官方形态：头像与发送者名/消息首行齐平）。返回气泡
+// 元素供悬停覆盖层锚定。key 是行键（@段点击开资料卡时定位）。
+func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Message, avatar, header bool, key string) ui.Element {
+	sender := s.senderName(message)
 	var bubble ui.Element
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Children(func() {
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
 		if avatar {
 			avatarBoxWithURL(c, s.avatars, s.selfID, sender, message.SenderAvatar, DetailAvatarSize, true)
 		} else {
@@ -512,7 +571,7 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 			if header {
 				ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted)
 			}
-			bubble = s.bubbleBody(c, message, false)
+			bubble = s.bubbleBody(c, message, false, key)
 		})
 	})
 	return bubble
@@ -539,21 +598,28 @@ func (s *messageListState) selfCheckGlyph(c *ui.Context, message coremodel.Messa
 	return IconReadCheck, pal(c).ReadCheck
 }
 
-func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool) ui.Element {
+func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Message, avatar bool, key string) ui.Element {
 	var bubble ui.Element
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.End).Justify(ui.End).Children(func() {
+	// 头像列顶部对齐（迭代 014 M2，官方自己消息头像亦在右上方）。
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Justify(ui.End).Children(func() {
 		if message.Kind != coremodel.MessageKindFile {
 			icon, color := s.selfCheckGlyph(c, message)
 			ui.Icon(c, icon).FontSize(14).TextColor(color)
 		}
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
-			bubble = s.bubbleBody(c, message, true)
+			bubble = s.bubbleBody(c, message, true, key)
 		})
 		if avatar {
 			name := strings.TrimSpace(s.selfName)
 			if name == "" {
 				name = "我"
 			}
+			// 别名只追加在有本人名字时（"我"占位不参与别名格式，M3）。
+			alias := ""
+			if strings.TrimSpace(s.selfName) != "" {
+				alias = s.aliasOf(s.selfID)
+			}
+			name = senderDisplayName(name, alias)
 			avatarURL := strings.TrimSpace(s.selfAvatarURL)
 			if avatarURL == "" {
 				avatarURL = strings.TrimSpace(message.SenderAvatar)
@@ -567,19 +633,25 @@ func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Messa
 }
 
 // bubbleBody 渲染气泡或消息卡片容器；宽度由外层内容列按行宽上限约束。
-// 返回容器元素供悬停覆盖层锚定。
-func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, self bool) ui.Element {
+// 文本气泡尾部内嵌回应 pill（迭代 014 M2，官方形态：pill 在气泡内部底部、
+// 气泡背景之上）；图片/文件卡仍用行内外部槽位。key 是行键，供 @段点击定位
+// 资料卡。返回容器元素供悬停覆盖层锚定。
+func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, self bool, key string) ui.Element {
 	switch message.Kind {
 	case coremodel.MessageKindImage:
 		return s.imageCard(c, message, self)
 	case coremodel.MessageKindFile:
 		return s.fileCard(c, message, self)
 	default:
-		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).Children(func() {
+		// 气泡容器带无障碍标签（"消息气泡"）：屏幕阅读器可整体聚焦气泡，
+		// 几何断言（pill 内嵌）也以同一身份观测。
+		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).
+			Role(ui.RoleGroup).Label("消息气泡").Children(func() {
 			if message.ParentID != "" {
 				quoteBar(c, s.quoteSummaries[message.ParentID])
 			}
-			s.bodyContent(c, message)
+			s.bodyContent(c, message, key)
+			s.reactionPillInline(c, message.ID)
 		})
 	}
 }
@@ -593,19 +665,85 @@ func bubbleBackground(c *ui.Context, self bool, message coremodel.Message) ui.Co
 	return pal(c).BgBubble
 }
 
-// bodyContent 渲染气泡正文：纯文本或分段（正文 + 代码块卡片）。
-func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message) {
+// bodyContent 渲染气泡正文：无 @提及保持现状（含 ``` 围栏分段逻辑不变）；
+// 有 @提及按段渲染——普通段 TextPrimary、AT 段品牌蓝高亮可点击（命中
+// specialMentionTargets 的特殊目标仅高亮，M1）。
+func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message, key string) {
 	text := message.Text
-	if !strings.Contains(text, "```") {
+	if len(message.Mentions) == 0 {
+		if !strings.Contains(text, "```") {
+			ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			return
+		}
+		for _, segment := range splitFenceSegments(text) {
+			if segment.code {
+				codeCard(c, segment.lang, segment.body)
+			} else if strings.TrimSpace(segment.text) != "" {
+				ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			}
+		}
+		return
+	}
+	segments := splitMentionSegments(text, message.Mentions)
+	if segments == nil {
+		// 正文与提及失配说明解码/持久化数据被破坏：显式 Error 后按原文渲染
+		// （AGENTS.md #19：错误快速暴露，不静默降级）。
+		appLogger.Error("提及分段与消息文本不一致", "message_id", message.ID)
 		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 		return
 	}
-	for _, segment := range splitFenceSegments(text) {
-		if segment.code {
-			codeCard(c, segment.lang, segment.body)
-		} else if strings.TrimSpace(segment.text) != "" {
-			ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+	ui.Row(c).Wrap().Gap(0).FillWidth().AlignItems(ui.Center).Children(func() {
+		for _, segment := range segments {
+			if segment.mention == nil {
+				ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+				continue
+			}
+			// 传递提及在 Mentions 里的真实下标（段序号 ≠ 提及序号）。
+			s.mentionChip(c, message, key, segment.mentionIndex, *segment.mention)
 		}
+	})
+}
+
+// mentionChip 渲染一个 @提及段：品牌蓝文本；表外成员可点击（开/关资料卡），
+// 命中 specialMentionTargets 的特殊目标仅高亮不可点卡。
+func (s *messageListState) mentionChip(c *ui.Context, message coremodel.Message, key string, index int, mention coremodel.Mention) {
+	if strings.TrimSpace(mention.Text) == "" {
+		// AtProperty.Content 为协议 deprecated 字段、明确可空：无可展示文本
+		// 时不渲染空段（非兜底）。
+		return
+	}
+	chip := ui.ButtonBase(c).Label(mention.Text).Shrink(0)
+	applyHoverBackground(c, chip, ui.Transparent, !specialMentionTargets[mention.UserID])
+	chip.Children(func() {
+		ui.Text(c, mention.Text).FontSize(FontBody).TextColor(pal(c).Accent)
+	})
+	if specialMentionTargets[mention.UserID] {
+		// 特殊目标（@所有人等，显式映射表）：仅高亮，点击无动作。
+		return
+	}
+	// 资料卡锚点：卡片打开且本段是命中段时记录本帧元素，供同帧稍后的
+	// profileCardOverlay AttachTo 使用（悬停工具条同机制）。
+	if s.card != nil && s.card.messageKey == key && s.card.mentionIndex == index {
+		s.cardAnchor = chip
+		s.cardAnchorSet = true
+	}
+	if chip.Clicked() {
+		s.toggleProfileCard(key, index, mention)
+		c.Invalidate()
+	}
+}
+
+// toggleProfileCard 打开或关闭成员资料卡；打开时经 ensureProfile 异步补齐
+// 缺失资料（cmd 46，控制器内防重）。
+func (s *messageListState) toggleProfileCard(key string, index int, mention coremodel.Mention) {
+	if s.card != nil && s.card.messageKey == key && s.card.mentionIndex == index {
+		s.card = nil
+		return
+	}
+	s.card = &openProfileCard{messageKey: key, mentionIndex: index, userID: mention.UserID}
+	s.cardNote = ""
+	if s.ensureProfile != nil {
+		s.ensureProfile(mention.UserID)
 	}
 }
 
@@ -722,14 +860,78 @@ func quoteBar(c *ui.Context, summary string) {
 }
 
 // reactionRow 使用固定高度常驻槽位，新增/撤销回应不改变消息行高。
+// 图片/文件卡仍用它（迭代 014 M2：文本气泡的 pill 已内嵌 bubbleBody 尾部）。
 func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 	ui.Row(c).Height(reactionSlotHeight).Gap(4).PaddingX(2).AlignItems(ui.Center).Children(func() {
 		for _, reaction := range s.reactions[messageID] {
 			summary := reactionSummary(reaction)
 			pill := ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgBubble).AlignItems(ui.Center).
-				Label(reaction.emoji + " " + summary)
+				Label(reactionPillEmojiText(reaction) + " " + summary)
 			pill.Children(func() {
-				ui.Text(c, reaction.emoji).FontSize(FontAux)
+				s.reactionPillEmoji(c, reaction)
+				if summary != "" {
+					ui.Text(c, summary).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
+				}
+			})
+			ui.TooltipBase(c, pill, func(tip ui.Element) {
+				tip.Children(func() {
+					ui.Box(c).Radius(6).Background(pal(c).HoverTip).Padding(4, 10).Children(func() {
+						ui.Text(c, reactionNamesTooltip(reaction)).FontSize(FontAux).TextColor(pal(c).TextOnTip).SingleLine()
+					})
+				})
+			})
+		}
+	})
+}
+
+// reactionPillEmoji 渲染 pill 首元素（M3 reactionDisplay 映射）：OK 回应为
+// 官方橙色加粗艺术字 "OK"（ReactionOK 令牌）；其余协议类型维持现有
+// unicode/回退渲染。
+func (s *messageListState) reactionPillEmoji(c *ui.Context, reaction messageReaction) {
+	ui.Text(c, reactionPillEmojiText(reaction)).FontSize(FontAux).
+		FontWeight(reactionPillEmojiWeight(reaction)).
+		TextColor(reactionPillEmojiColor(c, reaction))
+}
+
+// reactionPillEmojiText pill 首元素文本：OK 艺术字或 unicode 回退。
+func reactionPillEmojiText(reaction messageReaction) string {
+	if reaction.reactionType == "OK" {
+		return "OK"
+	}
+	return reaction.emoji
+}
+
+// reactionPillEmojiWeight OK 艺术字加粗。
+func reactionPillEmojiWeight(reaction messageReaction) int {
+	if reaction.reactionType == "OK" {
+		return 700
+	}
+	return 400
+}
+
+// reactionPillEmojiColor OK 艺术字橙色（ReactionOK），其余默认正文色。
+func reactionPillEmojiColor(c *ui.Context, reaction messageReaction) ui.Color {
+	if reaction.reactionType == "OK" {
+		return pal(c).ReactionOK
+	}
+	return pal(c).TextPrimary
+}
+
+// reactionPillInline 内嵌在文本气泡尾部的回应 pill（迭代 014 M2，官方形态）：
+// 气泡背景之上、自身浅色底（BgDetail，相对气泡底的浅档；官方取样待校准）、
+// 圆角。无回应时不渲染（气泡高度自然增长，虚拟列表按实测行高）。
+func (s *messageListState) reactionPillInline(c *ui.Context, messageID string) {
+	reactions := s.reactions[messageID]
+	if len(reactions) == 0 {
+		return
+	}
+	ui.Row(c).Gap(4).PaddingTop(6).AlignItems(ui.Center).Children(func() {
+		for _, reaction := range reactions {
+			summary := reactionSummary(reaction)
+			pill := ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgDetail).AlignItems(ui.Center).
+				Label(reactionPillEmojiText(reaction) + " " + summary)
+			pill.Children(func() {
+				s.reactionPillEmoji(c, reaction)
 				if summary != "" {
 					ui.Text(c, summary).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
 				}
@@ -888,6 +1090,75 @@ func messageListSender(message coremodel.Message) string {
 		return name
 	}
 	return strings.TrimSpace(message.SenderID)
+}
+
+// senderDisplayName 按 M3 官方格式派生发送者展示名：别名非空且不等于名字时
+// 显示"名字（别名）"（全角括号）；别名空或同名仅显示名字。
+func senderDisplayName(name, alias string) string {
+	if name != "" && alias != "" && alias != name {
+		return name + "（" + alias + "）"
+	}
+	return name
+}
+
+// aliasOf 返回发送者资料别名；未注入别名钩子或无别名返回空串。
+func (s *messageListState) aliasOf(senderID string) string {
+	if s.senderAlias == nil || senderID == "" {
+		return ""
+	}
+	return strings.TrimSpace(s.senderAlias(senderID))
+}
+
+// senderName 别名感知的发送者展示名（M3）。
+func (s *messageListState) senderName(message coremodel.Message) string {
+	return senderDisplayName(messageListSender(message), s.aliasOf(message.SenderID))
+}
+
+// labelFor 别名感知的无障碍行标签。
+func (s *messageListState) labelFor(message coremodel.Message) string {
+	body := messageListBody(message)
+	if sender := s.senderName(message); sender != "" {
+		return sender + ": " + body
+	}
+	return body
+}
+
+// mentionSegment 是正文里的普通文本段或 @提及段（迭代 014 M1）。
+// mentionIndex 是提及在 message.Mentions 里的下标（文本段为 -1）。
+type mentionSegment struct {
+	text         string
+	mention      *coremodel.Mention
+	mentionIndex int
+}
+
+// splitMentionSegments 按 Mentions 顺序把消息正文拆为普通段与 AT 段：解码
+// 层的段拼接即 Text 本身，因此按序扫描必然匹配；提及文本失配（数据被破坏）
+// 返回 nil，由调用方显式暴露错误，不静默降级。
+func splitMentionSegments(text string, mentions []coremodel.Mention) []mentionSegment {
+	segments := make([]mentionSegment, 0, len(mentions)*2+1)
+	cursor := 0
+	for i := range mentions {
+		mention := mentions[i]
+		if mention.Text == "" {
+			// Content 缺省的提及无可展示文本，跳过定位（协议可空）。
+			continue
+		}
+		idx := strings.Index(text[cursor:], mention.Text)
+		if idx < 0 {
+			return nil
+		}
+		at := cursor + idx
+		if at > cursor {
+			segments = append(segments, mentionSegment{text: text[cursor:at], mentionIndex: -1})
+		}
+		copied := mention
+		segments = append(segments, mentionSegment{text: mention.Text, mention: &copied, mentionIndex: i})
+		cursor = at + len(mention.Text)
+	}
+	if cursor < len(text) {
+		segments = append(segments, mentionSegment{text: text[cursor:], mentionIndex: -1})
+	}
+	return segments
 }
 
 func messageListBody(message coremodel.Message) string {

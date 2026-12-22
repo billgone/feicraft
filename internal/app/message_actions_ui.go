@@ -60,7 +60,7 @@ func projectMessageReactions(source map[string][]uimodel.ReactionView) map[strin
 				emoji = view.Type
 			}
 			list = append(list, messageReaction{
-				emoji: emoji, count: view.Count, names: strings.Join(view.Names, "、"),
+				emoji: emoji, reactionType: view.Type, count: view.Count, names: strings.Join(view.Names, "、"),
 				userIDs: append([]string(nil), view.UserIDs...), self: view.Self,
 			})
 		}
