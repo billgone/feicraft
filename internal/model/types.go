@@ -125,6 +125,11 @@ type Message struct {
 	// SystemEvent 是 SYSTEM 消息 SystemContent 九字段投影（迭代 015）：
 	// 仅 type=SYSTEM 的消息携带；随 content_json 持久化，旧消息回退空。
 	SystemEvent *SystemEvent `json:"system_event,omitempty"`
+	// Card 是 CARD 消息 CardContent 的三段渲染投影（迭代 016 Phase A）：
+	// 横幅 header + 正文段 + 按钮 actions。解析失败回退 "[卡片]" 占位
+	// （既有行为）并经 proto.CardDecodeFailed 上报；随 content_json 持久化，
+	// 旧消息回退空。
+	Card *CardView `json:"card,omitempty"`
 }
 
 // Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询
@@ -167,6 +172,47 @@ type SystemValue struct {
 type SystemItemAction struct {
 	Kind string `json:"kind,omitempty"` // oneof 分支名（invite_at_chatters 等）
 	Raw  []byte `json:"raw,omitempty"`  // 原始编码字节
+}
+
+// CardView 是 CARD 消息 CardContent 的三段渲染投影（迭代 016 C1，样本为
+// captures/ui-iter015/carddump-full.txt 假勤机器人 20 条真实卡片）。颜色为
+// 十六进制字符串直存（#RRGGBB；样式键缺失按缺失处理存空串，渲染层按
+// theme 语义回退，不发明值）。json_card 在全部 20 条实证样本中均为空，卡片
+// 内容实际承载于 card_header + richtext + actions，故不投影 json_card；
+// 中文版需服务端 i18n 拉取（i18n_key 透传保留），本迭代渲染线上英文原文。
+type CardView struct {
+	Header CardHeader   `json:"header"`
+	Body   []Segment    `json:"body,omitempty"`
+	Actions []CardAction `json:"actions,omitempty"`
+	// I18NKey 来自 json_card_i18n_info.i18n_key（中文版服务端拉取键，透传
+	// 保留）；LOCAL_I18N 样本无该字段，存空串。
+	I18NKey string `json:"i18n_key,omitempty"`
+	// CardVersion 来自 card_version（实证样本恒为 2）。
+	CardVersion int32 `json:"card_version,omitempty"`
+}
+
+// CardHeader 是卡片横幅投影：标题与主题语义名（blue/green，实证取值）及
+// 渐变两端色（亮色/暗色变体）与标题色。
+type CardHeader struct {
+	Title          string `json:"title,omitempty"`
+	Theme          string `json:"theme,omitempty"`
+	StartColor     string `json:"start_color,omitempty"`
+	EndColor       string `json:"end_color,omitempty"`
+	StartColorDark string `json:"start_color_dark,omitempty"`
+	EndColorDark   string `json:"end_color_dark,omitempty"`
+	TitleColor     string `json:"title_color,omitempty"`
+}
+
+// CardAction 是一个卡片按钮投影：Method 为 CardAction_Method 枚举名
+// （实证取值 OPEN_URL），URL 取 open_url.url、为空回退 pc_url（桌面语义，
+// dump 实证该样本 url 字段为空），Label 取 BUTTON 子 TEXT 元素文本
+// （不在卡片数据时为空，渲染层按 open_url 主机名显示并已在上报侧记
+// Error），Mode 为 ButtonProperty.mode（primary/default，决定按钮款式）。
+type CardAction struct {
+	Method string `json:"method,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Label  string `json:"label,omitempty"`
+	Mode   string `json:"mode,omitempty"`
 }
 
 // Segment 是富文本解码的有序段：普通文本段（Mention=nil）或 AT 段。

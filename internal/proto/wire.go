@@ -457,10 +457,205 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 	if out.ID == "" {
 		out.ID = idHint
 	}
+	// 卡片消息（迭代 016 C1）：Kind 驱动三段卡片渲染分支；CardView 从
+	// CardContent 投影。解析失败/内容为空回退 "[卡片]" 占位（既有行为，
+	// Text 已是占位）并经 CardDecodeFailed 上报（AGENTS.md #19）。
+	if m.GetType() == pbentities.Message_CARD {
+		out.Kind = model.MessageKindCard
+		if card, err := decodeCardView(out.ID, m.GetContent()); err != nil {
+			if CardDecodeFailed != nil {
+				CardDecodeFailed(out.ID, err)
+			}
+		} else {
+			out.Card = card
+			// 列表/引用/无障碍预览取横幅标题（既有 "[卡片] 摘要" 形状）。
+			out.CardSummary = card.Header.Title
+		}
+	}
 	if out.ID == "" {
 		return model.Message{}, false, nil
 	}
 	return out, true, nil
+}
+
+// CardDecodeFailed 在 CARD 消息 CardContent 解码失败或内容为空时被调用
+// （迭代 016 C1）：回退 "[卡片]" 占位是既有可见错误态（占位路径既有契约），
+// 但必须留 Error 日志（AGENTS.md 第 19 条禁静默兜底）。由 app 包接线，
+// nil 安全。
+var CardDecodeFailed func(messageID string, err error)
+
+// CardProjectionAnomaly 在卡片投影遇到样本外异常时被调用（迭代 016 C1）：
+// action 无对应按钮（label 缺失）、按钮无对应 action（按钮被丢弃）。异常
+// 不中断投影，但必须上报可见。由 app 包接线，nil 安全。
+var CardProjectionAnomaly func(messageID string, anomaly string)
+
+// decodeCardView 投影 CardContent 为三段渲染模型（迭代 016 C1）。
+//
+// 复用结论（迭代 016 实证）：卡片 richtext 与消息正文富文本的 TEXT property
+// 同为 RichTextElement_TextProperty（字段 1 content，length 前缀编码），
+// 属性解码可复用生成类型；但卡片树额外含 BUTTON/LINK 标签（消息正文遍历
+// 不会把 BUTTON 的子 TEXT label 排除在正文外），故遍历语义独立实现，
+// 消息正文 decodeRichTextSegments 保持零改动。
+//
+// 投影规则（全部 dump 实证）：
+//   - 正文段：根 element_ids 出发按 child_ids 递归，TEXT 元素取
+//     TextProperty.content；BUTTON 子树整体归按钮，不进正文。
+//   - 按钮：BUTTON.property 为 ButtonProperty（action_id=1 与 actions map
+//     key 同值、mode=6 款式 primary/default），label 取子 TEXT 元素文本。
+//   - actions：map 键排序保证确定性；URL 取 open_url.url，为空回退
+//     pc_url（桌面语义）再 ios_url/android_url。
+//   - LINK（绿卡实证整卡链接）：递归子树；其 URL 与 actions url 一致，
+//     信息经 Actions 保留，独立整卡点击行为留待后续迭代（样本外不造渲染）。
+//
+// 解码失败或内容整体为空（无 card_header/richtext/actions）返回错误，由
+// 调用方回退 "[卡片]" 占位并经 CardDecodeFailed 上报。
+func decodeCardView(messageID string, b []byte) (*model.CardView, error) {
+	var content pbentities.CardContent
+	if err := goproto.Unmarshal(b, &content); err != nil {
+		return nil, fmt.Errorf("解 CardContent 失败: %w", err)
+	}
+	header, richtext := content.GetCardHeader(), content.GetRichtext()
+	if header == nil && richtext == nil && len(content.GetActions()) == 0 {
+		return nil, fmt.Errorf("卡片内容为空（无 card_header/richtext/actions）")
+	}
+	view := &model.CardView{CardVersion: content.GetCardVersion()}
+	if info := content.GetJsonCardI18NInfo(); info != nil {
+		view.I18NKey = info.GetI18NKey()
+	}
+	if header != nil {
+		// Title 与 main_title 实证同值；title 缺席回 main_title（协议两字段
+		// 同为横幅标题语义，非猜测）。TitleColor 取 style color（实证
+		// colorDarkMode 与之同值，样本无分歧；模式分化出现时再扩字段）。
+		title := header.GetTitle()
+		if title == "" {
+			title = header.GetMainTitle()
+		}
+		view.Header = model.CardHeader{
+			Title:          title,
+			Theme:          header.GetTheme(),
+			StartColor:     header.GetStyle()["startColor"],
+			EndColor:       header.GetStyle()["endColor"],
+			StartColorDark: header.GetStyle()["startColorDarkMode"],
+			EndColorDark:   header.GetStyle()["endColorDarkMode"],
+			TitleColor:     header.GetStyle()["color"],
+		}
+	}
+	body, buttons := cardTreeProject(richtext, messageID)
+	view.Body = body
+	// actions map 键排序保证输出确定性（map 迭代无序）。
+	keys := make([]string, 0, len(content.GetActions()))
+	for key := range content.GetActions() {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	used := map[int]bool{}
+	for _, key := range keys {
+		action := content.GetActions()[key]
+		projected := model.CardAction{Method: action.GetMethod().String(), URL: cardActionURL(action)}
+		for i, button := range buttons {
+			if used[i] || button.actionID != key {
+				continue
+			}
+			projected.Label, projected.Mode = button.label, button.mode
+			used[i] = true
+			break
+		}
+		if projected.Label == "" && CardProjectionAnomaly != nil {
+			// label 不在卡片数据（无对应按钮或按钮无文本子元素）：渲染层按
+			// open_url 主机名显示，此处显式上报（禁止猜测文案）。
+			CardProjectionAnomaly(messageID, "action 缺少按钮 label: "+key)
+		}
+		view.Actions = append(view.Actions, projected)
+	}
+	for i, button := range buttons {
+		if !used[i] && CardProjectionAnomaly != nil {
+			CardProjectionAnomaly(messageID, "按钮无对应 action，已丢弃: "+button.actionID)
+		}
+	}
+	return view, nil
+}
+
+// cardButton 是按钮元素树投影的中间形态（label/actionID/款式）。
+type cardButton struct {
+	actionID string
+	label    string
+	mode     string
+}
+
+// cardTreeProject 遍历卡片 richtext 元素树：产出正文段（TEXT 非空 content）
+// 与按钮（BUTTON 子树，label 取首个非空子 TEXT content）。元素树为空或
+// richtext 为 nil 返回空。
+func cardTreeProject(rich *pbentities.RichText, messageID string) ([]model.Segment, []cardButton) {
+	dict := rich.GetElements().GetDictionary()
+	if len(dict) == 0 {
+		return nil, nil
+	}
+	var body []model.Segment
+	var buttons []cardButton
+	seen := map[string]bool{}
+	var visit func(string)
+	visit = func(id string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		e, ok := dict[id]
+		if !ok {
+			return
+		}
+		switch e.GetTag() {
+		case pbentities.RichTextElement_TEXT:
+			var prop pbentities.RichTextElement_TextProperty
+			if err := goproto.Unmarshal(e.GetProperty(), &prop); err == nil && prop.GetContent() != "" {
+				body = append(body, model.Segment{Text: prop.GetContent()})
+			}
+			return
+		case pbentities.RichTextElement_BUTTON:
+			button := cardButton{}
+			var prop pbentities.RichTextElement_ButtonProperty
+			if err := goproto.Unmarshal(e.GetProperty(), &prop); err != nil && CardProjectionAnomaly != nil {
+				CardProjectionAnomaly(messageID, "BUTTON property 解码失败")
+			} else {
+				button.actionID, button.mode = prop.GetActionId(), prop.GetMode()
+			}
+			for _, child := range e.GetChildIds() {
+				ce, ok := dict[child]
+				if !ok || ce.GetTag() != pbentities.RichTextElement_TEXT || button.label != "" {
+					continue
+				}
+				var tp pbentities.RichTextElement_TextProperty
+				if err := goproto.Unmarshal(ce.GetProperty(), &tp); err == nil && tp.GetContent() != "" {
+					button.label = tp.GetContent()
+				}
+			}
+			buttons = append(buttons, button)
+			return
+		}
+		for _, child := range e.GetChildIds() {
+			visit(child)
+		}
+	}
+	for _, root := range rich.GetElementIds() {
+		visit(root)
+	}
+	return body, buttons
+}
+
+// cardActionURL 投影 action 链接：open_url.url 优先（dump 蓝卡实证 https
+// applink），为空按桌面语义回退 pc_url（dump 实证 lark:// 形态），再
+// ios_url/android_url（样本外兜底序，保持信息不丢）。
+func cardActionURL(action *pbentities.CardAction) string {
+	open := action.GetOpenUrl()
+	switch {
+	case open.GetUrl() != "":
+		return open.GetUrl()
+	case open.GetPcUrl() != "":
+		return open.GetPcUrl()
+	case open.GetIosUrl() != "":
+		return open.GetIosUrl()
+	default:
+		return open.GetAndroidUrl()
+	}
 }
 
 // chatTypeOf 把生成 ChatType 枚举映射为模型会话形态。
