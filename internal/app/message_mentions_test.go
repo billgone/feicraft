@@ -231,3 +231,38 @@ func TestMessageListProfileCardButtons(t *testing.T) {
 		t.Fatalf("点击消息后资料卡应关闭: %v", tester.Texts())
 	}
 }
+
+// TestMessageListMentionChipHitTestByBounds 钉住真机命中路径：指针命中测试
+// 按元素 bounds 判定，不按子元素文本位置（真机实证：芯片未设尺寸时 hover
+// 与点击全部失效，而 tester.Click(label) 直达元素仍绿——测试盲区）。
+func TestMessageListMentionChipHitTestByBounds(t *testing.T) {
+	state, _ := newMentionState()
+	messages := mentionMessages()
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: mentionNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	chip, ok := tester.Find("@余强")
+	if !ok {
+		t.Fatalf("@提及段未渲染: %v", tester.Texts())
+	}
+	tester.ClickAt(chip.X+chip.W/2, chip.Y+chip.H/2)
+	tester.Frame()
+	if !tester.HasText("成员资料卡") {
+		t.Fatalf("按 bounds 命中 @提及未弹出资料卡（真机缺陷单元复现）: %v", tester.Texts())
+	}
+}
+
+// TestMessageListMentionChipBoundsNonDegenerate 钉住芯片 bounds 非退化：
+// 指针命中测试按 bounds 判定，零尺寸芯片在真机上 hover/点击全部失效
+// （headless Click(label) 直达元素测试盲区，真机 2026-12-22 实证）。
+func TestMessageListMentionChipBoundsNonDegenerate(t *testing.T) {
+	state, _ := newMentionState()
+	messages := mentionMessages()
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: mentionNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	bounds := state.lastMentionChipBounds
+	if bounds.W <= 0 || bounds.H <= 0 {
+		t.Fatalf("提及芯片 bounds 退化: %+v（真机命中测试将全部失效）", bounds)
+	}
+}

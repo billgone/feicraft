@@ -181,6 +181,9 @@ type messageListState struct {
 	cardNote      string
 	cardAnchor    ui.Element
 	cardAnchorSet bool
+	// lastMentionChipBounds 记录最近一帧提及芯片的 bounds（测试断言
+	// 指针命中基础非退化；真机缺陷：无尺寸芯片命中测试全灭）。
+	lastMentionChipBounds ui.Rect
 
 	// hoverKeep 是上一帧悬停工具条仍应显示的消息键（气泡或工具条自身被
 	// 悬停时写入）。工具条是窗口覆盖层，不在行内：指针从气泡移到工具条
@@ -727,6 +730,9 @@ func (s *messageListState) mentionChip(c *ui.Context, message coremodel.Message,
 		s.cardAnchor = chip
 		s.cardAnchorSet = true
 	}
+	// 诊断/测试挂点：记录本帧芯片 bounds（指针命中测试的物理基础，
+	// 真机实证无尺寸芯片 hover/点击全灭而 headless Click 直达元素）。
+	s.lastMentionChipBounds = chip.Bounds()
 	if chip.Clicked() {
 		s.toggleProfileCard(key, index, mention)
 		c.Invalidate()

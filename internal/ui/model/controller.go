@@ -1618,6 +1618,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 // resolveMemberNames 对补收消息的发送者 id 分批调 cmd 46（R3）。成功的名字
 // 写 resolvedNames 并回填消息 SenderName，重建受影响会话的消息行；失败可
 // 观测（Warn）且解除本批黑名单，行内回退显示 id，由下一个触发点重试。
+
 func (c *Controller) resolveMemberNames(client Client, accountID string, generation uint64, senderIDs, chatIDs []string) {
 	// 无论成功失败都解除 resolving 防重标记（成功者已进 resolvedNames）。
 	defer func() {
