@@ -9,15 +9,56 @@ import (
 
 // Person 是通讯录列表、搜索结果和 cmd 46 资料查询共用的用户 DTO。
 type Person struct {
-	ID          string
-	Name        string
-	AvatarKey   string
-	AvatarURL   string
-	Type        int32
-	Description string
-	TenantID    string
-	UpdateTime  int64
-	Departments []Department
+	ID              string
+	Name            string
+	Alias           string
+	AvatarKey       string
+	AvatarURL       string
+	Type            int32
+	Description     string
+	TenantID        string
+	UpdateTime      int64
+	NamePinyin      string
+	Email           string
+	EnterpriseEmail string
+	LeaderName      string
+	ActiveStatus    int32
+	WorkStatus      int32
+	IsSpecialFocus  bool
+	IsLeader        bool
+	IsGuest         bool
+	IsFrozen        bool
+	Departments     []Department
+}
+
+// EntryKind 是官方通讯录动态导航入口类型。
+type EntryKind int32
+
+const (
+	EntryUnknown EntryKind = iota
+	EntryOrganization
+	EntryExternalContacts
+	EntryNewContacts
+	EntryChatGroups
+	EntryHelpDesks
+	EntryEduContacts
+	EntryRelatedOrganizations
+	EntrySpecialFocus
+	EntryUserGroup
+	EntryMyAI
+	EntryEmail
+	EntryContractUserGroup
+)
+
+// ContactEntry 是 cmd 1060006 返回的单个动态导航入口。
+type ContactEntry struct {
+	Kind    EntryKind
+	Visible bool
+}
+
+// EntryPage 保留服务端动态导航条目顺序。
+type EntryPage struct {
+	Entries []ContactEntry
 }
 
 // Department 是组织架构树中的部门 DTO。
@@ -58,12 +99,59 @@ type DepartmentPageRequest struct {
 type DepartmentPage struct {
 	Department           *Department
 	People               []Person
+	Leaders              []Person
 	SubDepartments       []Department
 	DepartmentPath       []Department
 	HasMore              bool
 	HasMoreDepartments   bool
 	NextChatterOffset    int32
 	NextDepartmentOffset int32
+}
+
+// ExternalContactPageRequest 是外部联系人列表的 offset/limit 分页输入。
+type ExternalContactPageRequest struct {
+	Offset int64
+	Limit  int64
+}
+
+// ExternalContactPage 保留服务端 HasMore 与下一页 offset。
+type ExternalContactPage struct {
+	People     []Person
+	HasMore    bool
+	NextOffset int64
+}
+
+// GroupKind 是“我的群组”页签类型。
+type GroupKind int32
+
+const (
+	GroupCreated GroupKind = iota + 1
+	GroupJoined
+)
+
+// Group 是通讯录群组行 DTO。
+type Group struct {
+	ID            string
+	Name          string
+	AvatarKey     string
+	MemberCount   int32
+	Unread        int32
+	IsCrossTenant bool
+}
+
+// GroupPageRequest 是 cmd 2037 的时间游标分页输入。
+type GroupPageRequest struct {
+	Kind  GroupKind
+	Time  int64
+	Count int32
+}
+
+// GroupPage 保留服务端时间游标与总数。
+type GroupPage struct {
+	Groups   []Group
+	HasMore  bool
+	NextTime int64
+	Total    int32
 }
 
 // SearchRequest 对应 cmd 11021 的会话、分页与查询参数。
@@ -98,9 +186,23 @@ type SearchPage struct {
 // Gateway 是通讯录服务依赖的最小协议能力。
 type Gateway interface {
 	Contacts(context.Context, ContactsPageRequest) (ContactsPage, error)
+	PullContactEntries(context.Context) (EntryPage, error)
+	PullExternalContacts(context.Context, ExternalContactPageRequest) (ExternalContactPage, error)
+	PullMyGroupChats(context.Context, GroupPageRequest) (GroupPage, error)
+	PullChatApplications(context.Context, string, int32) (ContactApplicationPage, error)
+	ProcessChatApplication(context.Context, ProcessApplicationRequest) error
+	InviteEnterpriseMembers(context.Context, EnterpriseInviteRequest) (EnterpriseInviteResult, error)
+	SendExternalInvitation(context.Context, ExternalInviteRequest) (ExternalInviteResult, error)
+	PullServiceDesks(context.Context, int32, int32) (ServiceDeskPage, error)
+	CreateGroup(context.Context, CreateGroupRequest) (CreateGroupResult, error)
 	PullDepartmentStructure(context.Context, DepartmentPageRequest) (DepartmentPage, error)
 	PullVisibleDepartmentStructure(context.Context, DepartmentPageRequest) (DepartmentPage, error)
 	Search(context.Context, SearchRequest) (SearchPage, error)
+	GetUserProfile(context.Context, string) (Profile, error)
+	FocusContacts(context.Context) (ContactsPage, error)
+	UpdateSpecialFocus(context.Context, string, bool) error
+	EmailContacts(context.Context, string, uint32) (EmailContactPage, error)
+	UploadImage(context.Context, []byte, string) (string, error)
 	PullProfiles(context.Context, []string) ([]Person, error)
 }
 
@@ -140,6 +242,30 @@ func (s *Service) Contacts(ctx context.Context, request ContactsPageRequest) (Co
 	return page, nil
 }
 
+// Entries 拉取官方动态通讯录导航入口。
+func (s *Service) Entries(ctx context.Context) (EntryPage, error) {
+	if s.gateway == nil {
+		return EntryPage{}, errors.New("通讯录网关未配置")
+	}
+	return s.gateway.PullContactEntries(ctx)
+}
+
+// ExternalContacts 拉取外部联系人分页。
+func (s *Service) ExternalContacts(ctx context.Context, request ExternalContactPageRequest) (ExternalContactPage, error) {
+	if s.gateway == nil {
+		return ExternalContactPage{}, errors.New("通讯录网关未配置")
+	}
+	return s.gateway.PullExternalContacts(ctx, request)
+}
+
+// MyGroupChats 拉取我创建或我加入的群组分页。
+func (s *Service) MyGroupChats(ctx context.Context, request GroupPageRequest) (GroupPage, error) {
+	if s.gateway == nil {
+		return GroupPage{}, errors.New("通讯录网关未配置")
+	}
+	return s.gateway.PullMyGroupChats(ctx, request)
+}
+
 // Department 拉取 cmd 80 部门结构。
 func (s *Service) Department(ctx context.Context, request DepartmentPageRequest) (DepartmentPage, error) {
 	if s.gateway == nil {
@@ -164,23 +290,19 @@ func (s *Service) Search(ctx context.Context, request SearchRequest) (SearchPage
 	return s.gateway.Search(ctx, request)
 }
 
-// Detail 优先读取缓存，再复用 cmd 46 批量资料查询；查询失败时安全回退到列表快照。
+// Detail 始终通过 cmd 46 拉取完整资料，再用列表快照补齐协议明确可为空的字段。
+// 缓存只用于列表加速，不能冒充完整资料；查询失败或目标缺失必须显式报错。
 func (s *Service) Detail(ctx context.Context, fallback Person) (Person, error) {
 	fallback.ID = strings.TrimSpace(fallback.ID)
 	if fallback.ID == "" {
 		return Person{}, errors.New("联系人 ID 不能为空")
 	}
-	if s.cache != nil {
-		if cached, ok, err := s.cache.GetProfile(ctx, fallback.ID); err == nil && ok {
-			return mergePerson(cached, fallback), nil
-		}
-	}
 	if s.gateway == nil {
-		return fallback, nil
+		return Person{}, errors.New("通讯录网关未配置")
 	}
 	profiles, err := s.gateway.PullProfiles(ctx, []string{fallback.ID})
 	if err != nil {
-		return fallback, nil
+		return Person{}, err
 	}
 	for _, profile := range profiles {
 		if profile.ID != fallback.ID {
@@ -190,7 +312,7 @@ func (s *Service) Detail(ctx context.Context, fallback Person) (Person, error) {
 		s.remember(ctx, merged)
 		return merged, nil
 	}
-	return fallback, nil
+	return Person{}, errors.New("飞书未返回目标联系人资料")
 }
 
 // StartP2PChat 复用注入的 CreateP2PChat 回调；未配置回调时不伪造会话。
@@ -225,6 +347,21 @@ func mergePerson(primary, fallback Person) Person {
 	}
 	if primary.Name == "" {
 		primary.Name = fallback.Name
+	}
+	if primary.Alias == "" {
+		primary.Alias = fallback.Alias
+	}
+	if primary.NamePinyin == "" {
+		primary.NamePinyin = fallback.NamePinyin
+	}
+	if primary.Email == "" {
+		primary.Email = fallback.Email
+	}
+	if primary.EnterpriseEmail == "" {
+		primary.EnterpriseEmail = fallback.EnterpriseEmail
+	}
+	if primary.LeaderName == "" {
+		primary.LeaderName = fallback.LeaderName
 	}
 	if primary.AvatarKey == "" {
 		primary.AvatarKey = fallback.AvatarKey

@@ -32,6 +32,14 @@ type Profile struct {
 	// LeaderName 是直属上级姓名：取 Department[].DeptLeaders[] 中直属
 	// （LeaderType 判定）且内嵌 Leader 的姓名；无内嵌 Leader 留空。
 	LeaderName string
+	// NamePinyin/ActiveStatus/WorkStatus/IsSpecialFocus/IsGuest/IsFrozen 是通讯录
+	// 列表排序、在线状态与身份展示所需的 cmd 46 投影。
+	NamePinyin     string
+	ActiveStatus   int32
+	WorkStatus     int32
+	IsSpecialFocus bool
+	IsGuest        bool
+	IsFrozen       bool
 }
 
 // PullChattersByIds 使用字符串 chatter id 批量查询资料。
@@ -61,6 +69,12 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 			EnterpriseEmail: chatter.GetEnterpriseEmail(),
 			Description:     chatter.GetDescription(),
 			LeaderName:      directLeaderName(chatter.GetDepartment()),
+			NamePinyin:      chatter.GetNamePinyin(),
+			ActiveStatus:    chatter.GetActiveStatus(),
+			WorkStatus:      int32(chatter.GetWorkStatus().GetStatus()),
+			IsSpecialFocus:  chatter.GetIsSpecialFocus(),
+			IsGuest:         chatter.GetIsGuest(),
+			IsFrozen:        chatter.GetIsFrozen(),
 		}
 		if avatar := chatter.GetAvatar(); avatar != nil {
 			profile.AvatarKey = avatar.GetImageKey()

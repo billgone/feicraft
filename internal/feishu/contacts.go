@@ -6,16 +6,22 @@ import (
 	"strings"
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
+	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
+	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
 	goproto "google.golang.org/protobuf/proto"
 )
 
 const (
 	gatewayPullContacts                int32 = 37
+	gatewayPullContactEntries          int32 = 1060006
+	gatewayPullExternalContacts        int32 = 110306
+	gatewayGetMyGroupChats             int32 = 2037
 	gatewayPullDepartmentStructure     int32 = 80
 	gatewayUniversalSearch             int32 = 11021
 	gatewayPullVisibleDepartmentStruct int32 = 1104013
@@ -73,6 +79,93 @@ func (c *Client) PullContacts(ctx context.Context, request contacts.ContactsPage
 	page := contacts.ContactsPage{HasMore: response.GetHasMore(), NextUpdateTime: nextUpdateTime, People: make([]contacts.Person, 0, len(order))}
 	for _, id := range order {
 		page.People = append(page.People, people[id])
+	}
+	return page, nil
+}
+
+// PullContactEntries 使用 cmd 1060006 拉取官方动态通讯录导航入口。
+func (c *Client) PullContactEntries(ctx context.Context) (contacts.EntryPage, error) {
+	response := &pbcontacts.PullContactEntriesResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullContactEntries, &pbcontacts.PullContactEntriesRequest{
+		Scene: pbcontacts.PullContactEntriesRequest_CONTACTS.Enum(),
+	}, response); err != nil {
+		return contacts.EntryPage{}, err
+	}
+	page := contacts.EntryPage{Entries: make([]contacts.ContactEntry, 0, len(response.GetEntries()))}
+	for _, entry := range response.GetEntries() {
+		if entry == nil {
+			continue
+		}
+		page.Entries = append(page.Entries, contacts.ContactEntry{
+			Kind: contactEntryKind(entry.GetType()), Visible: entry.GetIsVisible(),
+		})
+	}
+	return page, nil
+}
+
+// PullExternalContacts 使用 cmd 110306 拉取外部联系人分页。
+func (c *Client) PullExternalContacts(ctx context.Context, request contacts.ExternalContactPageRequest) (contacts.ExternalContactPage, error) {
+	if request.Offset < 0 {
+		return contacts.ExternalContactPage{}, errors.New("外部联系人分页偏移不能为负数")
+	}
+	limit := request.Limit
+	if limit <= 0 {
+		limit = defaultContactsPageSize
+	}
+	response := &pbcontactv2.GetExternalContactListResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullExternalContacts, &pbcontactv2.GetExternalContactListRequest{
+		Offset: goproto.Int64(request.Offset), Limit: goproto.Int64(limit),
+	}, response); err != nil {
+		return contacts.ExternalContactPage{}, err
+	}
+	page := contacts.ExternalContactPage{HasMore: response.GetHasMore(), NextOffset: request.Offset, People: make([]contacts.Person, 0, len(response.GetContacts()))}
+	for _, contact := range response.GetContacts() {
+		if contact == nil || contact.GetUserInfo() == nil {
+			continue
+		}
+		person := contactPersonFromUserInfo(contact.GetUserInfo())
+		if person.ID == "" {
+			continue
+		}
+		page.People = append(page.People, person)
+		page.NextOffset++
+	}
+	return page, nil
+}
+
+// PullMyGroupChats 使用 cmd 2037 拉取我创建或我加入的群组。
+func (c *Client) PullMyGroupChats(ctx context.Context, request contacts.GroupPageRequest) (contacts.GroupPage, error) {
+	var kind pbimchats.GetMyGroupChatsRequest_Type
+	switch request.Kind {
+	case contacts.GroupCreated:
+		kind = pbimchats.GetMyGroupChatsRequest_MANAGE
+	case contacts.GroupJoined:
+		kind = pbimchats.GetMyGroupChatsRequest_JOIN
+	default:
+		return contacts.GroupPage{}, errors.New("群组页签类型无效")
+	}
+	if request.Time < 0 {
+		return contacts.GroupPage{}, errors.New("群组分页时间不能为负数")
+	}
+	count := request.Count
+	if count <= 0 {
+		count = defaultContactsPageSize
+	}
+	response := &pbimchats.GetMyGroupChatsResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayGetMyGroupChats, &pbimchats.GetMyGroupChatsRequest{
+		Type: kind.Enum(), Time: goproto.Int64(request.Time), Count: goproto.Int32(count),
+	}, response); err != nil {
+		return contacts.GroupPage{}, err
+	}
+	page := contacts.GroupPage{HasMore: response.GetHasMore(), NextTime: response.GetMinTime(), Total: response.GetTotalCount(), Groups: make([]contacts.Group, 0, len(response.GetChats()))}
+	for _, chat := range response.GetChats() {
+		if chat == nil || strings.TrimSpace(chat.GetId()) == "" {
+			continue
+		}
+		page.Groups = append(page.Groups, contacts.Group{
+			ID: chat.GetId(), Name: chat.GetName(), AvatarKey: chat.GetAvatar().GetKey(), MemberCount: chat.GetChatterCount(),
+			Unread: chat.GetNewMessageCount(), IsCrossTenant: chat.GetIsCrossTenant(),
+		})
 	}
 	return page, nil
 }
@@ -219,8 +312,11 @@ func (c *Client) PullProfiles(ctx context.Context, ids []string) ([]contacts.Per
 	people := make([]contacts.Person, 0, len(profiles))
 	for _, profile := range profiles {
 		person := contacts.Person{
-			ID: profile.ID, Name: profile.Name, AvatarKey: profile.AvatarKey, AvatarURL: profile.AvatarURL,
-			Type: int32(profile.Type), Departments: contactDepartments(profile.Departments),
+			ID: profile.ID, Name: profile.Name, Alias: profile.Alias, AvatarKey: profile.AvatarKey, AvatarURL: profile.AvatarURL,
+			Type: int32(profile.Type), Description: profile.Description, NamePinyin: profile.NamePinyin,
+			Email: profile.Email, EnterpriseEmail: profile.EnterpriseEmail, LeaderName: profile.LeaderName,
+			ActiveStatus: profile.ActiveStatus, WorkStatus: profile.WorkStatus, IsSpecialFocus: profile.IsSpecialFocus,
+			IsGuest: profile.IsGuest, IsFrozen: profile.IsFrozen, Departments: contactDepartments(profile.Departments),
 		}
 		people = append(people, person)
 	}
@@ -231,6 +327,18 @@ func contactPersonFromUser(user *pbentities.User) contacts.Person {
 	return contacts.Person{
 		ID: user.GetId(), Name: user.GetName(), AvatarURL: user.GetAvatarUrl(), AvatarKey: user.GetAvatar().GetImageKey(),
 		Description: user.GetDescription(), TenantID: user.GetTenantId(), UpdateTime: user.GetUpdateTime(), Type: 1,
+		NamePinyin: user.GetNamePinyin(),
+	}
+}
+
+func contactPersonFromUserInfo(user *pbbasicentities.UserInfo) contacts.Person {
+	if user == nil {
+		return contacts.Person{}
+	}
+	return contacts.Person{
+		ID: user.GetUserId(), Name: user.GetUserName(), Alias: user.GetAlias(), AvatarKey: user.GetAvatarKey(),
+		Description: user.GetDescription(), TenantID: user.GetTenantId(), NamePinyin: user.GetNamePy(),
+		IsSpecialFocus: user.GetIsSpecialFocus(), UpdateTime: user.GetAgreeTime(),
 	}
 }
 
@@ -243,9 +351,12 @@ func contactPersonFromChatter(chatter *pbentities.Chatter) contacts.Person {
 		avatarKey = chatter.GetAvatarImage().GetKey()
 	}
 	return contacts.Person{
-		ID: chatter.GetId(), Name: chatter.GetName(), AvatarKey: avatarKey, AvatarURL: chatter.GetAvatarUrl(),
+		ID: chatter.GetId(), Name: chatter.GetName(), Alias: chatter.GetAlias(), AvatarKey: avatarKey, AvatarURL: chatter.GetAvatarUrl(),
 		Type: int32(chatter.GetType()), Description: chatter.GetDescription(), TenantID: chatter.GetTenantId(),
-		UpdateTime: chatter.GetUpdateTime(), Departments: contactDepartments(chatter.GetDepartment()),
+		UpdateTime: chatter.GetUpdateTime(), NamePinyin: chatter.GetNamePinyin(), Email: chatter.GetEmail(),
+		EnterpriseEmail: chatter.GetEnterpriseEmail(), ActiveStatus: chatter.GetActiveStatus(),
+		WorkStatus: int32(chatter.GetWorkStatus().GetStatus()), IsSpecialFocus: chatter.GetIsSpecialFocus(),
+		IsGuest: chatter.GetIsGuest(), IsFrozen: chatter.GetIsFrozen(), Departments: contactDepartments(chatter.GetDepartment()),
 	}
 }
 
@@ -256,8 +367,17 @@ func contactDepartmentPage(department *pbentities.Department, users []*pbentitie
 			people = append(people, contactPersonFromChatter(user))
 		}
 	}
+	leaders := make([]contacts.Person, 0, len(department.GetDeptLeaders()))
+	for _, leader := range department.GetDeptLeaders() {
+		if leader == nil || leader.GetLeader() == nil {
+			continue
+		}
+		person := contactPersonFromChatter(leader.GetLeader())
+		person.IsLeader = true
+		leaders = append(leaders, person)
+	}
 	return contacts.DepartmentPage{
-		Department: contactDepartment(department), People: people, SubDepartments: contactDepartments(subDepartments),
+		Department: contactDepartment(department), People: people, Leaders: leaders, SubDepartments: contactDepartments(subDepartments),
 		HasMore: hasMore, HasMoreDepartments: hasMoreDepartments,
 		NextChatterOffset: request.ChatterOffset + int32(len(people)), NextDepartmentOffset: request.Offset + int32(len(subDepartments)),
 	}
@@ -283,6 +403,37 @@ func contactDepartments(departments []*pbentities.Department) []contacts.Departm
 	return result
 }
 
+func contactEntryKind(kind pbcontacts.PullContactEntriesResponse_Type) contacts.EntryKind {
+	switch kind {
+	case pbcontacts.PullContactEntriesResponse_Organization:
+		return contacts.EntryOrganization
+	case pbcontacts.PullContactEntriesResponse_ExternalContacts:
+		return contacts.EntryExternalContacts
+	case pbcontacts.PullContactEntriesResponse_NewContacts:
+		return contacts.EntryNewContacts
+	case pbcontacts.PullContactEntriesResponse_ChatGroups:
+		return contacts.EntryChatGroups
+	case pbcontacts.PullContactEntriesResponse_HelpDesks:
+		return contacts.EntryHelpDesks
+	case pbcontacts.PullContactEntriesResponse_EduContacts:
+		return contacts.EntryEduContacts
+	case pbcontacts.PullContactEntriesResponse_RelatedOrganizations:
+		return contacts.EntryRelatedOrganizations
+	case pbcontacts.PullContactEntriesResponse_SpecialFocus:
+		return contacts.EntrySpecialFocus
+	case pbcontacts.PullContactEntriesResponse_USER_GROUP:
+		return contacts.EntryUserGroup
+	case pbcontacts.PullContactEntriesResponse_MyAI:
+		return contacts.EntryMyAI
+	case pbcontacts.PullContactEntriesResponse_Email:
+		return contacts.EntryEmail
+	case pbcontacts.PullContactEntriesResponse_ContractUserGroup:
+		return contacts.EntryContractUserGroup
+	default:
+		return contacts.EntryUnknown
+	}
+}
+
 func contactDepartmentID(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -294,6 +445,18 @@ func contactDepartmentID(id string) string {
 func mergeContactPersons(primary, fallback contacts.Person) contacts.Person {
 	if primary.Name == "" {
 		primary.Name = fallback.Name
+	}
+	if primary.Alias == "" {
+		primary.Alias = fallback.Alias
+	}
+	if primary.NamePinyin == "" {
+		primary.NamePinyin = fallback.NamePinyin
+	}
+	if primary.Email == "" {
+		primary.Email = fallback.Email
+	}
+	if primary.EnterpriseEmail == "" {
+		primary.EnterpriseEmail = fallback.EnterpriseEmail
 	}
 	if primary.AvatarKey == "" {
 		primary.AvatarKey = fallback.AvatarKey

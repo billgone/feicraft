@@ -158,7 +158,7 @@ func TestSignOutResetsAccountScopedShellState(t *testing.T) {
 	service := notify.NewService(notify.ServiceOptions{Sink: sink})
 	defer service.Shutdown()
 	a.ConfigureNotifications(service)
-	contactService := &contactsPaneService{page: contacts.ContactsPage{People: []contacts.Person{{ID: "ou_1", Name: "张三"}}}}
+	contactService := &contactsPaneService{rootPage: contacts.DepartmentPage{Department: &contacts.Department{ID: "0", Name: "示例公司"}, People: []contacts.Person{{ID: "ou_1", Name: "张三"}}}}
 	a.SetContactsService(contactService)
 	if a.contacts == nil {
 		t.Fatal("联系人窗格未挂载")
@@ -168,8 +168,8 @@ func TestSignOutResetsAccountScopedShellState(t *testing.T) {
 		Preferences: ui.Preferences{ReduceMotion: true},
 	})
 	tester.Frame()
-	a.contacts.Load()
-	waitContactsPane(t, tester, func() bool { return paneSnapshot(a.contacts).loaded })
+	a.contacts.LoadEntries()
+	waitContactsPane(t, tester, func() bool { return paneSnapshot(a.contacts).entriesLoaded })
 	if err := controller.OpenChat("oc_notify", "通知会话"); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestSignOutResetsAccountScopedShellState(t *testing.T) {
 	if sink.closeAllCalls != 1 {
 		t.Fatalf("退出登录应关闭全部系统通知: %d", sink.closeAllCalls)
 	}
-	if got := paneSnapshot(a.contacts); got.loaded || len(got.rows) != 0 || got.detail.ID != "" {
+	if got := paneSnapshot(a.contacts); got.entriesLoaded || got.active != contacts.EntryUnknown {
 		t.Fatalf("退出登录应清空联系人窗格: %+v", got)
 	}
 	a.notificationMu.Lock()

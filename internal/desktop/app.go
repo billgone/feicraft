@@ -417,6 +417,73 @@ func (g *desktopContactsGateway) Contacts(ctx context.Context, request contacts.
 	}
 	return client.PullContacts(ctx, request)
 }
+
+func (g *desktopContactsGateway) PullContactEntries(ctx context.Context) (contacts.EntryPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.EntryPage{}, err
+	}
+	return client.PullContactEntries(ctx)
+}
+func (g *desktopContactsGateway) PullExternalContacts(ctx context.Context, request contacts.ExternalContactPageRequest) (contacts.ExternalContactPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.ExternalContactPage{}, err
+	}
+	return client.PullExternalContacts(ctx, request)
+}
+
+func (g *desktopContactsGateway) PullMyGroupChats(ctx context.Context, request contacts.GroupPageRequest) (contacts.GroupPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.GroupPage{}, err
+	}
+	return client.PullMyGroupChats(ctx, request)
+}
+
+func (g *desktopContactsGateway) PullChatApplications(ctx context.Context, cursor string, count int32) (contacts.ContactApplicationPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.ContactApplicationPage{}, err
+	}
+	return client.PullChatApplications(ctx, cursor, count)
+}
+func (g *desktopContactsGateway) ProcessChatApplication(ctx context.Context, request contacts.ProcessApplicationRequest) error {
+	client, _, err := g.active()
+	if err != nil {
+		return err
+	}
+	return client.ProcessChatApplication(ctx, request)
+}
+func (g *desktopContactsGateway) InviteEnterpriseMembers(ctx context.Context, request contacts.EnterpriseInviteRequest) (contacts.EnterpriseInviteResult, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.EnterpriseInviteResult{}, err
+	}
+	return client.InviteEnterpriseMembers(ctx, request)
+}
+func (g *desktopContactsGateway) SendExternalInvitation(ctx context.Context, request contacts.ExternalInviteRequest) (contacts.ExternalInviteResult, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.ExternalInviteResult{}, err
+	}
+	return client.SendExternalInvitation(ctx, request)
+}
+func (g *desktopContactsGateway) PullServiceDesks(ctx context.Context, offset, count int32) (contacts.ServiceDeskPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.ServiceDeskPage{}, err
+	}
+	return client.PullServiceDesks(ctx, offset, count)
+}
+func (g *desktopContactsGateway) CreateGroup(ctx context.Context, request contacts.CreateGroupRequest) (contacts.CreateGroupResult, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.CreateGroupResult{}, err
+	}
+	return client.CreateGroup(ctx, request)
+}
+
 func (g *desktopContactsGateway) PullDepartmentStructure(ctx context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
 	client, _, err := g.active()
 	if err != nil {
@@ -436,7 +503,42 @@ func (g *desktopContactsGateway) Search(ctx context.Context, request contacts.Se
 	if err != nil {
 		return contacts.SearchPage{}, err
 	}
-	return client.UniversalSearch(ctx, request)
+	return client.UniversalSearchV2(ctx, request)
+}
+func (g *desktopContactsGateway) GetUserProfile(ctx context.Context, userID string) (contacts.Profile, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.Profile{}, err
+	}
+	return client.GetUserProfile(ctx, userID)
+}
+func (g *desktopContactsGateway) FocusContacts(ctx context.Context) (contacts.ContactsPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.ContactsPage{}, err
+	}
+	return client.FocusContacts(ctx)
+}
+func (g *desktopContactsGateway) UpdateSpecialFocus(ctx context.Context, userID string, focus bool) error {
+	client, _, err := g.active()
+	if err != nil {
+		return err
+	}
+	return client.UpdateSpecialFocus(ctx, userID, focus)
+}
+func (g *desktopContactsGateway) EmailContacts(ctx context.Context, cursor string, limit uint32) (contacts.EmailContactPage, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return contacts.EmailContactPage{}, err
+	}
+	return client.EmailContacts(ctx, cursor, limit)
+}
+func (g *desktopContactsGateway) UploadImage(ctx context.Context, data []byte, fileName string) (string, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return "", err
+	}
+	return client.UploadImage(ctx, data, fileName)
 }
 func (g *desktopContactsGateway) PullProfiles(ctx context.Context, ids []string) ([]contacts.Person, error) {
 	client, _, err := g.active()

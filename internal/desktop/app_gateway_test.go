@@ -30,10 +30,13 @@ import (
 	pbchat "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
+	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	pbsearchbasic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
+	pbsearchcommon "github.com/qiangyt/FeiCraft/internal/pb/search/v2/common"
+	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -65,10 +68,14 @@ func (g *gatewayScript) handler() http.Handler {
 			command = 80
 		case "13":
 			command = 13
-		case "11021":
-			command = 11021
+		case "40102":
+			command = 40102
 		case "1104013":
 			command = 1104013
+		case "1060006":
+			command = 1060006
+		case "50100":
+			command = 50100
 		default:
 			http.Error(w, "unexpected command", http.StatusBadRequest)
 			return
@@ -153,12 +160,14 @@ func contactScript() *gatewayScript {
 			Department: &pbentities.Department{Id: goproto.String("d2"), Name: goproto.String("平台")},
 			Users:      []*pbentities.ContactUser{{Chatter: &pbentities.Chatter{Id: goproto.String("ou_1"), Name: goproto.String("张三")}}},
 		}},
-		11021: &pbusearch.UniversalSearchResponse{Header: &pbusearch.SearchCommonResponseHeader{
+		40102: &pbsearchv2.UniversalSearchResponse{Header: &pbsearchcommon.SearchCommonResponseHeader{
 			Total: goproto.Int32(1), SearchSession: goproto.String("sess"),
-		}, Results: []*pbusearch.SearchResult{
-			{Id: goproto.String("ou_2"), Type: pbusearch.SearchEntityType_USER.Enum(), TitleHighlighted: goproto.String("李四")},
+		}, Results: []*pbsearchcommon.SearchResult{
+			{Id: goproto.String("ou_2"), SourceType: pbsearchcommon.ResultSourceType_DEFAULT.Enum(), Type: pbsearchbasic.SearchEntityType_USER.Enum(), TitleHighlighted: goproto.String("李四")},
 		}},
-		13: &pbchat.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_new"), Name: goproto.String("张三")}},
+		1060006: &pbcontacts.PullContactEntriesResponse{Entries: []*pbcontacts.PullContactEntriesResponse_ContactEntry{{Type: pbcontacts.PullContactEntriesResponse_Organization.Enum(), IsVisible: goproto.Bool(true)}}},
+		50100:   &pbcontactv2.GetUserProfileResponse{UserInfo: &pbcontactv2.GetUserProfileResponse_UserInfo{UserId: goproto.String("ou_1"), UserName: goproto.String("张三")}},
+		13:      &pbchat.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_new"), Name: goproto.String("张三")}},
 	}}
 }
 
@@ -259,7 +268,7 @@ func TestContactsGatewayPropagatesUpstreamErrors(t *testing.T) {
 		t.Fatal("未脚本化的 cmd 80 应失败")
 	}
 	if _, err := g.Search(ctx, contacts.SearchRequest{Query: "张"}); err == nil {
-		t.Fatal("未脚本化的 cmd 11021 应失败")
+		t.Fatal("未脚本化的 cmd 40102 应失败")
 	}
 	if _, err := g.PullProfiles(ctx, []string{"ou_1"}); err == nil {
 		t.Fatal("未脚本化的 cmd 46 应失败")
@@ -516,14 +525,12 @@ func TestDesktopContactsPaneStartsP2PChatThroughGateway(t *testing.T) {
 	if err := tester.Click("通讯录"); err != nil {
 		t.Fatalf("切换通讯录: %v", err)
 	}
-	if err := tester.Click("加载联系人"); err != nil {
-		t.Fatalf("加载联系人: %v", err)
-	}
 	waitUntil(t, tester, func() bool { return tester.HasText("张三") }, "联系人列表未通过桌面网关加载")
-	if err := tester.Click("张三"); err != nil {
-		t.Fatalf("打开联系人详情: %v", err)
+	if err := tester.Click("查看联系人 张三"); err != nil {
+		t.Fatalf("打开联系人资料: %v", err)
 	}
-	if err := tester.Click("发起私聊"); err != nil {
+	waitUntil(t, tester, func() bool { return tester.HasText("联系人资料") && tester.HasText("ou_1") }, "联系人资料未通过 cmd 50100 加载")
+	if err := tester.Click("资料卡消息"); err != nil {
 		t.Fatalf("发起私聊: %v", err)
 	}
 	waitUntil(t, tester, func() bool {
@@ -532,8 +539,8 @@ func TestDesktopContactsPaneStartsP2PChatThroughGateway(t *testing.T) {
 	if hits := g.hitsOf(13); hits < 1 {
 		t.Fatalf("发起私聊应经网关 cmd 13 建会话，实际 %d 次", hits)
 	}
-	if hits := g.hitsOf(37); hits < 1 {
-		t.Fatalf("联系人列表应经网关 cmd 37 拉取，实际 %d 次", hits)
+	if hits := g.hitsOf(1104013); hits < 1 {
+		t.Fatalf("联系人列表应经网关 cmd 1104013 拉取，实际 %d 次", hits)
 	}
 	state := a.Controller().State()
 	if !state.SignedIn {

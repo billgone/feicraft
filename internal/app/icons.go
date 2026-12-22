@@ -31,6 +31,15 @@ var (
 	IconPlus       = iconSVG(`<path d="M12 5 v14"/><path d="M5 12 h14"/>`)
 	IconSearch     = iconSVG(`<circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 L20 20"/>`)
 
+	// 通讯录入口图标（iter-019，24px 网格自绘；不复刻官方素材）。
+	IconContactsOrganization = iconSVG(`<rect x="4.5" y="4.5" width="15" height="15" rx="2"/><path d="M8.5 9 h7"/><path d="M8.5 12.5 h7"/><path d="M8.5 16 h4"/>`)
+	IconContactsExternal     = iconSVG(`<circle cx="9" cy="8.5" r="3"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M4 19.5 a5 5 0 0 1 10 0"/><path d="M16 15.5 a4.2 4.2 0 0 1 4.5 4"/>`)
+	IconContactsNew          = iconSVG(`<circle cx="9.5" cy="8.5" r="3.2"/><path d="M4 19.5 a5.5 5.5 0 0 1 11 0"/><path d="M18 8.5 v5"/><path d="M15.5 11 h5"/>`)
+	IconContactsStar         = iconSVG(`<path d="M12 3.8 l2.6 5.3 5.8.85 -4.2 4.1 1 5.8 -5.2 -2.75 -5.2 2.75 1 -5.8 -4.2 -4.1 5.8 -.85 z"/>`)
+	IconContactsMail         = iconSVG(`<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4.5 7.5 l7.5 5.5 7.5 -5.5"/>`)
+	IconContactsGroups       = IconGroupMembers
+	IconContactsHelpdesk     = iconSVG(`<path d="M4.5 13 v-2 a7.5 7.5 0 0 1 15 0 v2"/><rect x="3.5" y="12" width="4" height="6" rx="1.5"/><rect x="16.5" y="12" width="4" height="6" rx="1.5"/><path d="M19 18 v0.5 a2.5 2.5 0 0 1 -2.5 2.5 h-3"/>`)
+
 	// 分组面板图标（iter-017，设计 §4；逐枚对照 captures/ui-iter017/crops/
 	// icon-*.png 4x 特写自绘，禁止拷贝官方素材。24px 网格、描边 1.8、实心件
 	// 用 fill=currentColor。复用/重绘决策（与特写逐枚比对）：
@@ -170,6 +179,14 @@ func allIcons() map[string]*ui.SVG {
 		"nav.approve":   IconNavApprove,
 		"nav.plus":      IconPlus,
 		"nav.search":    IconSearch,
+		// 通讯录入口图标（iter-019）。
+		"contacts.organization": IconContactsOrganization,
+		"contacts.external":     IconContactsExternal,
+		"contacts.new":          IconContactsNew,
+		"contacts.star":         IconContactsStar,
+		"contacts.mail":         IconContactsMail,
+		"contacts.groups":       IconContactsGroups,
+		"contacts.helpdesk":     IconContactsHelpdesk,
 		// 分组面板图标（iter-017）。
 		"group.toggle-closed":  IconGroupToggleClosed,
 		"group.toggle-open":    IconGroupToggleOpen,

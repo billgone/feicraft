@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/calendar"
+	"github.com/qiangyt/FeiCraft/internal/contacts"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	"github.com/qiangyt/FeiCraft/internal/media"
 	"github.com/qiangyt/FeiCraft/internal/model"
 	"github.com/qiangyt/FeiCraft/internal/notify"
@@ -446,13 +448,36 @@ func (a *App) SetCalendarService(service calendar.Reader) error {
 	return nil
 }
 
-// SetContactsService 挂载原生通讯录窗格；nil 时保留聊天主视图。
+// SetContactsService 挂载原生通讯录窗格；nil 时清空旧窗格，避免旧账号残留。
 func (a *App) SetContactsService(service ContactsService) {
-	pane, err := NewContactsPane(service)
-	if err != nil {
+	if service == nil {
+		if a.contacts != nil {
+			a.contacts.Reset()
+		}
+		a.contacts = nil
+		logging.Default().Warn("通讯录服务未配置，入口已禁用")
+		a.invalidateWindow()
 		return
 	}
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		logging.Default().Error("通讯录窗格创建失败", "error", err)
+		a.invalidateWindow()
+		return
+	}
+	pane.onOpenChat = a.openChatFromContacts
+	pane.invalidate = a.invalidateWindow
 	a.contacts = pane
+}
+
+func (a *App) openChatFromContacts(chatID, name string) {
+	a.selectSection(sectionChats)
+	if err := a.controller.OpenChat(chatID, name); err != nil {
+		logging.Default().Error("通讯录打开会话失败", "chat_id", chatID, "error", err)
+		return
+	}
+	_ = a.controller.SelectChat(chatID)
+	a.invalidateWindow()
 }
 
 // ConfigureTray 注入桌面托盘；无托盘或创建失败时关闭策略保持原生退出。
@@ -757,6 +782,9 @@ func (a *App) jumpToSearchResult(target Target) {
 	switch target.Kind {
 	case TargetContact:
 		a.selectSection(sectionContacts)
+		if a.contacts != nil && target.UserID != "" {
+			a.contacts.openProfile(contacts.Person{ID: target.UserID})
+		}
 		return
 	case TargetMessage, TargetChat:
 		a.selectSection(sectionChats)
@@ -786,6 +814,9 @@ func (a *App) selectSection(section nativeSection) {
 	}
 	if section == sectionCalendar && a.calendar != nil {
 		a.calendar.Load()
+	}
+	if section == sectionContacts && a.contacts != nil {
+		a.contacts.LoadEntries()
 	}
 	a.invalidateWindow()
 }
@@ -887,6 +918,10 @@ func (a *App) view(c *ui.Context) {
 	// 计算显示截止时刻（测试 Tester.Advance 可确定性推进）。
 	now := c.Now()
 	switch {
+	case c.Shortcut(ui.Ctrl, ui.KeyK):
+		if a.searchPane != nil {
+			a.selectSection(sectionSearch)
+		}
 	case c.Shortcut(ui.Ctrl, ui.KeyEqual):
 		a.zoomStepBy(1, now)
 	case c.Shortcut(ui.Ctrl, ui.KeyMinus):
@@ -959,11 +994,11 @@ func (a *App) currentSection() nativeSection {
 // 间滑动过渡（官方为渐变滑动；时长/曲线为推断设计待真机校准），ReduceMotion
 // 或 DisableAnimations 时 vendor 即达。聊天列 Split 直接绑定 chatColumnWidth
 // （拖拽直写该字段），动画期间由本函数逐帧把面板宽增量计入 chatColumnWidth
-//（groupPanelApplied 记已计入部分，收尾恰为 ±GroupPanelWidth），故列表宽
+// （groupPanelApplied 记已计入部分，收尾恰为 ±GroupPanelWidth），故列表宽
 // chatColumnWidth−panelWidth 全程恒定（R2 列表宽不缩，随面板右移）。面板经
 // ClipX 裁剪揭示（vendor collapsible.Panel 同款）：外列随动画增宽、内列恒
 // 178 自左向右渐显。切出消息区后动画状态随节点销毁，回切后首次收展即达
-//——已知小限制（报告 iter-017 §9）。
+// ——已知小限制（报告 iter-017 §9）。
 func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 	chats := filterChats(state.chats, a.groupFilter)
 	row := ui.Row(c).FillHeight().Shrink(0).Gap(0)

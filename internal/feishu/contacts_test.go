@@ -185,11 +185,15 @@ func TestPullProfilesReusesCmd46AndMapsDTO(t *testing.T) {
 			t.Fatalf("cmd 46 资料请求不符: %+v", &request)
 		}
 	}}}, []actionReply{{command: 46, message: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
-		"ou_1": {Id: goproto.String("ou_1"), Name: goproto.String("张三"), Type: pbentities.ChatterType_USER.Enum(), Department: []*pbentities.Department{{Id: goproto.String("d1"), Name: goproto.String("研发")}}},
+		"ou_1": {Id: goproto.String("ou_1"), Name: goproto.String("张三"), Alias: goproto.String("zhangsan"), Email: goproto.String("zhangsan@example.test"), EnterpriseEmail: goproto.String("zhangsan@corp.example.test"), Description: goproto.String("研发工程师"), NamePinyin: goproto.String("zhangsan"), ActiveStatus: goproto.Int32(1), IsSpecialFocus: goproto.Bool(true), Type: pbentities.ChatterType_USER.Enum(), Department: []*pbentities.Department{{Id: goproto.String("d1"), Name: goproto.String("研发"), DeptLeaders: []*pbentities.DepartmentLeader{{LeaderType: pbentities.LeaderType_MainLeader.Enum(), LeaderID: goproto.Int64(1), Leader: &pbentities.Chatter{Id: goproto.String("ou_leader"), Name: goproto.String("张经理")}}}}}},
 	}}}})
 	people, err := client.PullProfiles(context.Background(), []string{"ou_1"})
 	if err != nil || len(people) != 1 || people[0].ID != "ou_1" || people[0].Name != "张三" || people[0].Type != 1 || len(people[0].Departments) != 1 || people[0].Departments[0].Name != "研发" {
 		t.Fatalf("cmd 46 通讯录资料 DTO 不符: %+v, %v", people, err)
+	}
+	profile := people[0]
+	if profile.Alias != "zhangsan" || profile.Email != "zhangsan@example.test" || profile.EnterpriseEmail != "zhangsan@corp.example.test" || profile.Description != "研发工程师" || profile.NamePinyin != "zhangsan" || profile.ActiveStatus != 1 || !profile.IsSpecialFocus || profile.LeaderName != "张经理" {
+		t.Fatalf("cmd 46 完整资料字段丢失: %+v", profile)
 	}
 }
 

@@ -24,36 +24,147 @@ func TestServiceLoadsAndSearchesThroughGateway(t *testing.T) {
 	}
 }
 
-func TestServiceDetailUsesCacheThenCmd46ProfilesAndMergesFallback(t *testing.T) {
+func TestServiceLoadsDynamicEntriesThroughGateway(t *testing.T) {
+	gateway := &serviceGateway{entriesPage: EntryPage{Entries: []ContactEntry{{Kind: EntryOrganization, Visible: true}}}}
+	service := NewService(gateway, nil, nil)
+	page, err := service.Entries(context.Background())
+	if err != nil || len(page.Entries) != 1 || page.Entries[0].Kind != EntryOrganization || !page.Entries[0].Visible {
+		t.Fatalf("动态导航未委托网关: %+v, %v", page, err)
+	}
+}
+
+func TestServiceLoadsExternalContactsThroughGateway(t *testing.T) {
+	gateway := &serviceGateway{externalPage: ExternalContactPage{People: []Person{{ID: "ou_ext", Name: "外部"}}, HasMore: true, NextOffset: 21}}
+	service := NewService(gateway, nil, nil)
+	page, err := service.ExternalContacts(context.Background(), ExternalContactPageRequest{Offset: 20, Limit: 20})
+	if err != nil || !page.HasMore || page.NextOffset != 21 || len(page.People) != 1 || gateway.externalRequest.Offset != 20 {
+		t.Fatalf("外部联系人未委托网关: %+v, %+v, %v", page, gateway.externalRequest, err)
+	}
+}
+
+func TestServiceLoadsMyGroupChatsThroughGateway(t *testing.T) {
+	gateway := &serviceGateway{groupPage: GroupPage{Groups: []Group{{ID: "oc_1", Name: "群"}}, HasMore: true, NextTime: 50, Total: 2}}
+	service := NewService(gateway, nil, nil)
+	page, err := service.MyGroupChats(context.Background(), GroupPageRequest{Kind: GroupCreated, Time: 100, Count: 20})
+	if err != nil || !page.HasMore || page.NextTime != 50 || page.Total != 2 || len(page.Groups) != 1 || gateway.groupRequest.Kind != GroupCreated {
+		t.Fatalf("我的群组未委托网关: %+v, %+v, %v", page, gateway.groupRequest, err)
+	}
+}
+
+func TestServiceModulesRejectMissingGateway(t *testing.T) {
+	service := NewService(nil, nil, nil)
+	ctx := context.Background()
+	if _, err := service.PullChatApplications(ctx, "", 40); err == nil {
+		t.Fatal("申请列表缺网关应报错")
+	}
+	if err := service.ProcessChatApplication(ctx, ProcessApplicationRequest{}); err == nil {
+		t.Fatal("申请处理缺网关应报错")
+	}
+	if _, err := service.InviteEnterpriseMembers(ctx, EnterpriseInviteRequest{}); err == nil {
+		t.Fatal("企业邀请缺网关应报错")
+	}
+	if _, err := service.SendExternalInvitation(ctx, ExternalInviteRequest{}); err == nil {
+		t.Fatal("外部邀请缺网关应报错")
+	}
+	if _, err := service.PullServiceDesks(ctx, 0, 20); err == nil {
+		t.Fatal("服务台缺网关应报错")
+	}
+	if _, err := service.CreateGroup(ctx, CreateGroupRequest{}); err == nil {
+		t.Fatal("建群缺网关应报错")
+	}
+	if _, err := service.FocusContacts(ctx); err == nil {
+		t.Fatal("星标缺网关应报错")
+	}
+	if err := service.UpdateSpecialFocus(ctx, "123", true); err == nil {
+		t.Fatal("星标更新缺网关应报错")
+	}
+	if _, err := service.EmailContacts(ctx, "0", 50); err == nil {
+		t.Fatal("邮箱联系人缺网关应报错")
+	}
+	if _, err := service.UploadImage(ctx, nil, "a.png"); err == nil {
+		t.Fatal("图片上传缺网关应报错")
+	}
+	if _, err := service.Profile(ctx, "ou_1"); err == nil {
+		t.Fatal("资料缺网关应报错")
+	}
+}
+
+func TestServiceDelegatesContactsModules(t *testing.T) {
+	gateway := &serviceGateway{
+		applicationPage:      ContactApplicationPage{Items: []ContactApplication{{ID: "app"}}},
+		enterpriseResult:     EnterpriseInviteResult{Success: true},
+		externalInviteResult: ExternalInviteResult{Success: true},
+		serviceDeskPage:      ServiceDeskPage{Items: []ServiceDesk{{ID: "desk"}}},
+		createGroupResult:    CreateGroupResult{ChatID: "oc_new"},
+		focusPage:            ContactsPage{People: []Person{{ID: "ou_focus"}}},
+		emailPage:            EmailContactPage{People: []Person{{ID: "card"}}},
+		profileResult:        Profile{Person: Person{ID: "ou_profile"}},
+	}
+	service := NewService(gateway, nil, nil)
+	ctx := context.Background()
+	if page, err := service.PullChatApplications(ctx, "cursor", 40); err != nil || len(page.Items) != 1 || gateway.applicationCursor != "cursor" || gateway.applicationCount != 40 {
+		t.Fatalf("申请列表委托失败: %+v %v", page, err)
+	}
+	if err := service.ProcessChatApplication(ctx, ProcessApplicationRequest{ID: "app", Status: ApplicationAgreed}); err != nil || gateway.processRequest.ID != "app" {
+		t.Fatalf("申请处理委托失败: %v", err)
+	}
+	if result, err := service.InviteEnterpriseMembers(ctx, EnterpriseInviteRequest{Mobiles: []string{"123"}}); err != nil || !result.Success || len(gateway.enterpriseRequest.Mobiles) != 1 {
+		t.Fatalf("企业邀请委托失败: %+v %v", result, err)
+	}
+	if result, err := service.SendExternalInvitation(ctx, ExternalInviteRequest{ContactPoint: "a@example.test"}); err != nil || !result.Success || gateway.externalInviteRequest.ContactPoint != "a@example.test" {
+		t.Fatalf("外部邀请委托失败: %+v %v", result, err)
+	}
+	if page, err := service.PullServiceDesks(ctx, 5, 20); err != nil || len(page.Items) != 1 || gateway.serviceDeskOffset != 5 || gateway.serviceDeskCount != 20 {
+		t.Fatalf("服务台委托失败: %+v %v", page, err)
+	}
+	if result, err := service.CreateGroup(ctx, CreateGroupRequest{Name: "群"}); err != nil || result.ChatID != "oc_new" || gateway.createGroupRequest.Name != "群" {
+		t.Fatalf("建群委托失败: %+v %v", result, err)
+	}
+	if page, err := service.FocusContacts(ctx); err != nil || len(page.People) != 1 {
+		t.Fatalf("星标委托失败: %+v %v", page, err)
+	}
+	if err := service.UpdateSpecialFocus(ctx, "123", true); err != nil {
+		t.Fatalf("星标更新委托失败: %v", err)
+	}
+	if page, err := service.EmailContacts(ctx, "0", 50); err != nil || len(page.People) != 1 {
+		t.Fatalf("邮箱联系人委托失败: %+v %v", page, err)
+	}
+	if key, err := service.UploadImage(ctx, []byte("img"), "a.png"); err != nil || key != "avatar_key" {
+		t.Fatalf("图片上传委托失败: %q %v", key, err)
+	}
+	if profile, err := service.Profile(ctx, "ou_profile"); err != nil || profile.ID != "ou_profile" {
+		t.Fatalf("资料委托失败: %+v %v", profile, err)
+	}
+}
+
+func TestServiceDetailAlwaysFetchesCompleteProfileAndMergesFallback(t *testing.T) {
 	ctx := context.Background()
 	cache := &memoryProfileCache{profiles: map[string]Person{"ou_cached": {ID: "ou_cached", Name: "缓存姓名"}}}
 	gateway := &serviceGateway{profiles: []Person{{ID: "ou_live", Name: "", AvatarURL: "https://avatar.test/live"}}}
 	service := NewService(gateway, cache, nil)
 
 	cached, err := service.Detail(ctx, Person{ID: "ou_cached"})
-	if err != nil || cached.Name != "缓存姓名" || gateway.profileCalls != 0 {
-		t.Fatalf("资料缓存未命中: %+v, calls=%d, err=%v", cached, gateway.profileCalls, err)
+	if err == nil || cached.ID != "" || gateway.profileCalls != 1 {
+		t.Fatalf("缓存快照不得冒充完整资料: %+v, calls=%d, err=%v", cached, gateway.profileCalls, err)
 	}
 
+	gateway.profiles = []Person{{ID: "ou_live", Name: "", AvatarURL: "https://avatar.test/live"}}
 	live, err := service.Detail(ctx, Person{ID: "ou_live", Name: "列表姓名", Description: "列表简介"})
 	if err != nil || live.Name != "列表姓名" || live.AvatarURL != "https://avatar.test/live" || live.Description != "列表简介" {
-		t.Fatalf("cmd 46 资料未与列表回退合并: %+v, %v", live, err)
+		t.Fatalf("cmd 46 资料未与列表快照合并: %+v, %v", live, err)
 	}
-	if gateway.profileCalls != 1 || !reflect.DeepEqual(gateway.profileIDs, []string{"ou_live"}) {
+	if gateway.profileCalls != 2 || !reflect.DeepEqual(gateway.profileIDs, []string{"ou_cached", "ou_live"}) {
 		t.Fatalf("未复用 cmd 46 资料查询: calls=%d ids=%v", gateway.profileCalls, gateway.profileIDs)
-	}
-	if cachedAgain, err := service.Detail(ctx, Person{ID: "ou_live"}); err != nil || cachedAgain.Name != "列表姓名" || gateway.profileCalls != 1 {
-		t.Fatalf("查询结果未进入资料缓存: %+v, calls=%d, err=%v", cachedAgain, gateway.profileCalls, err)
 	}
 }
 
-func TestServiceDetailFallsBackWhenProfileLookupFails(t *testing.T) {
+func TestServiceDetailPropagatesProfileLookupFailure(t *testing.T) {
 	gateway := &serviceGateway{profileErr: errors.New("资料权限不足")}
 	service := NewService(gateway, nil, nil)
 	fallback := Person{ID: "ou_hidden", Name: "可见姓名", Departments: []Department{{ID: "d1", Name: "研发"}}}
 	got, err := service.Detail(context.Background(), fallback)
-	if err != nil || !reflect.DeepEqual(got, fallback) {
-		t.Fatalf("资料失败未安全回退: %+v, %v", got, err)
+	if err == nil || !strings.Contains(err.Error(), "资料权限不足") || got.ID != "" {
+		t.Fatalf("资料失败必须显式报错且不得返回快照: %+v, %v", got, err)
 	}
 }
 
@@ -73,25 +184,112 @@ func TestServiceStartP2PChatInvokesCallback(t *testing.T) {
 }
 
 type serviceGateway struct {
-	contactsPage    ContactsPage
-	contactsRequest ContactsPageRequest
-	contactsErr     error
-	departmentPage  DepartmentPage
-	departmentReq   DepartmentPageRequest
-	visiblePage     DepartmentPage
-	visibleReq      DepartmentPageRequest
-	searchPage      SearchPage
-	searchRequest   SearchRequest
-	searchErr       error
-	profiles        []Person
-	profileIDs      []string
-	profileCalls    int
-	profileErr      error
+	contactsPage          ContactsPage
+	contactsRequest       ContactsPageRequest
+	contactsErr           error
+	entriesPage           EntryPage
+	entriesErr            error
+	externalPage          ExternalContactPage
+	externalRequest       ExternalContactPageRequest
+	externalErr           error
+	groupPage             GroupPage
+	groupRequest          GroupPageRequest
+	groupErr              error
+	applicationPage       ContactApplicationPage
+	applicationCursor     string
+	applicationCount      int32
+	processRequest        ProcessApplicationRequest
+	processErr            error
+	enterpriseResult      EnterpriseInviteResult
+	enterpriseRequest     EnterpriseInviteRequest
+	enterpriseErr         error
+	externalInviteResult  ExternalInviteResult
+	externalInviteRequest ExternalInviteRequest
+	externalInviteErr     error
+	serviceDeskPage       ServiceDeskPage
+	serviceDeskOffset     int32
+	serviceDeskCount      int32
+	serviceDeskErr        error
+	createGroupResult     CreateGroupResult
+	createGroupRequest    CreateGroupRequest
+	createGroupErr        error
+	profileResult         Profile
+	profileLookupErr      error
+	focusPage             ContactsPage
+	focusErr              error
+	emailPage             EmailContactPage
+	emailErr              error
+	departmentPage        DepartmentPage
+	departmentReq         DepartmentPageRequest
+	visiblePage           DepartmentPage
+	visibleReq            DepartmentPageRequest
+	searchPage            SearchPage
+	searchRequest         SearchRequest
+	searchErr             error
+	profiles              []Person
+	profileIDs            []string
+	profileCalls          int
+	profileErr            error
 }
 
 func (g *serviceGateway) Contacts(_ context.Context, request ContactsPageRequest) (ContactsPage, error) {
 	g.contactsRequest = request
 	return g.contactsPage, g.contactsErr
+}
+func (g *serviceGateway) PullContactEntries(context.Context) (EntryPage, error) {
+	return g.entriesPage, g.entriesErr
+}
+func (g *serviceGateway) PullExternalContacts(_ context.Context, request ExternalContactPageRequest) (ExternalContactPage, error) {
+	g.externalRequest = request
+	return g.externalPage, g.externalErr
+}
+func (g *serviceGateway) PullMyGroupChats(_ context.Context, request GroupPageRequest) (GroupPage, error) {
+	g.groupRequest = request
+	return g.groupPage, g.groupErr
+}
+func (g *serviceGateway) PullChatApplications(_ context.Context, cursor string, count int32) (ContactApplicationPage, error) {
+	g.applicationCursor = cursor
+	g.applicationCount = count
+	return g.applicationPage, nil
+}
+func (g *serviceGateway) ProcessChatApplication(_ context.Context, request ProcessApplicationRequest) error {
+	g.processRequest = request
+	return g.processErr
+}
+func (g *serviceGateway) InviteEnterpriseMembers(_ context.Context, request EnterpriseInviteRequest) (EnterpriseInviteResult, error) {
+	g.enterpriseRequest = request
+	return g.enterpriseResult, g.enterpriseErr
+}
+func (g *serviceGateway) SendExternalInvitation(_ context.Context, request ExternalInviteRequest) (ExternalInviteResult, error) {
+	g.externalInviteRequest = request
+	return g.externalInviteResult, g.externalInviteErr
+}
+func (g *serviceGateway) PullServiceDesks(_ context.Context, offset, count int32) (ServiceDeskPage, error) {
+	g.serviceDeskOffset = offset
+	g.serviceDeskCount = count
+	return g.serviceDeskPage, g.serviceDeskErr
+}
+func (g *serviceGateway) CreateGroup(_ context.Context, request CreateGroupRequest) (CreateGroupResult, error) {
+	g.createGroupRequest = request
+	return g.createGroupResult, g.createGroupErr
+}
+func (g *serviceGateway) GetUserProfile(_ context.Context, userID string) (Profile, error) {
+	if g.profileResult.Person.ID == "" {
+		g.profileResult.Person.ID = userID
+	}
+	return g.profileResult, g.profileLookupErr
+}
+func (g *serviceGateway) FocusContacts(context.Context) (ContactsPage, error) {
+	return g.focusPage, g.focusErr
+}
+func (g *serviceGateway) UpdateSpecialFocus(context.Context, string, bool) error {
+	return nil
+}
+func (g *serviceGateway) EmailContacts(context.Context, string, uint32) (EmailContactPage, error) {
+	return g.emailPage, g.emailErr
+}
+func (g *serviceGateway) UploadImage(context.Context, []byte, string) (string, error) {
+	return "avatar_key", nil
 }
 func (g *serviceGateway) PullDepartmentStructure(_ context.Context, request DepartmentPageRequest) (DepartmentPage, error) {
 	g.departmentReq = request
@@ -107,7 +305,7 @@ func (g *serviceGateway) Search(_ context.Context, request SearchRequest) (Searc
 }
 func (g *serviceGateway) PullProfiles(_ context.Context, ids []string) ([]Person, error) {
 	g.profileCalls++
-	g.profileIDs = append([]string(nil), ids...)
+	g.profileIDs = append(g.profileIDs, ids...)
 	return g.profiles, g.profileErr
 }
 
@@ -178,8 +376,7 @@ func TestServiceDepartmentDelegatesBothCommands(t *testing.T) {
 	}
 }
 
-// Detail 的输入与降级边界：空 ID 拒绝；无网关时安全返回列表快照；
-// cmd 46 结果不含目标 ID 时同样回退快照，不误配他人资料。
+// Detail 的输入与缺失边界：空 ID 拒绝；无网关、缓存未命中、目标资料缺失均显式报错。
 func TestServiceDetailBoundaries(t *testing.T) {
 	ctx := context.Background()
 	service := NewService(&serviceGateway{}, nil, nil)
@@ -187,20 +384,17 @@ func TestServiceDetailBoundaries(t *testing.T) {
 		t.Fatal("空 ID 不应查询资料")
 	}
 	fallback := Person{ID: "ou_x", Name: "快照姓名"}
-	// 网关未配置：直接返回列表快照（无网关、无缓存的降级路径）。
 	offline := NewService(nil, nil, nil)
-	if got, err := offline.Detail(ctx, fallback); err != nil || !reflect.DeepEqual(got, fallback) {
-		t.Fatalf("无网关未回退快照: %+v, %v", got, err)
+	if got, err := offline.Detail(ctx, fallback); err == nil || got.ID != "" {
+		t.Fatalf("无网关不得返回快照: %+v, %v", got, err)
 	}
-	// 缓存未命中且无网关：同样回退快照。
-	if got, err := NewService(nil, &memoryProfileCache{profiles: map[string]Person{}}, nil).Detail(ctx, fallback); err != nil || !reflect.DeepEqual(got, fallback) {
-		t.Fatalf("缓存未命中且无网关未回退快照: %+v, %v", got, err)
+	if got, err := NewService(nil, &memoryProfileCache{profiles: map[string]Person{}}, nil).Detail(ctx, fallback); err == nil || got.ID != "" {
+		t.Fatalf("缓存未命中且无网关不得返回快照: %+v, %v", got, err)
 	}
-	// 网关返回的资料都不是目标 ID：同样回退快照。
 	gateway := &serviceGateway{profiles: []Person{{ID: "ou_other", Name: "别人"}}}
 	service = NewService(gateway, nil, nil)
-	if got, err := service.Detail(ctx, fallback); err != nil || !reflect.DeepEqual(got, fallback) {
-		t.Fatalf("资料不含目标 ID 未回退快照: %+v, %v", got, err)
+	if got, err := service.Detail(ctx, fallback); err == nil || got.ID != "" {
+		t.Fatalf("资料不含目标 ID 不得返回快照: %+v, %v", got, err)
 	}
 	if gateway.profileCalls != 1 || !reflect.DeepEqual(gateway.profileIDs, []string{"ou_x"}) {
 		t.Fatalf("cmd 46 未按目标 ID 查询: calls=%d ids=%v", gateway.profileCalls, gateway.profileIDs)

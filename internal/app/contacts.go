@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 
@@ -14,9 +13,23 @@ import (
 // ContactsService 是原生联系人窗格依赖的最小服务能力。
 type ContactsService interface {
 	Contacts(context.Context, contacts.ContactsPageRequest) (contacts.ContactsPage, error)
+	Entries(context.Context) (contacts.EntryPage, error)
 	Department(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
 	VisibleDepartment(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
 	Search(context.Context, contacts.SearchRequest) (contacts.SearchPage, error)
+	ExternalContacts(context.Context, contacts.ExternalContactPageRequest) (contacts.ExternalContactPage, error)
+	PullChatApplications(context.Context, string, int32) (contacts.ContactApplicationPage, error)
+	ProcessChatApplication(context.Context, contacts.ProcessApplicationRequest) error
+	InviteEnterpriseMembers(context.Context, contacts.EnterpriseInviteRequest) (contacts.EnterpriseInviteResult, error)
+	SendExternalInvitation(context.Context, contacts.ExternalInviteRequest) (contacts.ExternalInviteResult, error)
+	PullServiceDesks(context.Context, int32, int32) (contacts.ServiceDeskPage, error)
+	CreateGroup(context.Context, contacts.CreateGroupRequest) (contacts.CreateGroupResult, error)
+	MyGroupChats(context.Context, contacts.GroupPageRequest) (contacts.GroupPage, error)
+	FocusContacts(context.Context) (contacts.ContactsPage, error)
+	UpdateSpecialFocus(context.Context, string, bool) error
+	EmailContacts(context.Context, string, uint32) (contacts.EmailContactPage, error)
+	UploadImage(context.Context, []byte, string) (string, error)
+	Profile(context.Context, string) (contacts.Profile, error)
 	Detail(context.Context, contacts.Person) (contacts.Person, error)
 	StartP2PChat(context.Context, string) (string, error)
 }
@@ -28,17 +41,28 @@ type ContactsPane struct {
 
 	mu         sync.RWMutex
 	generation int
-	query      string
-	rows       []contacts.Person
-	detail     contacts.Person
 	status     string
-	chatID     string
 	busy       bool
-	loaded     bool
 	staleLoads int
 
-	selected int
-	list     ui.ListState
+	entries           []contacts.ContactEntry
+	root              *contacts.Department
+	active            contacts.EntryKind
+	entriesLoaded     bool
+	modules           contactsModulesState
+	moduleRequest     int
+	modal             contactsModalKind
+	enterpriseRows    []enterpriseInviteRow
+	externalPoint     string
+	groupForm         groupFormState
+	formStatus        string
+	formBusy          bool
+	profile           contacts.Profile
+	profilePerson     contacts.Person
+	orgPages          map[string]contacts.DepartmentPage
+	currentDepartment string
+	onOpenChat        func(chatID, name string)
+	invalidate        func()
 }
 
 // NewContactsPane 创建原生联系人窗格，不创建窗口，也不在构造时访问网络。
@@ -46,7 +70,7 @@ func NewContactsPane(service ContactsService) (*ContactsPane, error) {
 	if service == nil {
 		return nil, errors.New("联系人服务未配置")
 	}
-	return &ContactsPane{service: service, selected: -1}, nil
+	return &ContactsPane{service: service, modules: newContactsModulesState(), orgPages: map[string]contacts.DepartmentPage{}, currentDepartment: "0"}, nil
 }
 
 // Reset 清空查询、联系人列表、详情与选中态，并使在途的旧账号加载结果
@@ -55,14 +79,25 @@ func (p *ContactsPane) Reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.generation++
-	p.query = ""
-	p.rows = nil
-	p.detail = contacts.Person{}
 	p.status = ""
-	p.chatID = ""
 	p.busy = false
-	p.loaded = false
-	p.selected = -1
+	p.entries = nil
+	p.root = nil
+	p.active = contacts.EntryUnknown
+	p.entriesLoaded = false
+	p.modules = newContactsModulesState()
+	p.moduleRequest++
+	p.modal = contactsModalNone
+	p.enterpriseRows = nil
+	p.externalPoint = ""
+	p.groupForm = groupFormState{}
+	p.formStatus = ""
+	p.formBusy = false
+	p.profile = contacts.Profile{}
+	p.profilePerson = contacts.Person{}
+	p.orgPages = map[string]contacts.DepartmentPage{}
+	p.currentDepartment = "0"
+	p.staleLoads = 0
 }
 
 // discards 返回被代数防护丢弃的加载完成次数，供确定性测试观察。
@@ -75,188 +110,224 @@ func (p *ContactsPane) discards() int {
 // View 返回可交给 MyGo 或 ui.Tester 的生产视图。
 func (p *ContactsPane) View(c *ui.Context) {
 	p.mu.RLock()
-	query := p.query
-	rows := append([]contacts.Person(nil), p.rows...)
-	detail := p.detail
-	status := p.status
-	chatID := p.chatID
 	busy := p.busy
+	entries := append([]contacts.ContactEntry(nil), p.entries...)
+	root := p.root
+	active := p.active
+	entriesLoaded := p.entriesLoaded
 	p.mu.RUnlock()
 
-	theme := c.Theme()
-	ui.Column(c).Fill().Padding(16).Gap(10).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Text(c, "通讯录").FontSize(20).FontWeight(700)
-			ui.Spacer(c)
-			if ui.Button(c, "加载联系人").Disabled(busy).Clicked() {
-				p.Load()
-			}
-		})
-		ui.Row(c).Gap(8).Children(func() {
-			nextQuery := query
-			input := ui.TextInput(c, &nextQuery).Label("搜索联系人").Placeholder("姓名或部门").FillWidth()
-			if input.Changed() {
-				p.setQuery(nextQuery)
-			}
-			if ui.Button(c, "搜索").Disabled(busy).Clicked() {
-				p.SearchContacts()
-			}
-		})
-		if status != "" {
-			ui.Text(c, status).FontSize(12).TextColor(theme.TextMuted).Role(ui.RoleStatus)
-		}
-
-		ui.Row(c).Grow(1).Gap(12).Children(func() {
-			ui.Column(c).Width(280).Padding(8).Gap(6).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
-				ui.Text(c, "联系人").FontSize(12).TextColor(theme.TextMuted)
-				if len(rows) == 0 {
-					ui.Text(c, "暂无联系人").FontSize(13).TextColor(theme.TextMuted).Padding(12)
-					return
+	theme := pal(c)
+	ui.Row(c).Fill().Gap(0).Children(func() {
+		ui.Column(c).Width(350).FillHeight().Shrink(0).Background(theme.BgContactsNav).Gap(0).Children(func() {
+			ui.Text(c, "通讯录").FontSize(20).FontWeight(500).TextColor(theme.TextPrimary).Padding(16, 20, 8, 20)
+			if root != nil {
+				company := ui.ButtonBase(c).FillWidth().Height(48).Label("公司："+root.Name).Padding(4, 12).Radius(6)
+				applyHoverBackground(c, company, ui.Transparent, true)
+				company.Children(func() {
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Size(32, 32).Radius(16).Background(theme.ContactsPrimary).Center().Shrink(0).Children(func() {
+							runes := []rune(root.Name)
+							initial := "企"
+							if len(runes) > 0 {
+								initial = string(runes[0])
+							}
+							ui.Text(c, initial).FontSize(14).FontWeight(600).TextColor(ui.RGB(255, 255, 255))
+						})
+						ui.Text(c, root.Name).FontSize(14).FontWeight(500).TextColor(theme.TextPrimary).SingleLine()
+					})
+				})
+				if company.Clicked() {
+					p.selectEntry(contacts.EntryOrganization)
 				}
-				labels := make([]string, len(rows))
-				for i, person := range rows {
-					labels[i] = contactsPersonLabel(person)
-				}
-				p.list.Selected = &p.selected
-				p.list.KeepAccent = true
-				p.list.Key = func(i int) any { return rows[i].ID }
-				p.list.Label = func(i int) string { return labels[i] }
-				list := ui.List(c, &p.list, len(rows), func(i int) {
-					ui.Text(c, labels[i]).Padding(8, 10).FillWidth()
-				}).Grow(1)
-				if list.Changed() && p.selected >= 0 && p.selected < len(rows) {
-					p.selectPerson(rows[p.selected])
+			} else if entriesLoaded {
+				ui.Text(c, "企业名称加载失败").FontSize(12).TextColor(theme.DangerText).Padding(8, 20)
+			}
+			ui.Column(c).FillWidth().Gap(2).Padding(8, 8).Children(func() {
+				for _, entry := range entries {
+					if !entry.Visible {
+						continue
+					}
+					label := contactsEntryTitle(entry.Kind)
+					selected := entry.Kind == active
+					item := ui.ButtonBase(c).FillWidth().Height(40).Radius(6).Label(label).Padding(0, 12).Disabled(entry.Kind == contacts.EntryUnknown)
+					if selected {
+						item.Background(theme.ContactsActiveFill)
+					} else {
+						applyHoverBackground(c, item, ui.Transparent, entry.Kind != contacts.EntryUnknown)
+					}
+					item.Children(func() {
+						ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+							color := theme.TextSecondary
+							if selected {
+								color = theme.ContactsPrimary
+							}
+							ui.Icon(c, contactsEntryIcon(entry.Kind)).FontSize(18).TextColor(color)
+							ui.Text(c, label).FontSize(14).TextColor(color)
+						})
+					})
+					if item.Clicked() && entry.Kind != contacts.EntryUnknown {
+						p.selectEntry(entry.Kind)
+					}
 				}
 			})
+		})
 
-			ui.Column(c).Grow(1).Padding(12).Gap(8).Background(theme.Surface).Border(1, theme.Border).Radius(8).Children(func() {
-				if detail.ID == "" {
-					ui.Text(c, "选择联系人查看详情").FontSize(14).TextColor(theme.TextMuted)
-					return
-				}
-				ui.Text(c, contactsDisplayName(detail)).FontSize(18).FontWeight(600)
-				ui.Text(c, detail.ID).FontSize(12).TextColor(theme.TextMuted)
-				if detail.Description != "" {
-					ui.Text(c, detail.Description).FontSize(14)
-				}
-				if len(detail.Departments) > 0 {
-					names := make([]string, 0, len(detail.Departments))
-					for _, department := range detail.Departments {
-						names = append(names, department.Name)
-					}
-					ui.Text(c, "部门："+strings.Join(names, "、")).FontSize(13)
-				}
-				if detail.AvatarKey != "" {
-					ui.Text(c, "头像："+detail.AvatarKey).FontSize(12).TextColor(theme.TextMuted)
-				}
+		ui.Column(c).Grow(1).FillHeight().Shrink(0).Background(theme.BgContactsContent).Gap(0).Children(func() {
+			ui.Row(c).FillWidth().Height(60).Padding(0, 16).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, contactsEntryTitle(active)).FontSize(16).FontWeight(600).TextColor(theme.TextPrimary)
 				ui.Spacer(c)
-				if ui.PrimaryButton(c, "发起私聊").Disabled(busy || detail.Type == 3).Clicked() {
-					p.StartP2PChat()
+				if action := contactsEntryAction(active); action != "" {
+					button := ui.Button(c, action).Disabled(busy)
+					if button.Clicked() {
+						p.openModalForEntry(active)
+					}
 				}
-				if chatID != "" {
-					ui.Text(c, "私聊已创建："+chatID).FontSize(12).TextColor(theme.TextMuted)
+			})
+			ui.Box(c).FillWidth().Height(1).Background(theme.ContactsBorder).Shrink(0)
+			ui.Column(c).Grow(1).FillWidth().Shrink(0).Children(func() {
+				if active == contacts.EntryOrganization || active == contacts.EntryUnknown {
+					p.viewOrganizationWorkspace(c)
+				} else {
+					p.viewModuleBody(c, active)
 				}
 			})
 		})
 	})
+	p.viewModal(c)
 }
 
-// Load 加载第一页联系人，可由主窗口导航或测试直接调用。
-func (p *ContactsPane) Load() {
-	generation, ok := p.beginWork("")
+// LoadEntries 拉取官方动态导航与公司根节点；进入通讯录时由主壳调用。
+func (p *ContactsPane) LoadEntries() {
+	p.mu.RLock()
+	loaded := p.entriesLoaded
+	p.mu.RUnlock()
+	if loaded {
+		return
+	}
+	generation, ok := p.beginWork("正在加载通讯录…")
 	if !ok {
 		return
 	}
 	go func() {
-		page, err := p.service.Contacts(context.Background(), contacts.ContactsPageRequest{Count: 20})
+		page, err := p.service.Entries(context.Background())
+		if err != nil {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.busy = false
+			if p.generation == generation {
+				p.status = "通讯录导航加载失败：" + err.Error()
+			} else {
+				p.staleLoads++
+			}
+			return
+		}
+		rootPage, rootErr := p.service.VisibleDepartment(context.Background(), contacts.DepartmentPageRequest{DepartmentID: "0", Count: 20})
 		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.busy = false
 		if p.generation != generation {
 			p.staleLoads++
+			p.busy = false
+			p.mu.Unlock()
 			return
 		}
-		if err != nil {
-			p.status = "联系人加载失败：" + err.Error()
-			return
+		p.entries = append([]contacts.ContactEntry(nil), page.Entries...)
+		p.root = rootPage.Department
+		p.orgPages["0"] = rootPage
+		p.currentDepartment = "0"
+		p.active = contacts.EntryUnknown
+		for _, entry := range page.Entries {
+			if entry.Visible && entry.Kind != contacts.EntryUnknown {
+				p.active = entry.Kind
+				if entry.Kind == contacts.EntryOrganization {
+					break
+				}
+			}
 		}
-		p.rows = append([]contacts.Person(nil), page.People...)
-		p.loaded = true
-		p.detail = contacts.Person{}
-		p.chatID = ""
-		p.status = ""
-	}()
-}
-
-// SearchContacts 按当前输入内容执行远端搜索。
-func (p *ContactsPane) SearchContacts() {
-	p.mu.RLock()
-	query := strings.TrimSpace(p.query)
-	p.mu.RUnlock()
-	if query == "" {
-		p.mu.Lock()
-		p.status = "请输入搜索关键词"
+		p.entriesLoaded = true
+		p.busy = false
+		if rootErr != nil {
+			p.status = "企业信息加载失败：" + rootErr.Error()
+		} else {
+			p.status = ""
+		}
 		p.mu.Unlock()
-		return
-	}
-	generation, ok := p.beginWork("")
-	if !ok {
-		return
-	}
-	go func() {
-		page, err := p.service.Search(context.Background(), contacts.SearchRequest{Query: query, PageSize: 20})
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.busy = false
-		if p.generation != generation {
-			p.staleLoads++
-			return
-		}
-		if err != nil {
-			p.status = "联系人搜索失败：" + err.Error()
-			return
-		}
-		p.rows = make([]contacts.Person, 0, len(page.Results))
-		for _, result := range page.Results {
-			p.rows = append(p.rows, contacts.Person{
-				ID: result.ID, Type: result.Type, Name: result.Title, AvatarKey: result.AvatarKey, Description: result.Summary,
-			})
-		}
-		p.loaded = true
-		p.detail = contacts.Person{}
-		p.chatID = ""
-		p.status = ""
 	}()
 }
 
-// StartP2PChat 为当前详情用户复用通讯录服务的 CreateP2PChat 回调。
-func (p *ContactsPane) StartP2PChat() {
-	p.mu.RLock()
-	person := p.detail
-	p.mu.RUnlock()
-	if person.ID == "" || person.Type == 3 {
+func (p *ContactsPane) selectEntry(kind contacts.EntryKind) {
+	p.mu.Lock()
+	p.active = kind
+	p.status = ""
+	p.mu.Unlock()
+	if kind == contacts.EntryOrganization {
 		return
 	}
-	generation, ok := p.beginWork("")
-	if !ok {
-		return
+	p.loadModule(kind)
+}
+
+func contactsEntryTitle(kind contacts.EntryKind) string {
+	switch kind {
+	case contacts.EntryOrganization:
+		return "组织内联系人"
+	case contacts.EntryExternalContacts:
+		return "外部联系人"
+	case contacts.EntryNewContacts:
+		return "新的联系人"
+	case contacts.EntrySpecialFocus:
+		return "星标联系人"
+	case contacts.EntryEmail:
+		return "邮箱联系人"
+	case contacts.EntryChatGroups:
+		return "我的群组"
+	case contacts.EntryHelpDesks:
+		return "服务台"
+	case contacts.EntryRelatedOrganizations:
+		return "关联组织"
+	case contacts.EntryUserGroup, contacts.EntryContractUserGroup:
+		return "用户组"
+	case contacts.EntryMyAI:
+		return "MyAI"
+	case contacts.EntryEduContacts:
+		return "教育联系人"
+	default:
+		return "通讯录"
 	}
-	go func() {
-		chatID, err := p.service.StartP2PChat(context.Background(), person.ID)
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		p.busy = false
-		if p.generation != generation {
-			p.staleLoads++
-			return
-		}
-		if err != nil {
-			p.status = "发起私聊失败：" + err.Error()
-			return
-		}
-		p.chatID = chatID
-		p.status = ""
-	}()
+}
+
+func contactsEntryIcon(kind contacts.EntryKind) *ui.SVG {
+	switch kind {
+	case contacts.EntryOrganization:
+		return IconContactsOrganization
+	case contacts.EntryExternalContacts, contacts.EntryRelatedOrganizations:
+		return IconContactsExternal
+	case contacts.EntryNewContacts:
+		return IconContactsNew
+	case contacts.EntrySpecialFocus:
+		return IconContactsStar
+	case contacts.EntryEmail:
+		return IconContactsMail
+	case contacts.EntryChatGroups:
+		return IconContactsGroups
+	case contacts.EntryHelpDesks:
+		return IconContactsHelpdesk
+	case contacts.EntryUserGroup, contacts.EntryContractUserGroup:
+		return IconGroupMembers
+	default:
+		return IconNavPeople
+	}
+}
+
+func contactsEntryAction(kind contacts.EntryKind) string {
+	switch kind {
+	case contacts.EntryOrganization:
+		return "添加企业成员"
+	case contacts.EntryExternalContacts:
+		return "添加外部联系人"
+	case contacts.EntryChatGroups:
+		return "创建群组"
+	default:
+		return ""
+	}
 }
 
 // StartP2PChatWith 按用户 ID 复用通讯录服务的 CreateP2PChat 回调发起私聊
@@ -273,38 +344,6 @@ func (p *ContactsPane) StartP2PChatWith(userID string) (string, error) {
 	return p.service.StartP2PChat(context.Background(), id)
 }
 
-func (p *ContactsPane) selectPerson(person contacts.Person) {
-	p.mu.Lock()
-	p.detail = person
-	p.chatID = ""
-	p.status = ""
-	p.mu.Unlock()
-	p.mu.Lock()
-	generation := p.generation
-	p.mu.Unlock()
-	go func() {
-		detail, err := p.service.Detail(context.Background(), person)
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if p.generation != generation || p.detail.ID != person.ID {
-			return
-		}
-		if err != nil {
-			p.status = "联系人详情加载失败：" + err.Error()
-			return
-		}
-		p.detail = detail
-	}()
-}
-
-func (p *ContactsPane) setQuery(query string) {
-	p.mu.Lock()
-	p.query = query
-	p.mu.Unlock()
-}
-
-// beginWork 原子登记一次在途操作并返回当前代数；完成后代数不一致即视为
-// 跨账号残留结果并丢弃。
 func (p *ContactsPane) beginWork(status string) (int, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -314,28 +353,4 @@ func (p *ContactsPane) beginWork(status string) (int, bool) {
 	p.busy = true
 	p.status = status
 	return p.generation, true
-}
-
-func contactsPersonLabel(person contacts.Person) string {
-	name := contactsDisplayName(person)
-	if len(person.Departments) == 0 {
-		return name
-	}
-	departments := make([]string, 0, len(person.Departments))
-	for _, department := range person.Departments {
-		if department.Name != "" {
-			departments = append(departments, department.Name)
-		}
-	}
-	if len(departments) == 0 {
-		return name
-	}
-	return fmt.Sprintf("%s · %s", name, strings.Join(departments, "、"))
-}
-
-func contactsDisplayName(person contacts.Person) string {
-	if name := strings.TrimSpace(person.Name); name != "" {
-		return name
-	}
-	return person.ID
 }
