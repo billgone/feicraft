@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 )
 
@@ -175,4 +176,27 @@ func TestApplyWindowIconSetsExactBytesAndIgnoresError(t *testing.T) {
 func TestApplyWindowIconIsSafeWithoutSetter(t *testing.T) {
 	applyWindowIcon(windowWithoutIcon{}, windowIcon)
 	applyWindowIcon(nil, windowIcon)
+}
+
+// TestGroupPanelIconSet 钉住 iter-017 分组面板图标集合（需求 R3、设计 §4）：
+// 13 个符号（开关两态 + 齿轮 + 10 条目图标，任务书"12 枚"系把开关两态计为
+// 一枚）全部注册进 allIcons 供渲染冒烟遍历；旧图标栏 "rail.*" 键随
+// railItems 一并消失（旧符号删除由包编译钉住：残留引用无法通过编译）；
+// file.cloudsync（IconRailSync）除外——云上传/同步形状仍被文件卡使用。
+func TestGroupPanelIconSet(t *testing.T) {
+	icons := allIcons()
+	for _, key := range []string{
+		"group.toggle-closed", "group.toggle-open", "group.gear", "group.chat",
+		"group.unread", "group.flag", "group.at", "group.tag-arrow",
+		"group.p2p", "group.members", "group.cloud-doc", "group.topic", "group.done",
+	} {
+		if icons[key] == nil {
+			t.Fatalf("分组面板图标 %s 未注册进 allIcons: %v", key, iconNames(icons))
+		}
+	}
+	for key := range icons {
+		if strings.HasPrefix(key, "rail.") {
+			t.Fatalf("旧图标栏键 %s 应随 railItems 移除（file.cloudsync 保留）: %v", key, iconNames(icons))
+		}
+	}
 }

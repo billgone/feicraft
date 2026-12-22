@@ -1602,7 +1602,7 @@ func TestReadReceiptGatewayE2E(t *testing.T) {
 	if !ok {
 		t.Fatalf("预览未渲染: %v", tester.Texts())
 	}
-	if prevRect.X > float32(app.ChatListWidth+app.NavWidth+app.NavDividerWidth+app.RailWidth) {
+	if prevRect.X > float32(app.ChatListWidth+app.NavWidth+app.NavDividerWidth) {
 		t.Fatalf("应命中列表预览节点而非详情气泡: x=%v", prevRect.X)
 	}
 	if n := countPixelsOfColorE2E(tester.Image(), previewCheckRegionE2E(prevRect), palReadCheckUnreadE2E, 28); n < 3 {

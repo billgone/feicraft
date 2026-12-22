@@ -374,7 +374,7 @@ func TestReadReceiptTwoStatesE2E(t *testing.T) {
 	if !ok {
 		t.Fatalf("预览未渲染: %v", tester.Texts())
 	}
-	if prevRect.X > ChatListWidth+NavWidth+NavDividerWidth+RailWidth {
+	if prevRect.X > ChatListWidth+NavWidth+NavDividerWidth {
 		t.Fatalf("应命中列表预览节点而非详情气泡: x=%v", prevRect.X)
 	}
 	if n := countPixelsOfColor(tester.Image(), checkRegion(prevRect), palReadCheckUnread, 28); n < 3 {

@@ -7,124 +7,102 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// iter-009 M4：图标栏与头部集合的保真度测试（AC-9 图标栏 10 枚集合/顺序/
-// 形状、AC-10 页签静态骨架、AC-14 头部 5 枚工具图标+菜单清理、AC-15 导航
-// 左下调试能力保留）。渲染断言走 ui.Tester headless 与无障碍树；时钟注入
-// （日历角标取 TesterOptions.Now 的当天日期），无固定等待。
+// iter-009 M4 头部保真 + iter-017 分组面板保真（AC-10 页签静态骨架、AC-14
+// 头部 5 枚工具图标+菜单清理、AC-15 导航左下调试能力保留；iter-017 起图标
+// 栏移除，本文件改为分组面板头部/行几何保真，面板集合与顺序 E2E 见
+// chat_group_panel_test.go，图标注册表断言见 icon_test.go）。渲染断言走
+// ui.Tester headless 与无障碍树；时钟注入（日历角标取 TesterOptions.Now 的
+// 当天日期），无固定等待。
 
 // m4Now 页签/头部测试注入时钟（官方基准截图日历角标为 20 号）。
 var m4Now = time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
 
-// m4RailOrder 是 AC-9 的官方 10 枚集合与顺序（设计 §2.10）。
-var m4RailOrder = []string{"消息", "动态", "旗标", "@", "邮箱", "联系人", "群组", "云文档", "便签", "已完成"}
-
-// m4NewRailTester 构造只渲染图标栏的 headless 测试窗。
-func m4NewRailTester(t *testing.T, a *App) *ui.Tester {
-	t.Helper()
-	return ui.NewTesterWith(func(c *ui.Context) { a.viewRail(c) }, RailWidth+NavWidth, 640,
+// TestGroupPanelHeaderFidelityE2E 验证 iter-017（AC-2/AC-3 局部）面板保真：
+// 头部 ◀ 切换图标 @x20、「分组」@x44、齿轮图标右缘 x157（置灰占位）；
+// 行几何：满槽药丸（面板内边 7）、图标列 @x20、文字列 @x62、计数右对齐
+// 右缘 x159、行高 40；选中药丸底 GroupSelectedBg。
+func TestGroupPanelHeaderFidelityE2E(t *testing.T) {
+	a, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Controller().Close() }()
+	// 夹具用过滤层表驱动夹具（未读 2、@我 1），过滤器默认全部。
+	chats := groupFilterFixture()
+	a.groupFilter = groupFilterAll
+	tester := ui.NewTesterWith(func(c *ui.Context) { a.viewGroupPanel(c, chats) }, GroupPanelWidth, 640,
 		ui.TesterOptions{Dark: true, Now: m4Now, Preferences: ui.Preferences{ReduceMotion: true}})
-}
-
-// TestRailOfficialCollectionOrderStatesE2E 验证 #8（AC-9）：图标栏集合与
-// 顺序 = 官方 10 枚（消息、动态、旗标、@、邮箱、联系人、群组、云文档、
-// 便签、已完成），首枚"消息"蓝胶囊激活（可点）、其余置灰占位（不可点），
-// 无旗标徽标；旧集合四枚（待办/视频号/同步/勾选）与旧名"发现"不再出现。
-func TestRailOfficialCollectionOrderStatesE2E(t *testing.T) {
-	a, err := New(Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Controller().Close()
-	tester := m4NewRailTester(t, a)
 	tester.Frame()
-	// 集合：10 枚逐一存在。
-	for _, name := range m4RailOrder {
-		if _, ok := tester.Access(name); !ok {
-			t.Fatalf("图标栏缺少 %q: %v", name, tester.Texts())
-		}
-	}
-	// 顺序：无障碍树内 10 枚的自上而下位置严格递增（AccessAll 按树序）。
-	lastY := float32(-1)
-	for _, name := range m4RailOrder {
-		info, ok := tester.Access(name)
-		if !ok {
-			t.Fatalf("顺序断言缺少 %q", name)
-		}
-		if info.Bounds.Y <= lastY {
-			t.Fatalf("图标栏顺序不符官方：%q Y=%.1f 应在上一枚 (%.1f) 之下", name, info.Bounds.Y, lastY)
-		}
-		lastY = info.Bounds.Y
-	}
-	// 状态：首枚"消息"激活可点，其余置灰禁用。
-	first, ok := tester.Access("消息")
-	if !ok || first.Disabled {
-		t.Fatalf("首枚\"消息\"应激活可点: ok=%v info=%+v", ok, first)
-	}
-	for _, name := range m4RailOrder[1:] {
-		info, ok := tester.Access(name)
-		if !ok || !info.Disabled {
-			t.Fatalf("占位 %q 应置灰不可点: ok=%v info=%+v", name, ok, info)
-		}
-	}
-	// 旧集合移除：待办/视频号/同步/勾选四枚与旧名"发现"不再渲染。
-	for _, gone := range []string{"待办", "视频号", "同步", "勾选", "发现"} {
-		if tester.HasText(gone) {
-			t.Fatalf("图标栏不应再渲染 %q（官方 10 枚集合外）: %v", gone, tester.Texts())
-		}
-	}
-	// 旗标徽标为非目标：图标栏除 10 枚标签外不渲染其他文字（无"1"徽标）。
-	count := 0
-	for _, info := range tester.AccessAll() {
-		for _, name := range m4RailOrder {
-			if info.Name == name {
-				count++
-				break
-			}
-		}
-	}
-	if count != len(m4RailOrder) {
-		t.Fatalf("图标栏无障碍名计数 = %d，应恰为 10 枚（无徽标等多余文本）", count)
-	}
-}
-
-// TestRailIconRegistryM4 验证 #8 图标注册表（spec §5）：新增邮箱/便签/
-// 已完成、"动态"重绘、"云文档"云朵修正入库；旧待办/视频号/勾选移除；
-// 同步图形保留（文件卡云上传形状复用）。
-func TestRailIconRegistryM4(t *testing.T) {
-	icons := allIcons()
-	for _, key := range []string{"rail.mail", "rail.note", "rail.done", "rail.discover", "rail.doc", "file.cloudsync"} {
-		if icons[key] == nil {
-			t.Fatalf("图标 %s 未注册进 allIcons: %v", key, iconNames(icons))
-		}
-	}
-	for _, gone := range []string{"rail.todo", "rail.video", "rail.check"} {
-		if icons[gone] != nil {
-			t.Fatalf("旧图标 %s 应移出 allIcons: %v", gone, iconNames(icons))
-		}
-	}
-}
-
-// TestRailReplacementPillInRailBounds 按 iter-006 旧用例形态复核：置灰占位
-// 药丸落在图标栏列内（本用例只渲染图标栏列，列宽 = RailWidth；M4 后以
-// "动态"为占位代表，"待办"已移除；整窗含导航列的边界断言见
-// TestRailShowsDisabledPills）。
-func TestRailReplacementPillInRailBounds(t *testing.T) {
-	a, err := New(Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Controller().Close()
-	tester := m4NewRailTester(t, a)
-	tester.Frame()
-	info, ok := tester.Access("动态")
+	// 头部三要素与几何（面板本地坐标）。
+	toggle, ok := tester.Access("收起分组")
 	if !ok {
-		t.Fatalf("图标栏缺少动态占位: %v", tester.Texts())
+		t.Fatalf("面板头部缺少收起按钮: %v", tester.Texts())
 	}
-	if !info.Disabled {
-		t.Fatal("动态图标应置灰不可点")
+	// 按钮 24×24 内图标 16 居中：图标左缘 = 按钮 X + 4 ≈ 20。
+	if d := toggle.Bounds.X + 4 - 20; d < -1 || d > 1 {
+		t.Fatalf("面板头部切换图标左缘 = %.1f，期望 ≈20", toggle.Bounds.X+4)
 	}
-	if rect := info.Bounds; rect.X < 0 || rect.X+rect.W > RailWidth {
-		t.Fatalf("动态图标不在图标栏内: %+v（列宽 %d）", rect, RailWidth)
+	title, ok := tester.Find("分组")
+	if !ok {
+		t.Fatalf("面板头部缺少标题: %v", tester.Texts())
+	}
+	if d := title.X - 44; d < -1 || d > 1 {
+		t.Fatalf("面板头部标题左缘 = %.1f，期望 ≈44", title.X)
+	}
+	gear, ok := tester.Access("分组设置")
+	if !ok || !gear.Disabled {
+		t.Fatalf("齿轮应为置灰占位: ok=%v info=%+v", ok, gear)
+	}
+	// 齿轮图标右缘 ≈157：按钮右缘 − (24−15)/2。
+	if d := gear.Bounds.X + gear.Bounds.W - 4.5 - 157; d < -1.5 || d > 1.5 {
+		t.Fatalf("齿轮图标右缘 = %.1f，期望 ≈157", gear.Bounds.X+gear.Bounds.W-4.5)
+	}
+	// 行几何（"消息 2" 行）。
+	pill, ok := tester.Access("消息 2")
+	if !ok {
+		t.Fatalf("面板缺少消息行: %v", tester.Texts())
+	}
+	if d := pill.Bounds.X - GroupRowInset; d < -1 || d > 1 {
+		t.Fatalf("行药丸左缘 = %.1f，期望 %d（面板内边 7）", pill.Bounds.X, GroupRowInset)
+	}
+	if d := pill.Bounds.W - float32(GroupPanelWidth-2*GroupRowInset); d < -1 || d > 1 {
+		t.Fatalf("行药丸宽 = %.1f，期望 %d", pill.Bounds.W, GroupPanelWidth-2*GroupRowInset)
+	}
+	if d := pill.Bounds.H - float32(GroupRowHeight); d < -1 || d > 1 {
+		t.Fatalf("行高 = %.1f，期望 %d", pill.Bounds.H, GroupRowHeight)
+	}
+	// 文字列 @x62（行起点 7 + 图标 16@13 + 右距 26）。
+	text, ok := tester.Find("消息")
+	if !ok {
+		t.Fatalf("缺少消息行文字: %v", tester.Texts())
+	}
+	if d := text.X - 62; d < -1 || d > 1 {
+		t.Fatalf("条目文字左缘 = %.1f，期望 ≈62", text.X)
+	}
+	// 计数右缘 x159（行右缘 171 − 12）。
+	count, ok := tester.Find("2")
+	if !ok {
+		t.Fatalf("消息行缺少计数 2: %v", tester.Texts())
+	}
+	if d := count.X + count.W - 159; d < -1.5 || d > 1.5 {
+		t.Fatalf("计数右缘 = %.1f，期望 ≈159", count.X+count.W)
+	}
+	// 选中药丸底色 = GroupSelectedBg（过滤器=全部 → "消息"行选中）。
+	if n := countPixelsOfColor(tester.Image(), pill.Bounds, darkPalette.GroupSelectedBg, 4); n < 1000 {
+		t.Fatalf("选中药丸底色非 GroupSelectedBg（匹配像素 = %d）", n)
+	}
+	// 图标列 @x20：消息行图标墨迹落在 [20,36] 检测带内（无文字带）。
+	iconBand := ui.Rect{X: pill.Bounds.X + 13, Y: pill.Bounds.Y + 6, W: 16, H: pill.Bounds.H - 12}
+	if n := countNonBackgroundPixels(tester.Image(), iconBand, darkPalette.BgRail); n < 10 {
+		t.Fatalf("行图标未落在图标列 @x20（非背景像素 = %d）", n)
+	}
+	// 标签行 ▼ 位于 ~46 DIP：箭头按钮 14px 框左缘 41，墨迹居中 ≈45.8~50.2。
+	arrow, ok := tester.Access("标签子项切换")
+	if !ok {
+		t.Fatalf("标签行缺少箭头: %v", tester.Texts())
+	}
+	if d := arrow.Bounds.X - 41; d < -1 || d > 1 {
+		t.Fatalf("标签箭头框左缘 = %.1f，期望 ≈41（墨迹 ≈46）", arrow.Bounds.X)
 	}
 }
 

@@ -111,24 +111,108 @@ func TestChatListSelectsChat(t *testing.T) {
 	})
 }
 
-// TestRailShowsDisabledPills 断言图标栏的激活药丸与置灰占位（iter-009 #8
-// 官方 10 枚集合后，占位代表改为第二枚"动态"；"待办"已移除）。
-func TestRailShowsDisabledPills(t *testing.T) {
-	a, err := New(Config{})
-	if err != nil {
-		t.Fatal(err)
+// groupFilterFixture 构造已按 LastActive 排好序的五条会话（投影层排序已完成，
+// 过滤层不得重排）：单聊×2、群组×2、话题×1，未读共 2 条、@我 1 条。
+func groupFilterFixture() []uimodel.ChatEntry {
+	return []uimodel.ChatEntry{
+		{ID: "oc_a", Name: "甲群", ChatType: 2, Unread: 1, AtMe: true},
+		{ID: "oc_b", Name: "乙聊", ChatType: 1, Unread: 1},
+		{ID: "oc_c", Name: "丙群", ChatType: 2},
+		{ID: "oc_d", Name: "丁话", ChatType: 3},
+		{ID: "oc_e", Name: "戊聊", ChatType: 1},
 	}
-	defer a.Controller().Close()
-	tester := newIter006Tester(t, a)
-	tester.Frame()
-	info, ok := tester.Access("动态")
-	if !ok {
-		t.Fatalf("图标栏缺少动态占位: %v", tester.Texts())
+}
+
+// idsOf 提取过滤结果的 ID 序列，供顺序断言。
+func idsOf(chats []uimodel.ChatEntry) []string {
+	ids := make([]string, 0, len(chats))
+	for _, chat := range chats {
+		ids = append(ids, chat.ID)
 	}
-	if !info.Disabled {
-		t.Fatal("动态图标应置灰不可点")
+	return ids
+}
+
+func assertIDSlice(t *testing.T, name string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s = %v，want %v", name, got, want)
 	}
-	if rect := info.Bounds; rect.X < NavWidth+NavDividerWidth || rect.X+rect.W > NavWidth+NavDividerWidth+RailWidth {
-		t.Fatalf("动态图标不在图标栏内: %+v", rect)
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s = %v，want %v（顺序不符）", name, got, want)
+		}
+	}
+}
+
+// TestFilterChatsByKind 表驱动过滤（iter-017 需求 R4）：all=全部；unread=
+// Unread>0；atMe=AtMe；p2p/group/topic=ChatType 1/2/3；flagged/cloudDoc/
+// done/tags 四类无数据源恒空切片（如实暴露，禁止造数据）；过滤保持原顺序。
+func TestFilterChatsByKind(t *testing.T) {
+	chats := groupFilterFixture()
+	cases := []struct {
+		name string
+		kind groupFilterKind
+		want []string
+	}{
+		{"全部", groupFilterAll, []string{"oc_a", "oc_b", "oc_c", "oc_d", "oc_e"}},
+		{"未读", groupFilterUnread, []string{"oc_a", "oc_b"}},
+		{"标记无数据源为空", groupFilterFlagged, []string{}},
+		{"@我", groupFilterAtMe, []string{"oc_a"}},
+		{"标签无数据源为空", groupFilterTags, []string{}},
+		{"单聊", groupFilterP2P, []string{"oc_b", "oc_e"}},
+		{"群组", groupFilterGroup, []string{"oc_a", "oc_c"}},
+		{"云文档无数据源为空", groupFilterCloudDoc, []string{}},
+		{"话题", groupFilterTopic, []string{"oc_d"}},
+		{"已完成无数据源为空", groupFilterDone, []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := filterChats(chats, tc.kind)
+			assertIDSlice(t, "filterChats", idsOf(got), tc.want)
+			// 元素是原切片元素的直接引用（Active 等标记保留原会话，R6）。
+			for _, entry := range got {
+				found := false
+				for _, src := range chats {
+					if src.ID == entry.ID && src == entry {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("过滤结果元素与原会话不一致: %+v", entry)
+				}
+			}
+		})
+	}
+	// 输入顺序即输出相对顺序：乱序输入不得被重排（未读集相对顺序 b→a）。
+	shuffled := []uimodel.ChatEntry{chats[4], chats[1], chats[3], chats[0], chats[2]}
+	assertIDSlice(t, "乱序未读", idsOf(filterChats(shuffled, groupFilterUnread)), []string{"oc_b", "oc_a"})
+}
+
+// TestGroupCountsFromChats 表驱动计数（需求 R5）：消息与未读两行同源
+// （Σ Unread，与导航红点同源）；@我 = AtMe 会话数；其余无数据源恒 0。
+func TestGroupCountsFromChats(t *testing.T) {
+	counts := groupCounts(groupFilterFixture())
+	want := map[groupFilterKind]int{
+		groupFilterAll:      2,
+		groupFilterUnread:   2,
+		groupFilterFlagged:  0,
+		groupFilterAtMe:     1,
+		groupFilterTags:     0,
+		groupFilterP2P:      0,
+		groupFilterGroup:    0,
+		groupFilterCloudDoc: 0,
+		groupFilterTopic:    0,
+		groupFilterDone:     0,
+	}
+	for kind, expect := range want {
+		if counts[kind] != expect {
+			t.Fatalf("计数 %v = %d，want %d（全部计数 = %v）", kind, counts[kind], expect, counts)
+		}
+	}
+	// 空列表：全部计数为 0，不 panic。
+	for kind, count := range groupCounts(nil) {
+		if count != 0 {
+			t.Fatalf("空列表计数 %v = %d，want 0", kind, count)
+		}
 	}
 }

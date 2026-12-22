@@ -161,8 +161,8 @@ func TestHoverToolbarOtherMessageRightAndCenter(t *testing.T) {
 }
 
 // hoverWidePaneMessages D2 真机几何场景：接近行宽上限的他人消息。真机
-// 三栏布局（导航列+分隔+图标栏+会话列表，与生产 app.go 的
-// NavWidth+NavDividerWidth+RailWidth+ChatListWidth 一致）把消息区推到
+// 三栏布局（导航列+分隔+会话列表，与生产 app.go 的
+// NavWidth+NavDividerWidth+ChatListWidth 一致，iter-017 起无图标栏）把消息区推到
 // 窗口右侧，宽气泡右缘逼近窗口右缘，工具条的气泡右侧挂载空间不足。
 func hoverWidePaneMessages() []coremodel.Message {
 	at := func(min, sec int) time.Time {
@@ -186,7 +186,7 @@ func TestHoverToolbarOtherMessageRightOfBubbleOnWidePane(t *testing.T) {
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		ui.Row(c).Fill().Gap(0).Children(func() {
-			ui.Box(c).Width(NavWidth + NavDividerWidth + RailWidth + ChatListWidth).FillHeight().Shrink(0)
+			ui.Box(c).Width(NavWidth + NavDividerWidth + ChatListWidth).FillHeight().Shrink(0)
 			state.view(c, messages, "暂无消息")
 		})
 	}, 1306, 912, ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})

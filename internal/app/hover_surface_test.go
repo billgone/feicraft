@@ -210,29 +210,45 @@ func TestNavAndAccountHoverAcrossThemes(t *testing.T) {
 	}
 }
 
-// TestRailActiveHoverAndDisabledPlaceholders 验证图标栏激活药丸保留选中
-// 层级并显示 hover，置灰占位不响应。
-func TestRailActiveHoverAndDisabledPlaceholders(t *testing.T) {
+// TestGroupPanelRowHoverAndSelectedLayer 验证分组面板行（iter-017，设计 §8，
+// 沿 iter-013 悬停规则）：选中行保留 GroupSelectedBg 层级并叠 HoverFill，
+// 未选中行 hover 显示 HoverFill，移出后恢复；齿轮置灰占位不响应 hover。
+func TestGroupPanelRowHoverAndSelectedLayer(t *testing.T) {
 	a := &App{}
+	a.groupFilter = groupFilterAll
 	tester := newHoverSurfaceTester(func(c *ui.Context) {
 		ui.Row(c).Fill().Background(pal(c).BgDetail).Children(func() {
-			a.viewRail(c)
+			a.viewGroupPanel(c, groupFilterFixture())
 		})
 	}, darkUITheme)
 	tester.Frame()
-	active := hoverSurfaceAccess(t, tester, "消息")
-	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
+	// 选中行（"消息"）：GroupSelectedBg + HoverFill 叠加。
+	active := hoverSurfaceAccess(t, tester, "消息 2")
+	want := hoverSurfaceMix(darkPalette.GroupSelectedBg, darkPalette.HoverFill)
 	tester.Move(active.Bounds.X+active.Bounds.W/2, active.Bounds.Y+active.Bounds.H/2)
 	tester.Frame()
 	if n := countPixelsOfColor(tester.Image(), active.Bounds, want, 3); n < 50 {
-		t.Fatalf("激活图标栏项应保留 BgSelected 并叠 HoverFill（匹配像素 = %d）", n)
+		t.Fatalf("选中分组行应保留 GroupSelectedBg 并叠 HoverFill（匹配像素 = %d）", n)
 	}
+	// 移出后恢复纯 GroupSelectedBg。
 	tester.Move(0, 0)
 	tester.Frame()
-	if n := countPixelsOfColor(tester.Image(), active.Bounds, darkPalette.BgSelected, 3); n < 50 {
-		t.Fatalf("激活图标栏项移出后应恢复 BgSelected（匹配像素 = %d）", n)
+	if n := countPixelsOfColor(tester.Image(), active.Bounds, darkPalette.GroupSelectedBg, 3); n < 50 {
+		t.Fatalf("选中分组行移出后应恢复 GroupSelectedBg（匹配像素 = %d）", n)
 	}
-	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "动态")
+	// 未选中行（"未读"）hover：HoverFill 叠在面板底色上（透明 base）。
+	idle := hoverSurfaceAccess(t, tester, "未读 2")
+	idleHover := hoverSurfaceMix(darkPalette.BgRail, darkPalette.HoverFill)
+	tester.Move(idle.Bounds.X+idle.Bounds.W/2, idle.Bounds.Y+idle.Bounds.H/2)
+	tester.Frame()
+	if n := countPixelsOfColor(tester.Image(), idle.Bounds, idleHover, 3); n < 50 {
+		t.Fatalf("未选中分组行 hover 应显示 HoverFill（匹配像素 = %d）", n)
+	}
+	// 齿轮置灰占位不响应（Disabled 跳过 hover，iter-013 规则）；快照取自
+	// 指针移出后的空闲帧（与原 rail 用例同一节奏）。
+	tester.Move(0, 0)
+	tester.Frame()
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "分组设置")
 }
 
 // TestAppearanceOptionHoverAndSelectedLayer 验证外观选项未选中/选中两态。

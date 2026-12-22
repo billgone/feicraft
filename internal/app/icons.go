@@ -31,21 +31,79 @@ var (
 	IconPlus       = iconSVG(`<path d="M12 5 v14"/><path d="M5 12 h14"/>`)
 	IconSearch     = iconSVG(`<circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 L20 20"/>`)
 
-	// 图标栏图标（spec §5，iter-009 #8 官方 10 枚：消息/动态/旗标/@/邮箱/
-	// 联系人/群组/云文档/便签/已完成；待办/视频号/勾选移除，同步图形保留
-	// 用于文件卡云上传形状。"发现"重绘为"动态"圆形流形，"文档"重绘为带
-	// 云朵"云文档"，新增邮箱/便签/已完成）。
-	IconRailChat     = IconNavMessage
-	IconRailDiscover = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 12 a4.2 4.2 0 1 1 4.2 -4.2"/>`)
-	IconRailFlag     = iconSVG(`<path d="M6 4 v17"/><path d="M6 5 h11 l-2.5 3.5 L17 12 H6"/>`)
-	IconRailAt       = iconSVG(`<circle cx="12" cy="12" r="2.6"/><path d="M14.6 9.4 v4.4 a2.2 2.2 0 0 0 4.4 0 V12 a7 7 0 1 0 -2.8 5.6"/>`)
-	IconRailMail     = iconSVG(`<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="M4.5 7.5 L12 13 L19.5 7.5"/>`)
-	IconRailPeople   = IconNavPeople
-	IconRailGroup    = iconSVG(`<circle cx="9" cy="8.5" r="3"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M4 19.5 a5 5 0 0 1 10 0"/><path d="M16 15.5 a4.2 4.2 0 0 1 4.5 4"/>`)
-	IconRailDoc      = iconSVG(`<path d="M6.5 18.5 A4.3 4.3 0 0 1 7 10.6 A5.8 5.8 0 0 1 17.9 9.3 A3.7 3.7 0 0 1 17.5 18.5 z"/><path d="M9.2 12.6 h5.6"/><path d="M9.2 15.4 h3.6"/>`)
-	IconRailNote     = iconSVG(`<path d="M19.5 13.5 v-7.5 A1.5 1.5 0 0 0 18 4.5 H6 A1.5 1.5 0 0 0 4.5 6 v12 A1.5 1.5 0 0 0 6 19.5 h8 z"/><path d="M19.5 13.5 L14 19.5 v-6 z"/><path d="M8 8.5 h8"/><path d="M8 11.5 h5"/>`)
-	IconRailDone     = iconSVG(`<circle cx="12" cy="12" r="8.5"/><path d="M8 12.5 l2.8 2.8 L16.3 9.5"/>`)
-	IconRailSync     = iconSVG(`<path d="M6 8.5 a6.5 6.5 0 0 1 11.5 -1.5"/><path d="M17.5 3.5 V7 H14"/><path d="M18 15.5 a6.5 6.5 0 0 1 -11.5 1.5"/><path d="M6.5 20.5 V17 H10"/>`)
+	// 分组面板图标（iter-017，设计 §4；逐枚对照 captures/ui-iter017/crops/
+	// icon-*.png 4x 特写自绘，禁止拷贝官方素材。24px 网格、描边 1.8、实心件
+	// 用 fill=currentColor。复用/重绘决策（与特写逐枚比对）：
+	//   旗标/@我/群组双人/单聊四枚与旧图标栏 IconRailFlag/IconRailAt/
+	//   IconRailGroup/IconNavPeople 形状一致 → 改语义名复用（旧引用全部
+	//   迁移，旧符号随 railItems 删除）；
+	//   开关两态/齿轮/消息气泡/未读/标签箭头/云文档/话题/已完成八枚无同形
+	//   旧件（旧"消息"为圆角方气泡、旧"已完成"为整圆内勾不穿出、旧"云文档"
+	//   为纯云形无文档页）→ 重绘；
+	//   IconRailSync（云同步）形状仍被文件卡云上传复用（media_ui.go，非本
+	//   迭代可改文件）→ 保留原符号与 allIcons 键 file.cloudsync。
+	// IconGroupToggleClosed 收起态头部开关：顶条全宽、二三级横杠右缩，
+	// 左下实心 ▶（crops/icon-toggle-collapsed.png）。
+	IconGroupToggleClosed = iconSVG(`<path d="M4 5.5 h16"/>` +
+		`<path d="M13.5 12 h6.5"/>` +
+		`<path d="M13.5 18.5 h6.5"/>` +
+		`<path d="M4.5 8.8 L11.2 12.6 L4.5 16.4 z" fill="currentColor" stroke="none"/>`)
+	// IconGroupToggleOpen 展开态（面板头部）开关：收起态的镜像，实心 ◀ 在右
+	// （crops/icon-toggle-panel.png、panel-header-3x.png）。
+	IconGroupToggleOpen = iconSVG(`<path d="M4 5.5 h16"/>` +
+		`<path d="M4 12 h6.5"/>` +
+		`<path d="M4 18.5 h6.5"/>` +
+		`<path d="M19.5 8.8 L12.8 12.6 L19.5 16.4 z" fill="currentColor" stroke="none"/>`)
+	// IconGroupGear 分组设置齿轮：六齿描边圆环 + 中孔（crops/icon-gear.png；
+	// 齿为 3.4 宽圆头短棒，视觉近似特写的圆齿轮廓）。
+	IconGroupGear = iconSVG(`<path d="M12 5.8 V3.4 M17.4 8.9 L19.5 7.7 M17.4 15.1 L19.5 16.3 M12 18.2 V20.6 M6.6 15.1 L4.5 16.3 M6.6 8.9 L4.5 7.7" stroke-width="3.4"/>` +
+		`<circle cx="12" cy="12" r="6.6"/>` +
+		`<circle cx="12" cy="12" r="2.5"/>`)
+	// IconGroupChat "消息"条目：圆形对话气泡左下小尾 + 内两横杠上长下短
+	// （crops/icon-msg.png；旧 IconRailChat 为圆角方气泡无内杠，形状不一致故重绘）。
+	IconGroupChat = iconSVG(`<circle cx="12.2" cy="11.4" r="7.3"/>` +
+		`<path d="M7.2 17.1 L4.6 19.8 L8.3 19.3"/>` +
+		`<path d="M8.8 9.6 h6.8"/>` +
+		`<path d="M8.8 13 h3.7"/>`)
+	// IconGroupUnread "未读"条目：圆弧开口朝右上、开口处一枚实心圆点，弧形
+	// 左下带同款气泡小尾（crops/icon-unread.png 特写弧左下确有小尾）。
+	IconGroupUnread = iconSVG(`<path d="M15.4 5.6 A7.3 7.3 0 1 0 19.1 10.5"/>` +
+		`<path d="M6.6 16.9 L4.6 19.3 L8.2 19"/>` +
+		`<circle cx="18.7" cy="5.9" r="1.9" fill="currentColor" stroke="none"/>`)
+	// IconGroupFlag "标记"条目：旗杆下伸 + 右缘内凹燕尾横幅（crops/icon-flag.png；
+	// 与旧 IconRailFlag 形状一致，改名复用）。
+	IconGroupFlag = iconSVG(`<path d="M6 4 v17"/><path d="M6 5 h11 l-2.5 3.5 L17 12 H6"/>`)
+	// IconGroupAt "@我"条目：@ 外圈 + 内圈 + 尾笔（crops/icon-at.png；
+	// 与旧 IconRailAt 形状一致，改名复用；Composer 的 @ 别名同步迁移）。
+	IconGroupAt = iconSVG(`<circle cx="12" cy="12" r="2.6"/><path d="M14.6 9.4 v4.4 a2.2 2.2 0 0 0 4.4 0 V12 a7 7 0 1 0 -2.8 5.6"/>`)
+	// IconGroupTagArrow "标签"父项行的实心 ▼ 小三角（crops/icon-tag-arrow.png，
+	// 墨迹约 4.5 DIP @ 渲染 14）；groupTagsOpen 时渲染层 Rotate(180) 翻转为 ▶。
+	IconGroupTagArrow = iconSVG(`<path d="M8.1 9.9 L15.9 9.9 L12 14.6 z" fill="currentColor" stroke="none"/>`)
+	// IconGroupP2P "单聊"条目：单人圆头圆肩描边（crops/icon-p2p.png；
+	// 与导航"通讯录"IconNavPeople 单人形状一致，复用其符号）。
+	IconGroupP2P = IconNavPeople
+	// IconGroupMembers "群组"条目：双人前大后小（crops/icon-group.png；
+	// 与旧 IconRailGroup 形状一致，改名复用）。
+	IconGroupMembers = iconSVG(`<circle cx="9" cy="8.5" r="3"/><circle cx="16.5" cy="9.5" r="2.4"/><path d="M4 19.5 a5 5 0 0 1 10 0"/><path d="M16 15.5 a4.2 4.2 0 0 1 4.5 4"/>`)
+	// IconGroupCloudDoc "云文档"条目：文档页两横杠 + 右下叠云（crops/icon-cloud.png；
+	// 旧 IconRailDoc 为纯云形无文档页，形状不一致故重绘；云形取 IconTabCloud
+	// 同族构造缩小右移）。
+	IconGroupCloudDoc = iconSVG(`<rect x="6" y="3.5" width="11.5" height="16.5" rx="2"/>` +
+		`<path d="M9 8 h5.8"/>` +
+		`<path d="M9 11.3 h3.4"/>` +
+		`<path d="M19.2 19.8 H15.8 a2.8 2.8 0 1 1 2.7 -3.6 h0.7 a1.8 1.8 0 1 1 0 3.6 Z"/>`)
+	// IconGroupTopic "话题"条目：圆角方气泡左缘中部左向凸尾 + 内两短杠
+	// （crops/icon-topic.png）。
+	IconGroupTopic = iconSVG(`<path d="M9 5.6 h9 a2.4 2.4 0 0 1 2.4 2.4 v8 a2.4 2.4 0 0 1 -2.4 2.4 h-9 a2.4 2.4 0 0 1 -2.4 -2.4 v-1.4 L4.2 12.2 L6.6 10.4 V8 a2.4 2.4 0 0 1 2.4 -2.4 z"/>` +
+		`<path d="M10.4 10.2 h5"/>` +
+		`<path d="M10.4 13.6 h3.2"/>`)
+	// IconGroupDone "已完成"条目：右上开口圆弧 + 对勾勾尾穿出开口
+	// （crops/icon-done.png；旧 IconRailDone 为整圆内勾不穿出，形状不一致故重绘）。
+	IconGroupDone = iconSVG(`<path d="M15.4 5.6 A7.3 7.3 0 1 0 19.1 10.5"/>` +
+		`<path d="M8.1 12.3 l3.1 3.1 L19 5.3"/>`)
+	// IconRailSync 云上传/同步形状：iter-009 引入，仍被文件卡云上传复用
+	// （media_ui.go），保留原符号（分组面板不使用）。
+	IconRailSync = iconSVG(`<path d="M6 8.5 a6.5 6.5 0 0 1 11.5 -1.5"/><path d="M17.5 3.5 V7 H14"/><path d="M18 15.5 a6.5 6.5 0 0 1 -11.5 1.5"/><path d="M6.5 20.5 V17 H10"/>`)
 
 	// 详情头部工具图标（spec §5，iter-009 N-1 补齐 5 枚：搜索/音视频/
 	// 添加成员/日历·叠加当天日期/…）。
@@ -61,7 +119,7 @@ var (
 	// Composer 图标（spec §5：Aa/表情/@/截图/⊕/展开/发送/下拉箭头）。
 	IconComposeFont   = iconSVG(`<path d="M6.5 17 L10 7.5 L13.5 17"/><path d="M7.8 13.8 h4.4"/><path d="M17 17 c-1.3 0 -2.3 -0.9 -2.3 -2.2 s1 -2.2 2.3 -2.2 s2.3 0.9 2.3 2.2 V17"/>`)
 	IconComposeEmoji  = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M9 9.8 v0.2"/><path d="M15 9.8 v0.2"/><path d="M8.5 14 a4.5 4.5 0 0 0 7 0"/>`)
-	IconComposeAt     = IconRailAt
+	IconComposeAt     = IconGroupAt
 	IconComposeShot   = iconSVG(`<path d="M4 8 V6 a2 2 0 0 1 2 -2 h2"/><path d="M16 4 h2 a2 2 0 0 1 2 2 v2"/><path d="M20 16 v2 a2 2 0 0 1 -2 2 h-2"/><path d="M8 20 H6 a2 2 0 0 1 -2 -2 v-2"/><circle cx="12" cy="12" r="2.5"/>`)
 	IconComposePlus   = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 8 v8"/><path d="M8 12 h8"/>`)
 	IconComposeExpand = iconSVG(`<path d="M14 4 h6 v6"/><path d="M20 4 l-6.5 6.5"/><path d="M10 20 H4 v-6"/><path d="M4 20 l6.5 -6.5"/>`)
@@ -99,29 +157,33 @@ var (
 // allIcons 汇集全部自绘图标，供锚定测试与渲染冒烟遍历。
 func allIcons() map[string]*ui.SVG {
 	return map[string]*ui.SVG{
-		"nav.message":          IconNavMessage,
-		"nav.qa":               IconNavQA,
-		"nav.meeting":          IconNavMeeting,
-		"nav.calendar":         IconNavCal,
-		"nav.docs":             IconNavDocs,
-		"nav.sheets":           IconNavSheets,
-		"nav.workbench":        IconNavBench,
-		"nav.people":           IconNavPeople,
-		"nav.plane":            IconNavPlane,
-		"nav.more":             IconNavMore,
-		"nav.approve":          IconNavApprove,
-		"nav.plus":             IconPlus,
-		"nav.search":           IconSearch,
-		"rail.chat":            IconRailChat,
-		"rail.discover":        IconRailDiscover,
-		"rail.flag":            IconRailFlag,
-		"rail.at":              IconRailAt,
-		"rail.mail":            IconRailMail,
-		"rail.people":          IconRailPeople,
-		"rail.group":           IconRailGroup,
-		"rail.doc":             IconRailDoc,
-		"rail.note":            IconRailNote,
-		"rail.done":            IconRailDone,
+		"nav.message":   IconNavMessage,
+		"nav.qa":        IconNavQA,
+		"nav.meeting":   IconNavMeeting,
+		"nav.calendar":  IconNavCal,
+		"nav.docs":      IconNavDocs,
+		"nav.sheets":    IconNavSheets,
+		"nav.workbench": IconNavBench,
+		"nav.people":    IconNavPeople,
+		"nav.plane":     IconNavPlane,
+		"nav.more":      IconNavMore,
+		"nav.approve":   IconNavApprove,
+		"nav.plus":      IconPlus,
+		"nav.search":    IconSearch,
+		// 分组面板图标（iter-017）。
+		"group.toggle-closed":  IconGroupToggleClosed,
+		"group.toggle-open":    IconGroupToggleOpen,
+		"group.gear":           IconGroupGear,
+		"group.chat":           IconGroupChat,
+		"group.unread":         IconGroupUnread,
+		"group.flag":           IconGroupFlag,
+		"group.at":             IconGroupAt,
+		"group.tag-arrow":      IconGroupTagArrow,
+		"group.p2p":            IconGroupP2P,
+		"group.members":        IconGroupMembers,
+		"group.cloud-doc":      IconGroupCloudDoc,
+		"group.topic":          IconGroupTopic,
+		"group.done":           IconGroupDone,
 		"file.cloudsync":       IconRailSync,
 		"tool.addmember":       IconAddMember,
 		"tool.calendar":        IconToolCalendar,

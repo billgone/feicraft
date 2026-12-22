@@ -203,8 +203,16 @@ type App struct {
 	// headerMoreOpen 是详情头部"更多"菜单的展开状态（仅视图线程读写）。
 	headerMoreOpen bool
 
+	// iter-017：会话分组面板内存态（仅视图线程读写，重启复位为收起+消息，
+	// 官方是否持久化未实证）。groupPanelOpen 面板展开态；groupFilter 当前
+	// 选中分组；groupTagsOpen 标签父项的子项展开态（当前无标签数据）。
+	groupPanelOpen bool
+	groupFilter    groupFilterKind
+	groupTagsOpen  bool
+
 	// navWidth/chatColumnWidth 是两条分隔线拖动后的列宽，仅视图线程读写。
-	// chatColumnWidth 包含固定图标栏，会话列表宽为两者之差。
+	// chatColumnWidth 是会话窗格列宽（iter-017 起无固定图标栏；面板展开时
+	// 会话列表宽 = 列宽 − 分组面板 178）。
 	navWidth        float32
 	chatColumnWidth float32
 
@@ -212,11 +220,11 @@ type App struct {
 	// 用户数据目录，测试注入临时目录；空表示不落盘）。zoomToastLevel/Until
 	// 是 iter-015 缩放挡位指示器状态（最近一次快捷键目标档位与隐藏时刻），
 	// 与 zoom 共用锁保护。
-	zoomMu          sync.RWMutex
-	zoom            float32
-	zoomDir         string
-	zoomToastLevel  float32
-	zoomToastUntil  time.Time
+	zoomMu         sync.RWMutex
+	zoom           float32
+	zoomDir        string
+	zoomToastLevel float32
+	zoomToastUntil time.Time
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；
@@ -257,7 +265,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	}
 	a := &App{
 		config: normalized, controller: controller, zoom: 1,
-		navWidth: NavWidth, chatColumnWidth: RailWidth + ChatListWidth,
+		navWidth: NavWidth, chatColumnWidth: ChatListWidth,
 	}
 	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))
 	a.login = controller.Login
@@ -813,16 +821,16 @@ func (a *App) Run() error {
 }
 
 // view 渲染官方飞书品牌主题的主窗口（iter-006 复刻骨架，iter-007 起
-// Windows 原生标题栏，iter-008 T-B 起明/暗双主题）：三栏骨架（导航列默认 195 /
-// 图标栏 53 + 会话列表默认 375 / 详情伸缩）直接从客户区顶部开始，两条垂直
-// 分隔线通过嵌套 Split 连续拖动调整列宽。
+// Windows 原生标题栏，iter-008 T-B 起明/暗双主题，iter-017 移除图标栏并
+// 增加分组面板）：三栏骨架（导航列默认 195 / 会话窗格默认 375 / 详情伸缩）
+// 直接从客户区顶部开始，两条垂直分隔线通过嵌套 Split 连续拖动调整列宽。
 func (a *App) view(c *ui.Context) {
 	// 测试或嵌入式调用可能直接构造 App；零值回退默认尺寸，避免零宽列。
 	if a.navWidth <= 0 {
 		a.navWidth = NavWidth
 	}
 	if a.chatColumnWidth <= 0 {
-		a.chatColumnWidth = RailWidth + ChatListWidth
+		a.chatColumnWidth = ChatListWidth
 	}
 	state := a.nativeState()
 	a.messageList.reset(state.activeChatID)
@@ -863,19 +871,26 @@ func (a *App) view(c *ui.Context) {
 							a.viewDetail(c, state)
 						}).Fill().SplitGap(0).
 							SplitLimits(ui.SplitLimits{
-								FirstMin:  RailWidth + ChatListMinWidth,
-								FirstMax:  RailWidth + ChatListMaxWidth,
+								// iter-017：界限改为会话列表自身界限。FirstMax
+								// 取列表上限+面板宽（展开态上限，避免状态翻转
+								// 时抖动重设界限）；FirstMin=列表下限。
+								FirstMin:  ChatListMinWidth,
+								FirstMax:  ChatListMaxWidth + GroupPanelWidth,
 								SecondMin: DetailMinWidth,
-							}).SplitReset(RailWidth + ChatListWidth)
+							}).SplitReset(ChatListWidth)
 					} else {
 						// 通讯录/搜索/复杂模块整页呈现：折叠消息栏，仅保留导航分隔线。
 						a.viewDetail(c, state)
 					}
 				}).Fill().SplitGap(NavDividerWidth).
 					SplitLimits(ui.SplitLimits{
-						FirstMin:  NavMinWidth,
-						FirstMax:  NavMaxWidth,
-						SecondMin: RailWidth + ChatListMinWidth + DetailMinWidth,
+						FirstMin: NavMinWidth,
+						FirstMax: NavMaxWidth,
+						// iter-017：上调为 面板 178 + 列表下限 280 + 详情 320
+						// （旧 653 会使展开态列表 <280）；收起态窗口最小宽随之
+						// +125 DIP（160+778=938，旧 813）——官方收起态最小宽
+						// 未实证，设计 §6 接受该偏差并注记。
+						SecondMin: GroupPanelWidth + ChatListMinWidth + DetailMinWidth,
 					}).SplitReset(NavWidth)
 			})
 			// 隐藏状态行：保留控制器动态文案供屏幕阅读器与确定性 E2E 观察，
@@ -899,12 +914,45 @@ func (a *App) currentSection() nativeSection {
 	return a.section
 }
 
-// viewChatColumn 渲染消息栏：固定图标栏 + 可拖动的会话列表。
+// viewChatColumn 渲染消息栏（iter-017）：可选分组面板（展开时占 178）+ 会话
+// 列表，列表吃剩余宽度。过滤只作用于列表可见副本（filterChats 纯函数，
+// Active 标记保留原会话，详情选择不受影响，需求 R6）。展开时列表宽不缩
+// （toggle 时已把聊天列加宽一个面板宽）；此处仅兜底直接状态翻转（如测试
+// 直写 groupPanelOpen）且窗口不足的场景：把聊天列提到面板+列表最小宽，
+// 窗口本身不足时由 Split 按窗口宽收敛，列表可低于下限不再保（设计 §6）。
 func (a *App) viewChatColumn(c *ui.Context, state nativeState, width float32) {
+	chats := filterChats(state.chats, a.groupFilter)
+	listWidth := width
+	if a.groupPanelOpen {
+		listWidth = width - GroupPanelWidth
+		if listWidth < ChatListMinWidth && a.chatColumnWidth < GroupPanelWidth+ChatListMinWidth {
+			a.chatColumnWidth = GroupPanelWidth + ChatListMinWidth
+			listWidth = ChatListMinWidth
+		}
+	}
 	ui.Row(c).Width(width).FillHeight().Shrink(0).Gap(0).Children(func() {
-		a.viewRail(c)
-		a.chatList.view(c, state.chats, a.selectChatNow, width-RailWidth)
+		if a.groupPanelOpen {
+			a.viewGroupPanel(c, chats)
+		}
+		a.chatList.ToggleOpen = a.groupPanelOpen
+		a.chatList.OnTogglePanel = a.toggleGroupPanel
+		a.chatList.view(c, chats, a.selectChatNow, listWidth)
 	})
+}
+
+// toggleGroupPanel 切换分组面板展开/收起（iter-017 内存态，需求 R8）。
+// 展开时列表宽不缩（R2）：聊天列加宽一个面板宽（下限=面板+列表最小宽），
+// 窗口不足的部分由 Split 收敛（列表最多压至 280）；收起时对称还原。
+func (a *App) toggleGroupPanel() {
+	a.groupPanelOpen = !a.groupPanelOpen
+	if a.groupPanelOpen {
+		a.chatColumnWidth += GroupPanelWidth
+		if minHeight := float32(GroupPanelWidth + ChatListMinWidth); a.chatColumnWidth < minHeight {
+			a.chatColumnWidth = minHeight
+		}
+	} else if a.chatColumnWidth > float32(GroupPanelWidth+ChatListMinWidth) {
+		a.chatColumnWidth -= GroupPanelWidth
+	}
 }
 
 // Zoom 返回当前整体缩放（1 为 100%）；并发安全。

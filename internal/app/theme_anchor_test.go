@@ -52,6 +52,8 @@ func TestThemeAnchorsSpecColors(t *testing.T) {
 		{"SendIdle", ColorSendIdle, "#525252"},
 		{"TabFile", ColorTabFile, "#FFB020"},
 		{"TabCloud", ColorTabCloud, "#3370FF"},
+		{"GroupSelectedBg", ColorGroupSelectedBg, "#25344D"},
+		{"GroupSelectedFg", ColorGroupSelectedFg, "#4C88FF"},
 	}
 	for _, tc := range cases {
 		if tc.have != tc.want {
@@ -130,6 +132,9 @@ func TestThemeAnchorsSpecOfficialColors(t *testing.T) {
 		{"officialPalette.TabFile", officialPalette.TabFile, "#D8A516"},
 		// T-B 新增语义令牌的官方推导值（§10.3：旧徽标文字硬编码白）。
 		{"officialPalette.TextOnEmphasis", officialPalette.TextOnEmphasis, "#FFFFFF"},
+		// iter-017 分组面板选中态：官方深色实测，与品牌暗表共用常量。
+		{"officialPalette.GroupSelectedBg", officialPalette.GroupSelectedBg, "#25344D"},
+		{"officialPalette.GroupSelectedFg", officialPalette.GroupSelectedFg, "#4C88FF"},
 	}
 	for _, tc := range cases {
 		if got := ui.Hex(tc.want); got != tc.have {
@@ -267,6 +272,8 @@ func TestThemeAnchorsSpecLightColors(t *testing.T) {
 		{"LightBadgeBot", ColorLightBadgeBot, "#B25E00"},
 		{"LightDangerText", ColorLightDangerText, "#B25E00"},
 		{"LightSendIdle", ColorLightSendIdle, "#A6ACB5"},
+		{"LightGroupSelectedBg", ColorLightGroupSelectedBg, "#D4E4FF"},
+		{"LightGroupSelectedFg", ColorLightGroupSelectedFg, "#3370FF"},
 	}
 	for _, tc := range cases {
 		if tc.have != tc.want {
@@ -355,6 +362,8 @@ func TestThemeAnchorsPalettesDiffer(t *testing.T) {
 		{"BadgeBot", darkPalette.BadgeBot, lightPalette.BadgeBot},
 		{"DangerText", darkPalette.DangerText, lightPalette.DangerText},
 		{"SendIdle", darkPalette.SendIdle, lightPalette.SendIdle},
+		{"GroupSelectedBg", darkPalette.GroupSelectedBg, lightPalette.GroupSelectedBg},
+		{"GroupSelectedFg", darkPalette.GroupSelectedFg, lightPalette.GroupSelectedFg},
 	}
 	for _, tc := range differ {
 		if tc.dark == tc.light {
@@ -445,6 +454,8 @@ func TestThemeAnchorsOfficialPaletteDiverges(t *testing.T) {
 		{"ReadCheckUnread", officialPalette.ReadCheckUnread, darkPalette.ReadCheckUnread},
 		{"SendIdle", officialPalette.SendIdle, darkPalette.SendIdle},
 		{"TabCloud", officialPalette.TabCloud, darkPalette.TabCloud},
+		{"GroupSelectedBg", officialPalette.GroupSelectedBg, darkPalette.GroupSelectedBg},
+		{"GroupSelectedFg", officialPalette.GroupSelectedFg, darkPalette.GroupSelectedFg},
 	}
 	for _, tc := range officialSame {
 		if tc.official != tc.brand {
@@ -493,6 +504,8 @@ func TestThemeAnchorsOfficialPaletteDiverges(t *testing.T) {
 		{"BadgeBot", officialPalette.BadgeBot, lightPalette.BadgeBot},
 		{"DangerText", officialPalette.DangerText, lightPalette.DangerText},
 		{"SendIdle", officialPalette.SendIdle, lightPalette.SendIdle},
+		{"GroupSelectedBg", officialPalette.GroupSelectedBg, lightPalette.GroupSelectedBg},
+		{"GroupSelectedFg", officialPalette.GroupSelectedFg, lightPalette.GroupSelectedFg},
 	}
 	for _, tc := range officialVsLight {
 		if tc.official == tc.light {
@@ -554,6 +567,10 @@ func TestThemeAnchorsSpecOfficialLightColors(t *testing.T) {
 		{"officialLightPalette.TextOnEmphasis", officialLightPalette.TextOnEmphasis, ColorOfficialTextOnEmphasis},
 		{"officialLightPalette.CodeKey", officialLightPalette.CodeKey, ColorOfficialCodeKey},
 		{"officialLightPalette.TabFile", officialLightPalette.TabFile, ColorOfficialTabFile},
+		// iter-017 分组面板选中态：官方浅色无截图，按官方浅色推导惯例取
+		// 选中行同族 tint（=BgSelected）与品牌蓝档（设计 §5，F-4 遗留校准）。
+		{"officialLightPalette.GroupSelectedBg", officialLightPalette.GroupSelectedBg, "#E3EDFC"},
+		{"officialLightPalette.GroupSelectedFg", officialLightPalette.GroupSelectedFg, "#2D7AFF"},
 	}
 	for _, tc := range cases {
 		if got := ui.Hex(tc.want); got != tc.have {
@@ -599,6 +616,8 @@ func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
 		{"TextOnEmphasis", officialLightPalette.TextOnEmphasis, lightPalette.TextOnEmphasis},
 		{"CodeKey", officialLightPalette.CodeKey, lightPalette.CodeKey},
 		{"TabFile", officialLightPalette.TabFile, lightPalette.TabFile},
+		{"GroupSelectedBg", officialLightPalette.GroupSelectedBg, lightPalette.GroupSelectedBg},
+		{"GroupSelectedFg", officialLightPalette.GroupSelectedFg, lightPalette.GroupSelectedFg},
 	}
 	for _, tc := range officialLightVsBrandLight {
 		if tc.officialLight == tc.brandLight {
@@ -660,6 +679,8 @@ func TestThemeAnchorsOfficialLightPaletteDiverges(t *testing.T) {
 		{"TextMuted", officialLightPalette.TextMuted, officialPalette.TextMuted},
 		{"AccentHover", officialLightPalette.AccentHover, officialPalette.AccentHover},
 		{"SendIdle", officialLightPalette.SendIdle, officialPalette.SendIdle},
+		{"GroupSelectedBg", officialLightPalette.GroupSelectedBg, officialPalette.GroupSelectedBg},
+		{"GroupSelectedFg", officialLightPalette.GroupSelectedFg, officialPalette.GroupSelectedFg},
 	}
 	for _, tc := range officialLightVsOfficialDark {
 		if tc.officialLight == tc.officialDark {
@@ -700,7 +721,6 @@ func TestThemeAnchorsSpecLayout(t *testing.T) {
 		{"窗口最小宽", WindowMinWidth, 960},
 		{"导航列宽", NavWidth, 195},
 		{"导航分隔宽", NavDividerWidth, 4},
-		{"图标栏宽", RailWidth, 53},
 		{"会话列表宽", ChatListWidth, 375},
 		{"导航头像", NavAvatarSize, 32},
 		{"新建按钮", NavNewButtonSize, 24},
@@ -708,8 +728,9 @@ func TestThemeAnchorsSpecLayout(t *testing.T) {
 		{"导航搜索宽", NavSearchWidth, 179},
 		{"标签项高", NavItemHeight, 32},
 		{"标签项节距", NavItemStride, 36},
-		{"图标栏图标", RailIconSize, 24},
-		{"激活药丸", RailPillSize, 40},
+		{"分组面板宽", GroupPanelWidth, 178},
+		{"分组行高", GroupRowHeight, 40},
+		{"分组行内边", GroupRowInset, 7},
 		{"会话行节距", ChatRowStride, 68},
 		{"列表头像", ChatAvatarSize, 40},
 		{"详情头像", DetailAvatarSize, 32},
@@ -722,6 +743,7 @@ func TestThemeAnchorsSpecLayout(t *testing.T) {
 		{"composer 内缩", ComposerInset, 16},
 		{"代码卡圆角", RadiusCodeCard, 10},
 		{"头像方圆角", RadiusAvatarSquare, 8},
+		{"分组行圆角", RadiusGroupRow, 6},
 		{"气泡内缩", BubbleInset, 96},
 	}
 	for _, tc := range cases {

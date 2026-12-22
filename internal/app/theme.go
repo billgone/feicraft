@@ -26,10 +26,10 @@ const (
 	ColorBgNav         = "#28313A" // 导航列背景（实测）
 	ColorBgNavSearch   = "#21272F" // 导航搜索框填充（实测）
 	ColorBgNavActive   = "#40577A" // 导航激活行（品牌蓝 216° 蓝灰；旧实测 #535B62）
-	ColorBgRail        = "#1C1F21" // 图标栏背景（实测）
+	ColorBgRail        = "#1C1F21" // 分组面板背景（实测；iter-017 起语义随图标栏移除改为分组面板，值不变）
 	ColorBgList        = "#151515" // 会话列表背景（实测）
 	ColorBgDetail      = "#151515" // 详情区/消息区背景（实测）
-	ColorBgSelected    = "#202C44" // 列表选中行 / 图标栏激活药丸（实测，≈叠 12-15% 品牌蓝）
+	ColorBgSelected    = "#202C44" // 列表选中行（实测，≈叠 12-15% 品牌蓝）
 	ColorBgBubble      = "#262626" // 他人消息气泡 / 引用卡（实测）
 	ColorBgBubbleSelf  = "#1B3B7C" // 自己消息气泡与图片消息容器（品牌蓝 218° 系；旧实测 #133063）
 	ColorBgComposer    = "#1A1A1A" // 输入条 / 悬停工具条药丸（实测）
@@ -71,6 +71,18 @@ const (
 	ColorBgProfileCard           = "#1F1F1F" // 成员资料卡底（暗/官方深，浮层深灰卡）
 	ColorLightBgProfileCard      = "#FFFFFF" // 成员资料卡底（明/官方浅，白卡）
 
+	// 分组面板选中态令牌（iter-017，需求 R7/设计 §5）：官方深色两值为 225%
+	// DPI 官方截图实测（药丸底 #25344D、前景 #4C88FF）；品牌暗表与官方深色
+	// 表共用同值常量；明/官方浅两档无官方截图，按既有推导惯例给出（明取
+	// BgSelected 同款品牌蓝浅叠色 + 品牌主色，官方浅取选中行同族 tint + 品牌
+	// 蓝深档），真机明色截图后校准（F-4 遗留项）。
+	ColorGroupSelectedBg              = "#25344D" // 分组面板选中药丸底（暗/官方深，实测）
+	ColorGroupSelectedFg              = "#4C88FF" // 分组面板选中图标/文字/计数（暗/官方深，实测）
+	ColorLightGroupSelectedBg         = "#D4E4FF" // 分组面板选中药丸底（明，=BgSelected 同款浅叠色）
+	ColorLightGroupSelectedFg         = "#3370FF" // 分组面板选中前景（明，品牌主色）
+	ColorOfficialLightGroupSelectedBg = "#E3EDFC" // 分组面板选中药丸底（官方浅，=选中行同族 tint）
+	ColorOfficialLightGroupSelectedFg = "#2D7AFF" // 分组面板选中前景（官方浅，品牌蓝深档）
+
 	// 消息悬停覆盖层（官方截图主色统计实测；iter-008 自 hover_actions.go 收编）。
 	ColorHoverBar     = "#1C1C1C" // 工具条底
 	ColorHoverLine    = "#2E2E2E" // 工具条边框
@@ -80,9 +92,9 @@ const (
 	// iter-015 整体缩放挡位指示器（官方真机截图实测 + 官方 theme.css --bg-tips
 	// token）：深色系 #505050（暗色实测 rgb(80,80,80)），浅色系 #1F2329
 	// （官方浅色 --bg-tips rgb(31,35,41)）；文本纯白双主题同值。
-	ColorBgZoomToast        = "#505050" // 缩放指示底（暗/官方深）
-	ColorLightBgZoomToast   = "#1F2329" // 缩放指示底（明/官方浅）
-	ColorTextOnZoomToast    = "#FFFFFF" // 缩放指示文本（各主题同值）
+	ColorBgZoomToast      = "#505050" // 缩放指示底（暗/官方深）
+	ColorLightBgZoomToast = "#1F2329" // 缩放指示底（明/官方浅）
+	ColorTextOnZoomToast  = "#FFFFFF" // 缩放指示文本（各主题同值）
 
 	// iter-008 T-B 新增暗色令牌（值=既有现状语义的收编/拆分，spec §1.2）。
 	ColorDangerText     = "#FFB020" // 橙系作为文字时（警示文字；暗=品牌橙，明=深橙见 ColorLightDangerText）
@@ -114,10 +126,10 @@ const (
 	// TabCloud/作者板）。校准记录见设计 §11.4。
 	ColorOfficialLightBgNav        = "#E4EFF3" // 导航列背景（实测；标题栏同底）
 	ColorOfficialLightBgNavSearch  = "#F9FBFC" // 导航搜索框填充（实测）
-	ColorOfficialLightBgRail       = "#FCFCFC" // 图标栏背景（实测，与列表/详情同族）
+	ColorOfficialLightBgRail       = "#FCFCFC" // 分组面板背景（实测，与列表/详情同族；iter-017 起语义改为分组面板）
 	ColorOfficialLightBgList       = "#FCFCFC" // 会话列表背景（实测）
 	ColorOfficialLightBgDetail     = "#FCFCFC" // 详情区/消息区背景（实测）
-	ColorOfficialLightBgSelected   = "#E3EDFC" // 列表选中行/激活药丸（实测浅蓝 tint）
+	ColorOfficialLightBgSelected   = "#E3EDFC" // 列表选中行（实测浅蓝 tint）
 	ColorOfficialLightBgBubble     = "#EBECED" // 他人消息气泡/引用卡（实测）
 	ColorOfficialLightBgComposer   = "#FFFFFF" // 输入条背景（实测）
 	ColorOfficialLightBgNavActive  = "#E3EDFC" // 导航激活行（实测=选中行同族浅蓝 tint，替换推导灰蓝 #BAC1C9）
@@ -132,10 +144,10 @@ const (
 	ColorLightBgNav         = "#EBEEF4" // 导航列背景（品牌浅灰蓝底）
 	ColorLightBgNavSearch   = "#D3D9E3" // 导航搜索框填充（对导航底 1.22:1，暗档 1.14 镜像）
 	ColorLightBgNavActive   = "#97BEFF" // 导航激活行（品牌蓝浅调；对导航底 1.62:1，暗档 1.80 镜像）
-	ColorLightBgRail        = "#DEE2EA" // 图标栏背景（较导航更深一档）
+	ColorLightBgRail        = "#DEE2EA" // 分组面板背景（较导航更深一档；iter-017 起语义改为分组面板）
 	ColorLightBgList        = "#F7F8FA" // 会话列表背景
 	ColorLightBgDetail      = "#FFFFFF" // 详情区/消息区背景
-	ColorLightBgSelected    = "#D4E4FF" // 列表选中行/激活药丸（品牌蓝浅叠色；对列表底 1.21:1）
+	ColorLightBgSelected    = "#D4E4FF" // 列表选中行（品牌蓝浅叠色；对列表底 1.21:1）
 	ColorLightBgBubble      = "#EEEFF2" // 他人消息气泡/引用卡
 	ColorLightBgBubbleSelf  = "#2E63E6" // 自己消息气泡（品牌蓝深化；白字对底 5.19:1）
 	ColorLightBgComposer    = "#EFF1F4" // 输入条/悬停工具条药丸/菜单
@@ -171,10 +183,12 @@ const (
 	NavMinWidth       = 160 // 导航列拖动下限
 	NavMaxWidth       = 280 // 导航列拖动上限
 	NavDividerWidth   = 4   // 导航列与消息栏之间的可拖分隔宽
-	RailWidth         = 53  // 图标栏宽（固定）
 	ChatListWidth     = 375 // 会话列表默认宽
 	ChatListMinWidth  = 280 // 会话列表拖动下限
 	ChatListMaxWidth  = 520 // 会话列表拖动上限
+	GroupPanelWidth   = 178 // 分组面板宽（iter-017，官方 400px @225% DPI 实测）
+	GroupRowHeight    = 40  // 分组面板行高（iter-017，官方 10 行中心间距 90px 实测）
+	GroupRowInset     = 7   // 分组面板行水平内边（iter-017，选中药丸左右留边实测）
 	DetailMinWidth    = 320 // 详情区最小宽（窗口更小时由 Split 自动让位）
 	NavAvatarSize     = 32  // 导航头像（圆角方 8）
 	NavNewButtonSize  = 24  // 新建按钮
@@ -182,8 +196,6 @@ const (
 	NavSearchWidth    = 179 // 导航搜索框占宽
 	NavItemHeight     = 32  // 标签项高
 	NavItemStride     = 36  // 标签项节距
-	RailIconSize      = 24  // 图标栏图标
-	RailPillSize      = 40  // 图标栏激活药丸（圆角 10）
 	ChatRowStride     = 68  // 会话行节距（含间距）
 	ChatAvatarSize    = 40  // 列表头像（圆）
 	DetailAvatarSize  = 32  // 详情头像（圆）
@@ -193,13 +205,13 @@ const (
 
 // 圆角令牌（spec §2）。
 const (
-	RadiusBubble       = 10 // 气泡
-	RadiusRow          = 8  // 列表选中行 / 图片卡
-	RadiusCard         = 8  // 卡片
-	RadiusComposer     = 10 // composer
+	RadiusBubble        = 10 // 气泡
+	RadiusRow           = 8  // 列表选中行 / 图片卡
+	RadiusCard          = 8  // 卡片
+	RadiusComposer      = 10 // composer
 	RadiusCodeCard      = 10 // 代码卡
 	RadiusAvatarSquare  = 8  // 方形头像
-	RadiusPill          = 10 // 图标栏激活药丸
+	RadiusGroupRow      = 6  // 分组面板行药丸圆角（iter-017，官方实测 ~6）
 	RadiusZoomIndicator = 8  // 整体缩放指示器圆角（iter-015，官方实测）
 )
 
@@ -276,6 +288,8 @@ type palette struct {
 	BgProfileCard   ui.Color // 成员资料卡底色（迭代 014 M1）
 	BgZoomToast     ui.Color // 整体缩放指示器底色（iter-015）
 	TextOnZoomToast ui.Color // 整体缩放指示器文本（iter-015）
+	GroupSelectedBg ui.Color // 分组面板选中药丸底（iter-017）
+	GroupSelectedFg ui.Color // 分组面板选中图标/文字/计数前景（iter-017）
 }
 
 // avatarPaletteFor 按帧首主题单选作者板（§10/§11 四表）：官方深/浅色单例
@@ -332,6 +346,8 @@ var darkPalette = palette{
 	BgProfileCard:   tokenColor(ColorBgProfileCard),
 	BgZoomToast:     tokenColor(ColorBgZoomToast),
 	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg: tokenColor(ColorGroupSelectedBg),
+	GroupSelectedFg: tokenColor(ColorGroupSelectedFg),
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
@@ -378,6 +394,8 @@ var lightPalette = palette{
 	BgProfileCard:   tokenColor(ColorLightBgProfileCard),
 	BgZoomToast:     tokenColor(ColorLightBgZoomToast),
 	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg: tokenColor(ColorLightGroupSelectedBg),
+	GroupSelectedFg: tokenColor(ColorLightGroupSelectedFg),
 }
 
 // officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
@@ -426,6 +444,8 @@ var officialPalette = palette{
 	BgProfileCard:   tokenColor(ColorBgProfileCard),
 	BgZoomToast:     tokenColor(ColorBgZoomToast),
 	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg: tokenColor(ColorGroupSelectedBg),
+	GroupSelectedFg: tokenColor(ColorGroupSelectedFg),
 }
 
 // officialLightPalette 官方浅色令牌表（iter-008 §11 第五主题，推断设计待
@@ -476,6 +496,8 @@ var officialLightPalette = palette{
 	BgProfileCard:   tokenColor(ColorLightBgProfileCard),
 	BgZoomToast:     tokenColor(ColorLightBgZoomToast),
 	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg: tokenColor(ColorOfficialLightGroupSelectedBg),
+	GroupSelectedFg: tokenColor(ColorOfficialLightGroupSelectedFg),
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即
