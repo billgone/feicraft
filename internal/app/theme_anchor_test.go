@@ -801,6 +801,52 @@ func TestFeishuThemeMatchesTokens(t *testing.T) {
 	}
 }
 
+// TestThemeAnchorsSpecZoomToast 断言 iter-015 整体缩放指示器令牌与 spec 一致：
+// 暗/官方深 #505050，明/官方浅 #1F2329，文本各表 #FFFFFF；尺寸 96×48、
+// 圆角 8、字号 16。
+func TestThemeAnchorsSpecZoomToast(t *testing.T) {
+	if ColorBgZoomToast != "#505050" {
+		t.Errorf("ColorBgZoomToast = %s，spec 规定 #505050", ColorBgZoomToast)
+	}
+	if ColorLightBgZoomToast != "#1F2329" {
+		t.Errorf("ColorLightBgZoomToast = %s，spec 规定 #1F2329", ColorLightBgZoomToast)
+	}
+	if ColorTextOnZoomToast != "#FFFFFF" {
+		t.Errorf("ColorTextOnZoomToast = %s，spec 规定 #FFFFFF", ColorTextOnZoomToast)
+	}
+	cases := []struct {
+		name string
+		have ui.Color
+		hex  string
+	}{
+		{"darkPalette.BgZoomToast", darkPalette.BgZoomToast, "#505050"},
+		{"officialPalette.BgZoomToast", officialPalette.BgZoomToast, "#505050"},
+		{"lightPalette.BgZoomToast", lightPalette.BgZoomToast, "#1F2329"},
+		{"officialLightPalette.BgZoomToast", officialLightPalette.BgZoomToast, "#1F2329"},
+		{"darkPalette.TextOnZoomToast", darkPalette.TextOnZoomToast, "#FFFFFF"},
+		{"officialPalette.TextOnZoomToast", officialPalette.TextOnZoomToast, "#FFFFFF"},
+		{"lightPalette.TextOnZoomToast", lightPalette.TextOnZoomToast, "#FFFFFF"},
+		{"officialLightPalette.TextOnZoomToast", officialLightPalette.TextOnZoomToast, "#FFFFFF"},
+	}
+	for _, tc := range cases {
+		if got := ui.Hex(tc.hex); got != tc.have {
+			t.Errorf("%s = %v，spec 规定 %s", tc.name, tc.have, tc.hex)
+		}
+	}
+	if darkPalette.BgZoomToast == lightPalette.BgZoomToast {
+		t.Errorf("BgZoomToast 双表同值，明暗指示底色应不同: %v", darkPalette.BgZoomToast)
+	}
+	if ZoomIndicatorWidth != 96 || ZoomIndicatorHeight != 48 {
+		t.Errorf("缩放指示尺寸 = %dx%d，spec 规定 96x48", ZoomIndicatorWidth, ZoomIndicatorHeight)
+	}
+	if RadiusZoomIndicator != 8 {
+		t.Errorf("缩放指示圆角 = %d，spec 规定 8", RadiusZoomIndicator)
+	}
+	if FontZoomIndicator != 16 {
+		t.Errorf("缩放指示字号 = %g，spec 规定 16", FontZoomIndicator)
+	}
+}
+
 // TestIconSetParses 断言自绘图标集全部可解析且规格为 24px 网格。
 func TestIconSetParses(t *testing.T) {
 	if len(allIcons()) == 0 {

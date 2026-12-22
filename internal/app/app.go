@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/media"
 	"github.com/qiangyt/FeiCraft/internal/model"
@@ -208,10 +209,14 @@ type App struct {
 	chatColumnWidth float32
 
 	// zoom 是整体缩放（R5，1 为 100%）；zoomDir 是其持久化目录（生产为
-	// 用户数据目录，测试注入临时目录；空表示不落盘）。
-	zoomMu  sync.RWMutex
-	zoom    float32
-	zoomDir string
+	// 用户数据目录，测试注入临时目录；空表示不落盘）。zoomToastLevel/Until
+	// 是 iter-015 缩放挡位指示器状态（最近一次快捷键目标档位与隐藏时刻），
+	// 与 zoom 共用锁保护。
+	zoomMu          sync.RWMutex
+	zoom            float32
+	zoomDir         string
+	zoomToastLevel  float32
+	zoomToastUntil  time.Time
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；
@@ -832,14 +837,16 @@ func (a *App) view(c *ui.Context) {
 	inChats := a.currentSection() == sectionChats
 	// R5：Ctrl+= 放大、Ctrl+- 缩小、Ctrl+0 重置；ui.Context.Shortcut 对全
 	// 窗口键盘焦点生效（模态打开时等待），无需窗口级快捷键注册入口。先于
-	// 本帧 SetZoom 处理，使档位变化当帧生效。
+	// 本帧 SetZoom 处理，使档位变化当帧生效；iter-015 指示器以帧时钟 now
+	// 计算显示截止时刻（测试 Tester.Advance 可确定性推进）。
+	now := c.Now()
 	switch {
 	case c.Shortcut(ui.Ctrl, ui.KeyEqual):
-		a.zoomStepBy(1)
+		a.zoomStepBy(1, now)
 	case c.Shortcut(ui.Ctrl, ui.KeyMinus):
-		a.zoomStepBy(-1)
+		a.zoomStepBy(-1, now)
 	case c.Shortcut(ui.Ctrl, ui.Key0):
-		a.zoomStepBy(0)
+		a.zoomStepBy(0, now)
 	}
 	// 整体缩放每帧应用；1（100%）时 vendor 侧为无操作。
 	c.SetZoom(a.Zoom())
@@ -880,6 +887,8 @@ func (a *App) view(c *ui.Context) {
 			// T-B：生效外观隐藏状态行（设置面板 E2E 与人工核对断言口）。
 			ui.Text(c, appearanceMarker(dark)).Key("appearance-state").Height(0).Opacity(0).Role(ui.RoleStatus)
 		})
+		// iter-015：整体缩放挡位指示器（根覆盖层，主题令牌取当前主题表）。
+		a.viewZoomIndicator(c, now)
 	})
 }
 
@@ -920,12 +929,65 @@ func (a *App) setZoom(z float32) {
 }
 
 // zoomStepBy 按方向调整整体缩放：1 放大一档、-1 缩小一档、0 重置 100%。
-func (a *App) zoomStepBy(dir int) {
+// iter-015：无论是否实际换档（含首/末档越界）都显示当前挡位指示并重置
+// 3 秒计时（官方行为）。
+func (a *App) zoomStepBy(dir int, now time.Time) {
+	var z float32
 	if dir == 0 {
-		a.setZoom(1)
+		z = 1
+	} else {
+		z = zoomStep(a.Zoom(), dir)
+	}
+	z = clampZoom(z)
+	a.setZoom(z)
+	a.markZoomIndicator(z, now)
+}
+
+// markZoomIndicator 记录最近一次快捷键缩放的目标挡位与指示隐藏时刻。
+func (a *App) markZoomIndicator(level float32, now time.Time) {
+	a.zoomMu.Lock()
+	a.zoomToastLevel = level
+	a.zoomToastUntil = now.Add(zoomIndicatorDuration)
+	a.zoomMu.Unlock()
+}
+
+// zoomIndicatorState 读取当前帧的缩放指示：now 早于隐藏时刻时返回百分比
+// 文本与截止时刻；从未触发或已到期返回 visible=false。
+func (a *App) zoomIndicatorState(now time.Time) (string, time.Time, bool) {
+	a.zoomMu.RLock()
+	level := a.zoomToastLevel
+	until := a.zoomToastUntil
+	a.zoomMu.RUnlock()
+	if until.IsZero() || !now.Before(until) {
+		return "", until, false
+	}
+	return zoomPercentLabel(level), until, true
+}
+
+// viewZoomIndicator 渲染窗口正中央的整体缩放挡位指示覆盖层（iter-015）。
+// 全屏透明容器 IgnoreInput 不拦截指针、不参与布局；面板 96×48、圆角 8、
+// 底色 BgZoomToast、16 号 TextOnZoomToast 白字居中；随 c.SetZoom 同比例
+// 缩放（与官方实测一致）。可见时用 c.After 预约到期帧，到期自然撤除。
+func (a *App) viewZoomIndicator(c *ui.Context, now time.Time) {
+	label, until, visible := a.zoomIndicatorState(now)
+	if !visible {
 		return
 	}
-	a.setZoom(zoomStep(a.Zoom(), dir))
+	if remaining := until.Sub(now); remaining > 0 {
+		c.After(remaining)
+	}
+	p := pal(c)
+	ui.Overlay(c, func() {
+		ui.Box(c).Key("zoom-indicator-layer").Absolute().Left(0).Top(0).Right(0).Bottom(0).
+			Center().IgnoreInput(true).Children(func() {
+			ui.Box(c).Key("zoom-indicator").
+				Width(ZoomIndicatorWidth).Height(ZoomIndicatorHeight).Radius(RadiusZoomIndicator).
+				Background(p.BgZoomToast).Center().Label("缩放指示").Children(func() {
+				ui.Text(c, label).Key("zoom-indicator-text").
+					FontSize(FontZoomIndicator).TextColor(p.TextOnZoomToast).SingleLine()
+			})
+		})
+	})
 }
 
 // setZoomDir 设置缩放持久化目录（生产为用户数据目录；测试注入临时目录）。

@@ -77,6 +77,13 @@ const (
 	ColorHoverDivider = "#101010" // 格间分隔线（深于条底，避开图标混色）
 	ColorHoverTip     = "#3A3A3C" // 精确时间 tooltip 底（官方深色小气泡，双主题同值）
 
+	// iter-015 整体缩放挡位指示器（官方真机截图实测 + 官方 theme.css --bg-tips
+	// token）：深色系 #505050（暗色实测 rgb(80,80,80)），浅色系 #1F2329
+	// （官方浅色 --bg-tips rgb(31,35,41)）；文本纯白双主题同值。
+	ColorBgZoomToast        = "#505050" // 缩放指示底（暗/官方深）
+	ColorLightBgZoomToast   = "#1F2329" // 缩放指示底（明/官方浅）
+	ColorTextOnZoomToast    = "#FFFFFF" // 缩放指示文本（各主题同值）
+
 	// iter-008 T-B 新增暗色令牌（值=既有现状语义的收编/拆分，spec §1.2）。
 	ColorDangerText     = "#FFB020" // 橙系作为文字时（警示文字；暗=品牌橙，明=深橙见 ColorLightDangerText）
 	ColorTextOnTip      = "#EBEBEB" // tooltip 深气泡上的浅字（双主题同值）
@@ -190,9 +197,17 @@ const (
 	RadiusRow          = 8  // 列表选中行 / 图片卡
 	RadiusCard         = 8  // 卡片
 	RadiusComposer     = 10 // composer
-	RadiusCodeCard     = 10 // 代码卡
-	RadiusAvatarSquare = 8  // 方形头像
-	RadiusPill         = 10 // 图标栏激活药丸
+	RadiusCodeCard      = 10 // 代码卡
+	RadiusAvatarSquare  = 8  // 方形头像
+	RadiusPill          = 10 // 图标栏激活药丸
+	RadiusZoomIndicator = 8  // 整体缩放指示器圆角（iter-015，官方实测）
+)
+
+// 整体缩放挡位指示器尺寸（iter-015，官方 100% 挡位 250% DPI 实测 240×120
+// 物理 px = 96×48 逻辑 px；各挡位随整体缩放同比例缩放）。
+const (
+	ZoomIndicatorWidth  = 96 // 指示面板宽
+	ZoomIndicatorHeight = 48 // 指示面板高
 )
 
 // composer 尺寸（spec §2）。
@@ -210,6 +225,7 @@ const (
 	FontAux             float32 = 12 // 辅助/时间/日期分隔
 	FontTabs            float32 = 13 // 模块 tabs
 	FontCode            float32 = 13 // 代码
+	FontZoomIndicator   float32 = 16 // 整体缩放指示器（iter-015 官方实测）
 )
 
 // palette 是一套生效主题的颜色令牌组（T-B）：组件经 pal(c) 按当前帧主题
@@ -258,6 +274,8 @@ type palette struct {
 	TabCloud        ui.Color // 页签"云文档"蓝小图标（iter-009，双主题同值）
 	ReactionOK      ui.Color // OK 回应橙色（迭代 014 M3）
 	BgProfileCard   ui.Color // 成员资料卡底色（迭代 014 M1）
+	BgZoomToast     ui.Color // 整体缩放指示器底色（iter-015）
+	TextOnZoomToast ui.Color // 整体缩放指示器文本（iter-015）
 }
 
 // avatarPaletteFor 按帧首主题单选作者板（§10/§11 四表）：官方深/浅色单例
@@ -312,6 +330,8 @@ var darkPalette = palette{
 	TabCloud:        tokenColor(ColorTabCloud),
 	ReactionOK:      tokenColor(ColorReactionOK),
 	BgProfileCard:   tokenColor(ColorBgProfileCard),
+	BgZoomToast:     tokenColor(ColorBgZoomToast),
+	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
@@ -356,6 +376,8 @@ var lightPalette = palette{
 	TabCloud:        tokenColor(ColorTabCloud),
 	ReactionOK:      tokenColor(ColorLightReactionOK),
 	BgProfileCard:   tokenColor(ColorLightBgProfileCard),
+	BgZoomToast:     tokenColor(ColorLightBgZoomToast),
+	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
 }
 
 // officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
@@ -402,6 +424,8 @@ var officialPalette = palette{
 	TabCloud:        tokenColor(ColorTabCloud),
 	ReactionOK:      tokenColor(ColorReactionOK),
 	BgProfileCard:   tokenColor(ColorBgProfileCard),
+	BgZoomToast:     tokenColor(ColorBgZoomToast),
+	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
 }
 
 // officialLightPalette 官方浅色令牌表（iter-008 §11 第五主题，推断设计待
@@ -450,6 +474,8 @@ var officialLightPalette = palette{
 	TabCloud:        tokenColor(ColorTabCloud),
 	ReactionOK:      tokenColor(ColorOfficialLightReactionOK),
 	BgProfileCard:   tokenColor(ColorLightBgProfileCard),
+	BgZoomToast:     tokenColor(ColorLightBgZoomToast),
+	TextOnZoomToast: tokenColor(ColorTextOnZoomToast),
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即
