@@ -2570,11 +2570,14 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 // 50 条候选，剩余候选由后续会话激活触发点继续。
 const maxMentionBackfillBatch = 50
 
-// mentionBackfillCandidatesLocked 收集会话窗口内的提及回填候选（迭代 014
-// M4a）：文本型（Kind 为空或 text/post——AT 元素只存在于文本/富文本正文，
-// 协议事实）且文本含 "@" 且 Mentions 为空的消息。协议上 AT 元素的显示文本
-// 必以 "@" 开头，无 "@" 文本不可能有 mention——这是推导不是兜底。候选排除
-// mentionBackfillAttempts 已尝试项，上限 50 条。调用方必须持有 c.mu。
+// mentionBackfillCandidatesLocked 收集会话窗口内的重拉候选：提及回填（迭代
+// 014 M4a）与系统消息占位回填（迭代 015）。提及候选=文本型（Kind 为空或
+// text/post——AT 元素只存在于文本/富文本正文，协议事实）且文本含 "@" 且
+// Mentions 为空；协议上 AT 元素的显示文本必以 "@" 开头，无 "@" 文本不可能
+// 有 mention——这是推导不是兜底。系统候选=文本恰好是"[系统消息]"占位且
+// Kind 非 system（015 解码前 SYSTEM 消息以该占位入库，真机库实证）；服务端
+// 重拉后按 015 投影更新。候选排除 mentionBackfillAttempts 已尝试项，上限
+// 50 条。调用方必须持有 c.mu。
 func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremodel.Message {
 	candidates := make([]coremodel.Message, 0, maxMentionBackfillBatch)
 	for i := range rec.log {
@@ -2582,7 +2585,9 @@ func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremode
 		if message.Kind != coremodel.MessageKind("") && message.Kind != coremodel.MessageKindText && message.Kind != coremodel.MessageKindPost {
 			continue
 		}
-		if !strings.Contains(message.Text, "@") || len(message.Mentions) != 0 {
+		// 015 前入库的 SYSTEM 消息占位行：占位文本 + 空 Kind（真机库实证形态）。
+		systemPlaceholder := message.Text == legacySystemPlaceholderText && message.Kind != coremodel.MessageKindSystem
+		if (!strings.Contains(message.Text, "@") || len(message.Mentions) != 0) && !systemPlaceholder {
 			continue
 		}
 		key := rec.chatID + "/" + message.ID
@@ -2597,6 +2602,10 @@ func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremode
 	return candidates
 }
 
+// legacySystemPlaceholderText 是 015 解码前 SYSTEM 消息的入库占位文本
+// （真机库实证 23 条 text_summary='[系统消息]'、content_json 无 kind）。
+const legacySystemPlaceholderText = "[系统消息]"
+
 // mergeMentionBackfillMessage 以服务端投影为事实源合并内存行（M4a）：Text/
 // Mentions/Position/Status/RootID 等服务端解码字段取回拉结果；reactions 三
 // 字段保留内存现值（实时 cmd 27 维护的快照比历史拉取新鲜）；AtMe 推送标记、
@@ -2609,6 +2618,12 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 	merged.ReactionsKnown = local.ReactionsKnown
 	merged.AtMe = local.AtMe
 	merged.Kind = local.Kind
+	// 系统消息占位行回填（迭代 015）：旧行 Kind 为空、服务端投影携带
+	// system Kind 与 SystemEvent，服务端是事实源；AtMe/媒体等保留逻辑对
+	// 系统行无影响（占位行本就无这些信息）。
+	if server.Kind == coremodel.MessageKindSystem {
+		merged.Kind = server.Kind
+	}
 	merged.ImageKey, merged.ImageURL, merged.FileName = local.ImageKey, local.ImageURL, local.FileName
 	merged.FileSize, merged.FileMIME, merged.Duration, merged.CardSummary = local.FileSize, local.FileMIME, local.Duration, local.CardSummary
 	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
