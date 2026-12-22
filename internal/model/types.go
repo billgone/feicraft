@@ -181,8 +181,8 @@ type SystemItemAction struct {
 // 内容实际承载于 card_header + richtext + actions，故不投影 json_card；
 // 中文版需服务端 i18n 拉取（i18n_key 透传保留），本迭代渲染线上英文原文。
 type CardView struct {
-	Header CardHeader   `json:"header"`
-	Body   []Segment    `json:"body,omitempty"`
+	Header  CardHeader   `json:"header"`
+	Body    []Segment    `json:"body,omitempty"`
 	Actions []CardAction `json:"actions,omitempty"`
 	// I18NKey 来自 json_card_i18n_info.i18n_key（中文版服务端拉取键，透传
 	// 保留）；LOCAL_I18N 样本无该字段，存空串。

@@ -428,19 +428,19 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 	out := model.Message{
 		// @提及段投影（迭代 014 M1）：push 与历史路径共用本入口，TEXT 与
 		// POST 的富文本 AT 元素在这里展开为 Mentions。
-		Mentions: decodeMessageMentions(m),
-		ID:       m.GetId(),
-		ChatID:   m.GetChatId(),
-		SenderID: m.GetFromId(),
+		Mentions:  decodeMessageMentions(m),
+		ID:        m.GetId(),
+		ChatID:    m.GetChatId(),
+		SenderID:  m.GetFromId(),
 		CreatedAt: time.Unix(m.GetCreateTime(), 0),
-		Text:     text,
-		P2P:      chatType == model.ChatTypeP2P,
-		ChatType: chatType,
-		Position: m.GetPosition(),
-		Status:   model.MessageStatus(m.GetStatus()),
-		ParentID: m.GetParentId(),
-		ThreadID: m.GetThreadId(),
-		AtMe:     atMe,
+		Text:      text,
+		P2P:       chatType == model.ChatTypeP2P,
+		ChatType:  chatType,
+		Position:  m.GetPosition(),
+		Status:    model.MessageStatus(m.GetStatus()),
+		ParentID:  m.GetParentId(),
+		ThreadID:  m.GetThreadId(),
+		AtMe:      atMe,
 	}
 	// 系统消息（迭代 015）：Kind 驱动居中行判别器，SystemEvent 携带九字段
 	// 投影（随 content_json 持久化）。
