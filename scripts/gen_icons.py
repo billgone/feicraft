@@ -504,27 +504,37 @@ def generate_staging(staging: Path, jobs_path: Path):
 
 
 def publish_staging(staging: Path, target_root: Path):
-    """把暂存目录中的产物替换到目标根目录（镜像 assets/icons 与内嵌资源）。"""
+    """把暂存目录中的产物同步到目标根目录（逐文件原子替换，避免目录重命名被占用阻塞）。"""
     assets_dir = target_root / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
+    source_icons = staging / "assets" / "icons"
     target_icons = assets_dir / "icons"
-    temporary_icons = assets_dir / ".icons.staging.tmp"
-    backup_icons = assets_dir / ".icons.backup.tmp"
-    if temporary_icons.exists():
-        shutil.rmtree(temporary_icons)
-    if backup_icons.exists():
-        shutil.rmtree(backup_icons)
-    shutil.copytree(staging / "assets" / "icons", temporary_icons)
-    if target_icons.exists():
-        os.replace(str(target_icons), str(backup_icons))
-    try:
-        os.replace(str(temporary_icons), str(target_icons))
-    except OSError:
-        if backup_icons.exists() and not target_icons.exists():
-            os.replace(str(backup_icons), str(target_icons))
-        raise
-    if backup_icons.exists():
-        shutil.rmtree(backup_icons)
+    target_icons.mkdir(parents=True, exist_ok=True)
+    expected_rel = set()
+    for source in sorted(source_icons.rglob("*")):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(source_icons)
+        expected_rel.add(relative.as_posix())
+        destination = target_icons / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.name + ".tmp")
+        shutil.copyfile(source, temporary)
+        os.replace(str(temporary), str(destination))
+    for existing in sorted(target_icons.rglob("*"), reverse=True):
+        if existing.is_file():
+            relative = existing.relative_to(target_icons).as_posix()
+            if relative not in expected_rel:
+                existing.unlink()
+        else:
+            try:
+                existing.rmdir()
+            except OSError:
+                pass
+    for name in (".icons.staging.tmp", ".icons.backup.tmp"):
+        leftover = assets_dir / name
+        if leftover.exists():
+            shutil.rmtree(leftover, ignore_errors=True)
 
     target_app_assets = target_root / "internal" / "app" / "assets"
     target_app_assets.mkdir(parents=True, exist_ok=True)
