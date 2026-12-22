@@ -677,22 +677,29 @@ func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Messa
 // 资料卡。返回容器元素供悬停覆盖层锚定。
 func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, self bool, key string) ui.Element {
 	switch message.Kind {
+	case coremodel.MessageKindCard:
+		if message.Card != nil {
+			// 三段卡片渲染（迭代 016 Phase A）：横幅+正文+按钮，容器仍供
+			// 悬停工具条锚定（与文本气泡同机制）。
+			return s.cardBody(c, message, self)
+		}
+		// Card 投影缺失（解码失败回退/旧数据）：落到下方文本气泡，
+		// 保持 "[卡片]" 占位既有行为。
 	case coremodel.MessageKindImage:
 		return s.imageCard(c, message, self)
 	case coremodel.MessageKindFile:
 		return s.fileCard(c, message, self)
-	default:
-		// 气泡容器带无障碍标签（"消息气泡"）：屏幕阅读器可整体聚焦气泡，
-		// 几何断言（pill 内嵌）也以同一身份观测。
-		return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).
-			Role(ui.RoleGroup).Label("消息气泡").Children(func() {
-			if message.ParentID != "" {
-				quoteBar(c, s.quoteSummaries[message.ParentID])
-			}
-			s.bodyContent(c, message, key)
-			s.reactionPillInline(c, message.ID)
-		})
 	}
+	// 气泡容器带无障碍标签（"消息气泡"）：屏幕阅读器可整体聚焦气泡，
+	// 几何断言（pill 内嵌）也以同一身份观测。
+	return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).
+		Role(ui.RoleGroup).Label("消息气泡").Children(func() {
+		if message.ParentID != "" {
+			quoteBar(c, s.quoteSummaries[message.ParentID])
+		}
+		s.bodyContent(c, message, key)
+		s.reactionPillInline(c, message.ID)
+	})
 }
 
 // bubbleBackground 返回气泡底色：自己 BgBubbleSelf（品牌蓝系），他人
