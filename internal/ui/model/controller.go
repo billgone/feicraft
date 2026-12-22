@@ -301,6 +301,10 @@ type Controller struct {
 	// 允许下一个触发点（再次选中、下一轮补收）重试（F1）。随会话注册表
 	// 重置清空。
 	memberAttempts map[string]struct{}
+	// mentionBackfillAttempts 记录本代内已完成提及回填尝试的消息（M4a，
+	// key: chatID+"/"+messageID），语义同 memberAttempts：cmd 43 失败不登记，
+	// 保留下次触发重试；随会话注册表重置清空。
+	mentionBackfillAttempts map[string]struct{}
 	// profileFailures 记录资料卡显式失败态（迭代 014 M1）：EnsureProfile
 	// 解析失败或无解析能力时置位，ProfileFailure 供资料卡渲染可见错误态。
 	// 禁止静默兜底（AGENTS.md #19）：解析失败不得伪装成"查不到资料"。
@@ -324,16 +328,17 @@ func NewController(cfg ControllerConfig) *Controller {
 		ctx: ctx, cancel: cancel,
 		state: State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected,
 			ActiveReactions: map[string][]ReactionView{}, ActionBusy: map[string]bool{}},
-		chats:                map[string]*chatRecord{},
-		resolvedNames:        map[string]string{},
-		resolvedProfiles:     map[string]feishu.Profile{},
-		resolving:            map[string]bool{},
-		memberAttempts:       map[string]struct{}{},
-		profileFailures:      map[string]bool{},
-		consuming:            map[Client]struct{}{},
-		reactionBusy:         map[string]bool{},
-		forwardBusy:          map[string]bool{},
-		selfReactionVersions: map[string]int64{},
+		chats:                   map[string]*chatRecord{},
+		resolvedNames:           map[string]string{},
+		resolvedProfiles:        map[string]feishu.Profile{},
+		resolving:               map[string]bool{},
+		memberAttempts:          map[string]struct{}{},
+		mentionBackfillAttempts: map[string]struct{}{},
+		profileFailures:         map[string]bool{},
+		consuming:               map[Client]struct{}{},
+		reactionBusy:            map[string]bool{},
+		forwardBusy:             map[string]bool{},
+		selfReactionVersions:    map[string]int64{},
 	}
 	return c
 }
@@ -580,6 +585,7 @@ func (c *Controller) resetChatsLocked() {
 	c.resolvedProfiles = map[string]feishu.Profile{}
 	c.resolving = map[string]bool{}
 	c.memberAttempts = map[string]struct{}{}
+	c.mentionBackfillAttempts = map[string]struct{}{}
 	c.state.Chats = nil
 	c.state.ActiveReactions = map[string][]ReactionView{}
 	c.state.ActionBusy = map[string]bool{}
@@ -1563,7 +1569,8 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	chatIDs := make([]string, 0, len(inserted))
 	seenChats := make(map[string]struct{}, len(inserted))
 	if hasChatters {
-		senderIDs = c.collectUnresolvedSendersLocked(inserted, accountID)
+		// 补收路径保持原有跳过条件（缓存齐全的用户由会话激活路径补拉，M4b）。
+		senderIDs = c.collectUnresolvedSendersLocked(inserted, accountID, false)
 		for _, message := range inserted {
 			if _, ok := seenChats[message.ChatID]; !ok && message.ChatID != "" {
 				seenChats[message.ChatID] = struct{}{}
@@ -1575,7 +1582,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		// resolvedNames/resolving 防重跳过，活动会话纳入名字回填范围。
 		if active := c.state.ActiveChatID; active != "" {
 			if rec := c.chats[active]; rec != nil {
-				senderIDs = append(senderIDs, c.collectUnresolvedSendersLocked(rec.log, accountID)...)
+				senderIDs = append(senderIDs, c.collectUnresolvedSendersLocked(rec.log, accountID, false)...)
 				if _, ok := seenChats[active]; !ok {
 					seenChats[active] = struct{}{}
 					chatIDs = append(chatIDs, active)
@@ -1730,7 +1737,13 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 // 并始终纳入本人 accountID。只有“名字已解析且已有非空 AvatarURL”才跳过；
 // 旧缓存有名字无头像时仍进入 cmd 46。memberAttempts 保证成功刷新后本代不重复，
 // resolving 防止在途重复；失败由 resolveMemberNames 按 F1 移除 memberAttempts。
-func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message, accountID string) []string {
+//
+// aliasRefresh 为会话激活路径（迭代 014 M4b）开启：缓存已有名字+头像的非本人
+// 发送者不再豁免——别名（Chatter.alias=19）只能经 cmd 46 获得，缓存命中的
+// 用户也必须本代拉一次；memberAttempts/resolving 防重保证本代每个用户至多
+// 一次，Alias 空即官方语义“无别名”的权威答案，不再重拉。本人保持原豁免
+// （本人资料由补收/连接路径专门覆盖，既有回归测试钉住该语义）。
+func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message, accountID string, aliasRefresh bool) []string {
 	ids := make([]string, 0, len(messages)+1)
 	seen := make(map[string]struct{}, len(messages)+1)
 	add := func(sender string) {
@@ -1745,7 +1758,8 @@ func (c *Controller) collectUnresolvedSendersLocked(messages []coremodel.Message
 		}
 		profile, hasProfile := c.resolvedProfiles[sender]
 		_, nameResolved := c.resolvedNames[sender]
-		if nameResolved && hasProfile && strings.TrimSpace(profile.AvatarURL) != "" {
+		fullyCached := nameResolved && hasProfile && strings.TrimSpace(profile.AvatarURL) != ""
+		if fullyCached && !(aliasRefresh && sender != accountID) {
 			return
 		}
 		if _, ok := seen[sender]; ok {
@@ -1769,7 +1783,7 @@ func (c *Controller) scheduleSelfProfileLocked(client Client, accountID string, 
 	if _, ok := client.(ChattersClient); !ok {
 		return
 	}
-	ids := c.collectUnresolvedSendersLocked(nil, accountID)
+	ids := c.collectUnresolvedSendersLocked(nil, accountID, false)
 	if len(ids) == 0 {
 		return
 	}
@@ -2267,7 +2281,9 @@ func (c *Controller) lookupReceiptPositionLocked(rec *chatRecord, chatID, messag
 	return 0, "", false
 }
 
-// OpenChat 打开通讯录创建的 P2P 会话，并异步刷新官方会话详情。
+// OpenChat 打开通讯录创建的 P2P 会话，并异步刷新官方会话详情；会话激活时
+// 对当前窗口消息触发一轮别名资料补拉与历史提及回填（M4a/M4b，与 SelectChat
+// 同一写法：连接与代际校验，异步执行）。
 func (c *Controller) OpenChat(chatID, name string) error {
 	chatID = strings.TrimSpace(chatID)
 	if chatID == "" {
@@ -2286,8 +2302,27 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	c.state.Transcript = transcriptOf(rec.lines)
 	c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
 	c.commitLocked()
+	// 会话激活补拉（M4b）：对窗口消息收集发送者（含缓存命中用户）。
+	var senderIDs []string
+	chattersCapable, historyCapable := false, false
+	if client != nil && client.State() == coremodel.Connected &&
+		c.connectionCurrentLocked(client, accountID, generation) {
+		if rec := c.chats[chatID]; rec != nil {
+			if _, hasChatters := client.(ChattersClient); hasChatters {
+				chattersCapable = true
+				senderIDs = c.collectUnresolvedSendersLocked(rec.log, accountID, true)
+			}
+		}
+		_, historyCapable = client.(HistoryClient)
+	}
 	c.mu.Unlock()
 	c.changed()
+	if chattersCapable && len(senderIDs) > 0 {
+		go c.resolveMemberNames(client, accountID, generation, senderIDs, []string{chatID})
+	}
+	if historyCapable {
+		go c.ensureMentionBackfill(client, accountID, generation, chatID)
+	}
 	return nil
 }
 
@@ -2324,12 +2359,19 @@ func (c *Controller) SelectChat(chatID string) error {
 	// R3/T8：选中会话后对历史消息中未解析的发送者触发一轮成员名解析；
 	// 未连接或无 cmd 46 能力时跳过。防重标记与按需单聊解析共用（resolving），
 	// 解析函数统一解除；resolvedNames 缓存保证重复选中不再请求。
+	// M4b：会话激活路径开启 aliasRefresh——缓存已有名字+头像的非本人发送者
+	// 也纳入本轮 cmd 46（别名只能经 cmd 46 获得），memberAttempts 保证本代
+	// 每个用户至多一次。
 	var senderIDs []string
+	historyCapable := false
 	if client != nil && client.State() == coremodel.Connected &&
 		c.connectionCurrentLocked(client, accountID, generation) {
 		if _, hasChatters := client.(ChattersClient); hasChatters && ok {
-			senderIDs = c.collectUnresolvedSendersLocked(rec.log, accountID)
+			senderIDs = c.collectUnresolvedSendersLocked(rec.log, accountID, true)
 		}
+		// M4a：会话激活对窗口内旧格式行（文本含 @ 且无 mentions）触发历史
+		// 提及回填；候选收集与连接/代际校验在 ensureMentionBackfill 内复核。
+		_, historyCapable = client.(HistoryClient)
 	}
 	c.mu.Unlock()
 	if ok && c.store != nil {
@@ -2345,6 +2387,9 @@ func (c *Controller) SelectChat(chatID string) error {
 	c.changed()
 	if len(senderIDs) > 0 {
 		go c.resolveMemberNames(client, accountID, generation, senderIDs, []string{chatID})
+	}
+	if ok && historyCapable {
+		go c.ensureMentionBackfill(client, accountID, generation, chatID)
 	}
 	return nil
 }
@@ -2496,7 +2541,185 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()
+	// M4a：更早消息合并完成后，对新窗口内的旧格式行（文本含 @ 且无 mentions）
+	// 触发一次历史提及回填；连接与代际校验在 ensureMentionBackfill 内复核。
+	if saveErr == nil && history != nil && client.State() == coremodel.Connected && c.ctx.Err() == nil {
+		go c.ensureMentionBackfill(client, accountID, generation, chatID)
+	}
 	return saveErr
+}
+
+// maxMentionBackfillBatch 与 PullHistory 单批上限一致：每次触发最多回填
+// 50 条候选，剩余候选由后续会话激活触发点继续。
+const maxMentionBackfillBatch = 50
+
+// mentionBackfillCandidatesLocked 收集会话窗口内的提及回填候选（迭代 014
+// M4a）：文本型（Kind 为空或 text/post——AT 元素只存在于文本/富文本正文，
+// 协议事实）且文本含 "@" 且 Mentions 为空的消息。协议上 AT 元素的显示文本
+// 必以 "@" 开头，无 "@" 文本不可能有 mention——这是推导不是兜底。候选排除
+// mentionBackfillAttempts 已尝试项，上限 50 条。调用方必须持有 c.mu。
+func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremodel.Message {
+	candidates := make([]coremodel.Message, 0, maxMentionBackfillBatch)
+	for i := range rec.log {
+		message := rec.log[i]
+		if message.Kind != coremodel.MessageKind("") && message.Kind != coremodel.MessageKindText && message.Kind != coremodel.MessageKindPost {
+			continue
+		}
+		if !strings.Contains(message.Text, "@") || len(message.Mentions) != 0 {
+			continue
+		}
+		key := rec.chatID + "/" + message.ID
+		if _, attempted := c.mentionBackfillAttempts[key]; attempted {
+			continue
+		}
+		candidates = append(candidates, message)
+		if len(candidates) >= maxMentionBackfillBatch {
+			break
+		}
+	}
+	return candidates
+}
+
+// mergeMentionBackfillMessage 以服务端投影为事实源合并内存行（M4a）：Text/
+// Mentions/Position/Status/RootID 等服务端解码字段取回拉结果；reactions 三
+// 字段保留内存现值（实时 cmd 27 维护的快照比历史拉取新鲜）；AtMe 推送标记、
+// Kind 与媒体字段是本地投影/推送信息，历史实体不携带，保留现值；发送者展示
+// 名/头像优先当前解析缓存补齐，缓存未命中保留现值（禁止清空已解析展示）。
+func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message) coremodel.Message {
+	merged := server
+	merged.Reactions = local.Reactions
+	merged.SelfReactionTypes = local.SelfReactionTypes
+	merged.ReactionsKnown = local.ReactionsKnown
+	merged.AtMe = local.AtMe
+	merged.Kind = local.Kind
+	merged.ImageKey, merged.ImageURL, merged.FileName = local.ImageKey, local.ImageURL, local.FileName
+	merged.FileSize, merged.FileMIME, merged.Duration, merged.CardSummary = local.FileSize, local.FileMIME, local.Duration, local.CardSummary
+	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
+	if profile, ok := c.resolvedProfiles[merged.SenderID]; ok {
+		if name := strings.TrimSpace(profile.Name); name != "" {
+			merged.SenderName = name
+		}
+		if avatar := strings.TrimSpace(profile.AvatarURL); avatar != "" {
+			merged.SenderAvatar = avatar
+		}
+	}
+	return merged
+}
+
+// ensureMentionBackfill 对会话窗口内的旧格式行（文本含 @ 且无 mentions）按
+// position 经 cmd 43 重拉（迭代 014 M4a）：以服务端投影更新内存行并经
+// store.UpdateMessage 重写 content_json；reactions 三字段保留内存现值。
+// cmd 43 失败记 Error 日志且不写 attempts（保留下次会话激活重试资格），
+// 禁止静默降级（AGENTS.md #19）；拉取成功后为本批候选登记 attempts 防重。
+func (c *Controller) ensureMentionBackfill(client Client, accountID string, generation uint64, chatID string) {
+	if c.ctx.Err() != nil {
+		return
+	}
+	history, ok := client.(HistoryClient)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	rec := c.chats[chatID]
+	if rec == nil {
+		c.mu.Unlock()
+		return
+	}
+	candidates := c.mentionBackfillCandidatesLocked(rec)
+	positions := make([]int32, 0, len(candidates))
+	for _, message := range candidates {
+		if message.Position > 0 {
+			positions = append(positions, message.Position)
+		}
+	}
+	c.mu.Unlock()
+	if len(positions) == 0 {
+		return
+	}
+	messages, err := history.PullHistoryMessages(c.ctx, chatID, positions)
+	if err != nil {
+		c.logger.Error("历史消息提及回填失败", "chat_id", chatID, "count", len(positions), "error", logging.RedactText(err.Error()))
+		return
+	}
+	c.mu.Lock()
+	// 代际校验：拉取期间断开/重连/换号则放弃本轮合并，attempts 不登记。
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return
+	}
+	rec = c.chats[chatID]
+	if rec == nil {
+		c.mu.Unlock()
+		return
+	}
+	byID := make(map[string]coremodel.Message, len(messages))
+	for _, message := range messages {
+		if message.ID != "" {
+			byID[message.ID] = message
+		}
+	}
+	var updated []coremodel.Message
+	for _, candidate := range candidates {
+		// 拉取成功即登记 attempts：服务端该位置无消息（如已删除）时同样
+		// 收口，避免每次会话激活反复空拉。
+		c.mentionBackfillAttempts[chatID+"/"+candidate.ID] = struct{}{}
+		server, found := byID[candidate.ID]
+		if !found {
+			continue
+		}
+		merged := c.mergeMentionBackfillMessage(candidate, server)
+		for i := range rec.log {
+			if rec.log[i].ID == candidate.ID {
+				rec.log[i] = merged
+				break
+			}
+		}
+		updated = append(updated, merged)
+	}
+	if len(updated) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	c.rebuildChatLinesLocked(rec, accountID)
+	if c.state.ActiveChatID == chatID {
+		c.state.Transcript = transcriptOf(rec.lines)
+	}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+	if c.store == nil {
+		// 无存储兼容模式：内存即唯一事实源，没有可重写的持久化行。
+		return
+	}
+	// 落库在解锁后执行：以合并结果重写 content_json/text_summary，其余列以
+	// 既有行为准（origin/stale 从既有行保留，不做猜测性覆盖）。
+	for _, message := range updated {
+		if c.ctx.Err() != nil {
+			return
+		}
+		existing, ok, err := c.store.GetMessage(c.ctx, accountID, chatID, message.ID)
+		if err != nil {
+			c.logger.Error("历史消息提及回填写库前读取失败", "chat_id", chatID, "message_id", message.ID,
+				"error", logging.RedactText(err.Error()))
+			continue
+		}
+		if !ok {
+			c.logger.Error("历史消息提及回填缺少既有存储行", "chat_id", chatID, "message_id", message.ID)
+			continue
+		}
+		content, err := storedMessageContentBytes(message)
+		if err != nil {
+			c.logger.Error("历史消息提及回填内容编码失败", "chat_id", chatID, "message_id", message.ID,
+				"error", logging.RedactText(err.Error()))
+			continue
+		}
+		existing.TextSummary = message.Text
+		existing.ContentJSON = string(content)
+		if err := c.store.UpdateMessage(c.ctx, existing); err != nil {
+			c.logger.Error("历史消息提及回填写库失败", "chat_id", chatID, "message_id", message.ID,
+				"error", logging.RedactText(err.Error()))
+		}
+	}
 }
 
 // ChatMessages 返回一个会话收到的消息记录副本（含元数据），供历史与

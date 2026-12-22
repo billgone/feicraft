@@ -217,7 +217,9 @@ func TestCollectUnresolvedSendersRefreshesMissingAvatar(t *testing.T) {
 			if tc.profile != nil {
 				controller.resolvedProfiles[sender] = *tc.profile
 			}
-			ids := controller.collectUnresolvedSendersLocked([]coremodel.Message{{SenderID: sender}}, "")
+			// aliasRefresh=false：本表钉住的是默认（补收/本人）路径的跳过条件，
+			// 会话激活别名补拉（M4b，true）由专门测试覆盖。
+			ids := controller.collectUnresolvedSendersLocked([]coremodel.Message{{SenderID: sender}}, "", false)
 			controller.mu.Unlock()
 			if got := len(ids) == 1 && ids[0] == sender; got != tc.want {
 				t.Fatalf("collectUnresolvedSendersLocked 包含 sender = %v，want %v；ids=%v", got, tc.want, ids)
@@ -265,7 +267,7 @@ func TestMemberRefreshSuccessBackfillsAvatarAndStopsRepeat(t *testing.T) {
 		return len(log) == 1 && log[0].SenderAvatar == "https://cdn.example.test/sang.png"
 	})
 	controller.mu.Lock()
-	ids := controller.collectUnresolvedSendersLocked([]coremodel.Message{{SenderID: "ou_sang"}}, "")
+	ids := controller.collectUnresolvedSendersLocked([]coremodel.Message{{SenderID: "ou_sang"}}, "", false)
 	controller.mu.Unlock()
 	if len(ids) != 0 {
 		t.Fatalf("刷新成功后同一代不得重复收集: %v", ids)

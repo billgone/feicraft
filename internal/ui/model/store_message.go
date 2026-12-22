@@ -34,13 +34,19 @@ type storedMessageMedia struct {
 	CardSummary string        `json:"card_summary,omitempty"`
 }
 
-func messageToStore(accountID string, message coremodel.Message, origin string, stale bool, receivedAt time.Time) (store.Message, error) {
-	content, err := json.Marshal(storedMessageContent{
+// storedMessageContentBytes 序列化消息展示内容（content_json 列）。消息追加
+// 与提及回填重写（迭代 014 M4a）共用同一形状，保证读写对称。
+func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
+	return json.Marshal(storedMessageContent{
 		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
 		Mentions: message.Mentions,
 	})
+}
+
+func messageToStore(accountID string, message coremodel.Message, origin string, stale bool, receivedAt time.Time) (store.Message, error) {
+	content, err := storedMessageContentBytes(message)
 	if err != nil {
 		return store.Message{}, fmt.Errorf("编码消息内容失败: %w", err)
 	}
