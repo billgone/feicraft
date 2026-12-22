@@ -266,3 +266,42 @@ func TestMessageListMentionChipBoundsNonDegenerate(t *testing.T) {
 		t.Fatalf("提及芯片 bounds 退化: %+v（真机命中测试将全部失效）", bounds)
 	}
 }
+
+// TestProfileCardDismissOnOutsideClickAndEscape 钉住官方关闭行为：点击卡片
+// 外任意处与按 Esc 都必须关闭资料卡（此前仅同段 toggle 与"消息"钮可关，
+// 官方行为缺失，用户真机反馈）。
+func TestProfileCardDismissOnOutsideClickAndEscape(t *testing.T) {
+	state, _ := newMentionState()
+	messages := mentionMessages()
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: mentionNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if err := tester.Click("@余强"); err != nil {
+		t.Fatalf("打开资料卡失败: %v", err)
+	}
+	tester.Frame()
+	if !tester.HasText("成员资料卡") {
+		t.Fatalf("资料卡未打开: %v", tester.Texts())
+	}
+	// 点击卡片外的左下角空白处必须关闭（真实指针路径：先 Move 建立
+	// 悬停帧再点击，与工具条 E2E 同口径）。
+	tester.Move(20, 440)
+	tester.Frame()
+	tester.ClickAt(20, 440)
+	tester.Frame()
+	if tester.HasText("成员资料卡") {
+		t.Fatalf("卡外点击未关闭资料卡: %v", tester.Texts())
+	}
+	// 重新打开后按 Esc 必须关闭。
+	if err := tester.Click("@余强"); err != nil {
+		t.Fatalf("再次打开资料卡失败: %v", err)
+	}
+	tester.Frame()
+	tester.Move(20, 440)
+	tester.Frame()
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if tester.HasText("成员资料卡") {
+		t.Fatalf("Esc 未关闭资料卡: %v", tester.Texts())
+	}
+}

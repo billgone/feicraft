@@ -90,8 +90,18 @@ func (s *messageListState) profileCardOverlay(c *ui.Context, key string, message
 	}
 	mention := message.Mentions[index]
 	ui.Overlay(c, func() {
+		// 全屏透明背景层（Modal 吸收卡外点击；ButtonBase 无外观但可点击），
+		// 与卡片平级不嵌套（按钮嵌套会破坏卡内按钮的无障碍语义）：点击卡外
+		// 任意处关闭；Esc 经 OverlayShortcut 关闭（与官方一致）。
+		back := ui.ButtonBase(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().
+			Label("资料卡背景").Shrink(0)
+		escaped := back.OverlayShortcut(0, ui.KeyEscape)
 		card := s.profileCardBody(c, key, mention)
 		card.AttachTo(s.cardAnchor, ui.AnchorTopStart, ui.AnchorBottomStart).MarginTop(profileCardGap)
+		if escaped || back.Clicked() {
+			s.card = nil
+			c.Invalidate()
+		}
 	})
 }
 
