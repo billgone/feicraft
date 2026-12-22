@@ -52,16 +52,16 @@ func isBrandBlue(r, g, b, a uint8) bool {
 	return int(b) >= 150 && int(b) >= int(r)+40 && a >= 180
 }
 
-func isBrandPurple(r, g, b, a uint8) bool {
-	return r >= 50 && g <= 120 && b >= 170 && int(b) >= int(g)+80 && int(b) >= int(r)+80 && a >= 180
+func isSkyBlue(r, g, b, a uint8) bool {
+	return b >= 220 && g >= 80 && g <= 150 && r <= 90 && a >= 180
 }
 
-func isBrandOrange(r, g, b, a uint8) bool {
-	return r >= 220 && g >= 100 && g <= 200 && b <= 120 && int(r) >= int(b)+100 && a >= 180
+func isGrassGreen(r, g, b, a uint8) bool {
+	return g >= 180 && b >= 150 && r <= 50 && a >= 180
 }
 
-func isAmber(r, g, b, a uint8) bool {
-	return r >= 200 && g >= 110 && g <= 220 && b <= 110 && int(r) >= int(b)+90 && a >= 200
+func isBirdDark(r, g, b, a uint8) bool {
+	return r <= 70 && g <= 70 && b <= 85 && a >= 180
 }
 
 func isUnreadRed(r, g, b, a uint8) bool {
@@ -79,20 +79,17 @@ func TestEmbeddedTrayIconsDecodeWithBrandPixels(t *testing.T) {
 	if _, _, _, a := nrgbaAt(brand, 32, 32); a != 255 {
 		t.Fatalf("trayIcon 中心应不透明，alpha=%d", a)
 	}
-	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isBrandBlue(r, g, b, a) }) {
-		t.Fatal("trayIcon 缺少品牌蓝像素")
+	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isSkyBlue(r, g, b, a) }) {
+		t.Fatal("trayIcon 缺少蓝天像素")
 	}
-	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isBrandPurple(r, g, b, a) }) {
-		t.Fatal("trayIcon 缺少品牌紫像素")
+	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isGrassGreen(r, g, b, a) }) {
+		t.Fatal("trayIcon 缺少草原绿像素")
+	}
+	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isBirdDark(r, g, b, a) }) {
+		t.Fatal("trayIcon 缺少燕子深色像素")
 	}
 	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isNearWhite(r, g, b, a) }) {
-		t.Fatal("trayIcon 缺少白色标记像素")
-	}
-	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isAmber(r, g, b, a) }) {
-		t.Fatal("trayIcon 缺少琥珀点像素")
-	}
-	if !scanRegion(brand, image.Rectangle{}, func(r, g, b, a uint8) bool { return isBrandOrange(r, g, b, a) }) {
-		t.Fatal("trayIcon 缺少暖橙圆弧像素")
+		t.Fatal("trayIcon 缺少白色肚皮像素")
 	}
 
 	unread := decodeTestIcon(t, "trayUnreadIcon", trayUnreadIcon)
@@ -112,8 +109,11 @@ func TestEmbeddedTrayIconsDecodeWithBrandPixels(t *testing.T) {
 	if !scanRegion(unread, topRight, func(r, g, b, a uint8) bool { return isNearWhite(r, g, b, a) }) {
 		t.Fatal("trayUnreadIcon 徽标缺少白色圆环/描边")
 	}
-	if !scanRegion(unread, image.Rectangle{}, func(r, g, b, a uint8) bool { return isBrandBlue(r, g, b, a) }) {
-		t.Fatal("trayUnreadIcon 缺少品牌蓝像素")
+	if !scanRegion(unread, image.Rectangle{}, func(r, g, b, a uint8) bool { return isSkyBlue(r, g, b, a) }) {
+		t.Fatal("trayUnreadIcon 缺少蓝天像素")
+	}
+	if !scanRegion(unread, image.Rectangle{}, func(r, g, b, a uint8) bool { return isBirdDark(r, g, b, a) }) {
+		t.Fatal("trayUnreadIcon 缺少燕子深色像素")
 	}
 }
 
@@ -132,11 +132,10 @@ func TestEmbeddedWindowIconDecodesWithBrandPixels(t *testing.T) {
 		name string
 		pred func(r, g, b, a uint8) bool
 	}{
-		{"品牌蓝", isBrandBlue},
-		{"品牌紫", isBrandPurple},
-		{"暖橙圆弧", isBrandOrange},
-		{"白色标记", isNearWhite},
-		{"琥珀点", isAmber},
+		{"蓝天", isSkyBlue},
+		{"草原绿", isGrassGreen},
+		{"燕子深色", isBirdDark},
+		{"白色肚皮", isNearWhite},
 	}
 	for _, check := range checks {
 		if !scanRegion(window, image.Rectangle{}, check.pred) {

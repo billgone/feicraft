@@ -109,10 +109,10 @@ README_CONTENT = """# FeiCraft 品牌图标导出物
 
 ## 真源
 
-- `branding/feicraft-icon.svg`：透明底主标识（纯橙填充圆 + 蓝紫折纸飞机 + 纯白折痕与纯紫垂尾；无外框、无落点；整体 1.48× 撑满画布，下翼加厚、机头大幅出圈）
-- `branding/feicraft-mark.svg`：透明底完整标识（用于 Android 自适应前景与宽幅标记）
-- `branding/feicraft-background.svg`：纯色底板 `#F2F5FA`（用于不透明平台与圆角/圆形底板）
-- `branding/feicraft-mark-mono.svg`：`currentColor` 单色标识
+- `branding/feicraft-icon.svg`：全幅主标识（上蓝天 `#3370FF` / 下草原 `#00D6B9` 圆角方形背景 + 原创卡通黑白燕子）
+- `branding/feicraft-mark.svg`：透明底燕子（用于 Android 自适应前景与宽幅标记）
+- `branding/feicraft-background.svg`：纯色两段背景（上蓝 `#3370FF` 645px / 下绿 `#00D6B9` 379px）
+- `branding/feicraft-mark-mono.svg`：`currentColor` 单色燕子剪影
 
 ## 生成与校验
 
@@ -138,28 +138,27 @@ python -I scripts/render_logo_candidates.py --check
 
 ## 平台矩阵摘要
 
-- 通用：`png/feicraft-<N>.png`（透明底主标识）与 `png/rounded/feicraft-<N>.png`
-  （`#F2F5FA` 圆角 22.37% 底板合成），尺寸 16/24/32/48/64/128/256/512/1024。
-- Windows：`windows/feicraft.ico`（16/24/32/40/48/64/128/256 多帧，透明底；≤128
-  为 32bpp BMP 帧，256 为 PNG 帧）与 `windows/store/` Store 资产（方形为 `#F2F5FA`
-  圆角底板，310×150 宽幅为 `#F2F5FA` 底 + 居中 132px 标识）。
+- 通用：`png/feicraft-<N>.png`（不透明全幅圆角方形）与 `png/rounded/feicraft-<N>.png`
+  （22.37% 圆角透明裁切），尺寸 16/24/32/48/64/128/256/512/1024。
+- Windows：`windows/feicraft.ico`（16/24/32/40/48/64/128/256 多帧，圆角透明；≤128
+  为 32bpp BMP 帧，256 为 PNG 帧）与 `windows/store/` Store 资产（方形圆角透明，
+  310×150 宽幅为两段背景 + 居中燕子标记）。
 - macOS：`macos/feicraft.icns`（11 个 PNG 槽位：icp4、icp5、icp6、ic07、ic08、
   ic09、ic10、ic11、ic12、ic13、ic14）与 `macos/feicraft.iconset/` 全套 PNG，
-  统一使用 `#F2F5FA` 824/1024 内容网格、圆角半径 186 与柔和投影。
-- iOS：`ios/AppIcon.appiconset/` 全套不透明 `#F2F5FA` 全幅合成 PNG 与 `Contents.json`。
-- Android：`android/res/mipmap-<density>/` 的 legacy 圆角/圆形底板图标、自适应前景
-  （透明底完整标识 53% 居中，含大幅出圈机头落入 66/108dp 安全圆）与 `#F2F5FA` 背景；
-  legacy 圆形图标使用 `tile-circle-fit`（标识 84% 居中）避免圆遮罩裁切机头；
-  `mipmap-anydpi-v26/` 提供自适应图标 XML。
-- Linux：`linux/hicolor/<N>x<N>/apps/feicraft.png`（透明底主标识）。
-- Web：`web/` 下的 favicon.ico/PNG（透明底）、apple-touch-icon 与 android-chrome
-  （`#F2F5FA` 不透明全幅）、`site.webmanifest` 与 `mask-icon.svg`（单色）。
-- 应用内嵌：同步写入 `internal/app/assets/icon.png`（64 透明底）、`unread.png`
-  （64 未读徽标）与 `window-icon.png`（256 透明底）。
+  统一使用 824/1024 内容网格、圆角半径 186 与柔和投影。
+- iOS：`ios/AppIcon.appiconset/` 全套不透明全幅 PNG 与 `Contents.json`。
+- Android：`android/res/mipmap-<density>/` 的 legacy 圆角/圆形全幅图标、自适应前景
+  （透明底燕子 64% 居中，落入 66/108dp 安全圆）与两段背景；`mipmap-anydpi-v26/`
+  提供自适应图标 XML。
+- Linux：`linux/hicolor/<N>x<N>/apps/feicraft.png`（圆角透明）。
+- Web：`web/` 下的 favicon.ico/PNG（圆角透明）、apple-touch-icon 与 android-chrome
+  （不透明全幅）、`site.webmanifest` 与 `mask-icon.svg`（单色燕子）。
+- 应用内嵌：同步写入 `internal/app/assets/icon.png`（64 圆角）、`unread.png`
+  （64 未读徽标）与 `window-icon.png`（256 圆角）。
 
 ## 边界说明
 
-- 所有形状、配色与构形均为原创，与官方飞书图标可区分；官方素材不入库。
+- 所有形状、构图与材质均为原创（卡通黑白燕子 + 天空/草原两段底色）；仅沿用蓝绿品牌色值；官方素材不入库。
 - `.ico` 暂不嵌入 Windows PE 资源节，打包后的可执行文件仍显示系统默认文件图标。
 """
 
@@ -280,7 +279,7 @@ def build_static_files(icons: Path):
         "short_name": "FeiCraft",
         "start_url": "/",
         "display": "standalone",
-        "background_color": "#F2F5FA",
+        "background_color": "#3370FF",
         "theme_color": "#3370FF",
         "icons": [
             {
@@ -339,7 +338,7 @@ def build_jobs(staging: Path):
         ))
         jobs.append(png_job(
             staging, f"assets/icons/png/rounded/feicraft-{size}.png",
-            BACKGROUND_SVG, size, "tile-rounded", mark=ICON_SVG,
+            ICON_SVG, size, "rounded",
         ))
 
     # Windows ICO 与 Store 资产
@@ -347,14 +346,14 @@ def build_jobs(staging: Path):
         "kind": "ico",
         "svg": svg_path(ICON_SVG),
         "path": output_path(icons / "windows" / "feicraft.ico"),
-        "mode": "plain",
+        "mode": "rounded",
         "sizes": list(ICO_SIZES),
         "current": "#000000",
     })
     for name, size in STORE_SQUARE_SIZES:
         jobs.append(png_job(
             staging, f"assets/icons/windows/store/{name}",
-            BACKGROUND_SVG, size, "tile-rounded", mark=ICON_SVG,
+            ICON_SVG, size, "rounded",
         ))
     jobs.append(png_job(
         staging, "assets/icons/windows/store/Wide310x150Logo.png",
@@ -365,8 +364,7 @@ def build_jobs(staging: Path):
     # macOS ICNS 与 iconset
     jobs.append({
         "kind": "icns",
-        "svg": svg_path(BACKGROUND_SVG),
-        "mark": svg_path(ICON_SVG),
+        "svg": svg_path(ICON_SVG),
         "path": output_path(icons / "macos" / "feicraft.icns"),
         "mode": "macos",
         "entries": [
@@ -378,14 +376,14 @@ def build_jobs(staging: Path):
     for name, size in ICONSET_FILES:
         jobs.append(png_job(
             staging, f"assets/icons/macos/feicraft.iconset/{name}",
-            BACKGROUND_SVG, size, "macos", mark=ICON_SVG,
+            ICON_SVG, size, "macos",
         ))
 
     # iOS 不透明全幅
     for size in IOS_ICON_SIZES:
         jobs.append(png_job(
             staging, f"assets/icons/ios/AppIcon.appiconset/icon-{size}.png",
-            BACKGROUND_SVG, size, "tile", mark=ICON_SVG,
+            ICON_SVG, size, "plain",
         ))
 
     # Android 各密度
@@ -393,11 +391,11 @@ def build_jobs(staging: Path):
         base = f"assets/icons/android/res/mipmap-{density}"
         jobs.append(png_job(
             staging, f"{base}/ic_launcher.png",
-            BACKGROUND_SVG, legacy, "tile-rounded", mark=ICON_SVG,
+            ICON_SVG, legacy, "rounded",
         ))
         jobs.append(png_job(
             staging, f"{base}/ic_launcher_round.png",
-            BACKGROUND_SVG, legacy, "tile-circle-fit", mark=ICON_SVG,
+            ICON_SVG, legacy, "circle",
         ))
         jobs.append(png_job(
             staging, f"{base}/ic_launcher_foreground.png",
@@ -413,7 +411,7 @@ def build_jobs(staging: Path):
         jobs.append(png_job(
             staging,
             f"assets/icons/linux/hicolor/{size}x{size}/apps/feicraft.png",
-            ICON_SVG, size, "plain",
+            ICON_SVG, size, "rounded",
         ))
 
     # Web 资产
@@ -421,38 +419,38 @@ def build_jobs(staging: Path):
         "kind": "ico",
         "svg": svg_path(ICON_SVG),
         "path": output_path(icons / "web" / "favicon.ico"),
-        "mode": "plain",
+        "mode": "rounded",
         "sizes": list(FAVICON_SIZES),
         "current": "#000000",
     })
     for size in FAVICON_SIZES:
         jobs.append(png_job(
             staging, f"assets/icons/web/favicon-{size}x{size}.png",
-            ICON_SVG, size, "plain",
+            ICON_SVG, size, "rounded",
         ))
     jobs.append(png_job(
         staging, "assets/icons/web/apple-touch-icon.png",
-        BACKGROUND_SVG, 180, "tile", mark=ICON_SVG,
+        ICON_SVG, 180, "plain",
     ))
     jobs.append(png_job(
         staging, "assets/icons/web/android-chrome-192x192.png",
-        BACKGROUND_SVG, 192, "tile", mark=ICON_SVG,
+        ICON_SVG, 192, "plain",
     ))
     jobs.append(png_job(
         staging, "assets/icons/web/android-chrome-512x512.png",
-        BACKGROUND_SVG, 512, "tile", mark=ICON_SVG,
+        ICON_SVG, 512, "plain",
     ))
 
     # 应用内嵌资源
     jobs.append(png_job(
-        staging, "internal/app/assets/icon.png", ICON_SVG, 64, "plain",
+        staging, "internal/app/assets/icon.png", ICON_SVG, 64, "rounded",
     ))
     jobs.append(png_job(
         staging, "internal/app/assets/unread.png", ICON_SVG, 64, "badge",
     ))
     jobs.append(png_job(
         staging, "internal/app/assets/window-icon.png",
-        ICON_SVG, 256, "plain",
+        ICON_SVG, 256, "rounded",
     ))
 
     return {"jobs": jobs}

@@ -1,17 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="gu" x1="150" y1="380" x2="880" y2="300" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#4B8BFF"/>
-      <stop offset="1" stop-color="#3370FF"/>
-    </linearGradient>
-  </defs>
-  <g transform="translate(-245.76 -245.76) scale(1.48)">
-    <circle cx="512" cy="512" r="330" fill="#FF9F43"/>
-    <g transform="translate(51.4 76.3) scale(0.90)">
-      <polygon points="881.9,249.9 176.2,325.0 405.2,445.1" fill="url(#gu)"/>
-      <polygon points="881.9,249.9 285.1,771.6 405.2,445.1" fill="#4B32D9"/>
-      <polygon points="405.2,445.1 255.0,212.3 500.5,406.0" fill="#4B32D9"/>
-      <path d="M810.8 279.0 L405.2 445.1" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="butt"/>
-    </g>
+  <g transform="translate(-104.8 -4.2) scale(1.2836)">
+    <!-- tail streamers -->
+    <path d="M390 470 C305 436 215 392 132 362 C185 430 270 488 360 528 Z" fill="#1F232B"/>
+    <path d="M365 518 C300 548 235 588 178 632 C245 612 320 582 392 542 Z" fill="#1F232B"/>
+    <!-- far wing -->
+    <path d="M560 355 C520 275 450 210 360 160 C430 260 485 350 520 420 Z" fill="#343946"/>
+    <!-- body -->
+    <path d="M725 380 C705 315 630 290 565 320 C510 345 470 390 420 430 C380 462 335 476 290 485 C320 530 375 570 440 575 C525 582 600 535 650 480 C688 438 720 410 725 380 Z" fill="#1F232B"/>
+    <!-- big near wing -->
+    <path d="M560 350 C495 285 395 225 210 185 C285 270 350 350 420 425 C462 462 512 482 548 478 C566 438 572 388 560 350 Z" fill="#1F232B"/>
+    <path d="M525 345 C470 295 390 250 270 220 C345 280 415 345 470 410 C495 430 520 440 540 436 C550 405 545 370 525 345 Z" fill="#343946"/>
+    <!-- white throat/belly -->
+    <path d="M742 388 C718 416 684 440 642 460 C590 484 535 508 470 530 C440 540 414 548 388 550 C438 578 506 574 568 550 C630 526 686 486 722 444 C738 424 748 404 742 388 Z" fill="#FFFFFF"/>
+    <!-- eye -->
+    <circle cx="672" cy="374" r="30" fill="#FFFFFF"/>
+    <circle cx="680" cy="380" r="17" fill="#1F232B"/>
+    <circle cx="688" cy="370" r="6.5" fill="#FFFFFF"/>
+    <!-- beak -->
+    <path d="M740 386 C772 384 806 392 832 408 C802 412 770 420 744 418 Z" fill="#1F232B"/>
   </g>
 </svg>

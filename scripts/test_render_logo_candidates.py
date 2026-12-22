@@ -198,8 +198,12 @@ class RenderLogoCandidatesTest(unittest.TestCase):
             self.assertEqual(image.pixel(32, 32)[3], 255)
             self.assertTrue(has_pixel(image, lambda r, g, b, a: r >= 220 and g >= 220
                                       and b >= 220 and a >= 200))
-            self.assertTrue(has_pixel(image, lambda r, g, b, a: r >= 200 and 110 <= g <= 220
-                                      and b <= 110 and a >= 200))
+            self.assertTrue(has_pixel(image, lambda r, g, b, a: b >= 220 and 80 <= g <= 150
+                                      and r <= 90 and a >= 180), "缺少蓝天像素")
+            self.assertTrue(has_pixel(image, lambda r, g, b, a: g >= 180 and b >= 150
+                                      and r <= 50 and a >= 180), "缺少草原绿像素")
+            self.assertTrue(has_pixel(image, lambda r, g, b, a: r <= 70 and g <= 70
+                                      and b <= 85 and a >= 180), "缺少燕子深色像素")
 
             mono = root / "mono.png"
             run_tool([
