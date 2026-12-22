@@ -24,6 +24,9 @@ type storedMessageContent struct {
 	// SystemEvent 是 SYSTEM 消息九字段投影（迭代 015）；旧消息无该字段
 	// 回退空。
 	SystemEvent *coremodel.SystemEvent `json:"system_event,omitempty"`
+	// Card 是 CARD 消息三段渲染投影（迭代 016）；旧消息无该字段回退空
+	// （渲染层回退 "[卡片]" 占位既有行为）。
+	Card *coremodel.CardView `json:"card,omitempty"`
 }
 
 // storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
@@ -44,7 +47,7 @@ func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
 		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
-		Mentions: message.Mentions, SystemEvent: message.SystemEvent,
+		Mentions: message.Mentions, SystemEvent: message.SystemEvent, Card: message.Card,
 	})
 }
 
@@ -94,6 +97,7 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		message.ReactionsKnown = content.ReactionsKnown
 		message.Mentions = content.Mentions
 		message.SystemEvent = content.SystemEvent
+		message.Card = content.Card
 	}
 	if row.MediaJSON != "" {
 		var media storedMessageMedia
