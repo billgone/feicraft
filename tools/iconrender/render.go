@@ -123,7 +123,7 @@ func normalizeMode(mode string) string {
 
 func validMode(mode string) bool {
 	switch mode {
-	case "plain", "rounded", "circle", "macos", "foreground", "badge", "wide", "tile", "tile-rounded", "tile-circle":
+	case "plain", "rounded", "circle", "macos", "foreground", "badge", "wide", "tile", "tile-rounded", "tile-circle", "tile-circle-fit":
 		return true
 	}
 	return false
@@ -537,7 +537,7 @@ func (r *renderer) frame(key frameKey) (*image.NRGBA, error) {
 		result, err = r.renderMacOSFrame(key)
 	case "foreground":
 		result, err = r.renderForeground(key)
-	case "tile", "tile-rounded", "tile-circle":
+	case "tile", "tile-rounded", "tile-circle", "tile-circle-fit":
 		result, err = r.renderTile(key, mode)
 	default:
 		result, err = r.renderSingle(key, mode)
@@ -611,7 +611,9 @@ func (r *renderer) renderMacOSFrame(key frameKey) (*image.NRGBA, error) {
 	return premulToNRGBA(canvas), nil
 }
 
-// renderTile 将背景 SVG 铺满画布并叠加全幅标记 SVG，再按模式施加或无圆角/圆形遮罩。
+// renderTile 将背景 SVG 铺满画布并叠加标记 SVG，再按模式施加遮罩。
+// tile-circle-fit 会把标记缩放到画布 84% 居中，保证大幅出圈的机头与下翼
+// 完整落在圆形遮罩内（仅背景在圆内铺满）。
 func (r *renderer) renderTile(key frameKey, mode string) (*image.NRGBA, error) {
 	if key.mark == "" {
 		return nil, fmt.Errorf("tile 模式缺少 mark SVG")
@@ -625,6 +627,17 @@ func (r *renderer) renderTile(key frameKey, mode string) (*image.NRGBA, error) {
 		return nil, err
 	}
 	canvas := background.Image(key.width, key.height, key.current)
+	if mode == "tile-circle-fit" {
+		short := minInt(key.width, key.height)
+		inner := int(math.Round(0.84 * float64(short)))
+		if inner < 1 {
+			inner = 1
+		}
+		markImage := mark.Image(inner, inner, key.current)
+		compositePremul(canvas, markImage, (key.width-inner)/2, (key.height-inner)/2)
+		applyCircleMask(canvas)
+		return premulToNRGBA(canvas), nil
+	}
 	markImage := mark.Image(key.width, key.height, key.current)
 	compositePremul(canvas, markImage, 0, 0)
 	switch mode {
@@ -636,20 +649,20 @@ func (r *renderer) renderTile(key frameKey, mode string) (*image.NRGBA, error) {
 	return premulToNRGBA(canvas), nil
 }
 
-// renderForeground 把标记缩放到画布 57% 并居中（保证 1.48× 满幅标识及
-// 略微出圈的机头一同落在 Android 自适应 66/108dp 安全圆内；偶数居中调整，避免半像素偏移）。
+// renderForeground 把标记缩放到画布 53% 并居中（保证 1.48× 满幅标识及
+// 大幅出圈的机头一同落在 Android 自适应 66/108dp 安全圆内；偶数居中调整，避免半像素偏移）。
 func (r *renderer) renderForeground(key frameKey) (*image.NRGBA, error) {
 	svg, err := r.loadSVG(key.svg, false)
 	if err != nil {
 		return nil, err
 	}
 	short := minInt(key.width, key.height)
-	inner := int(math.Round(0.57 * float64(short)))
+	inner := int(math.Round(0.53 * float64(short)))
 	if inner < 1 {
 		inner = 1
 	}
 	if inner < short && (short-inner)%2 != 0 {
-		target := 0.57 * float64(short)
+		target := 0.53 * float64(short)
 		lower, upper := inner-1, inner+1
 		if lower < 1 {
 			inner = upper

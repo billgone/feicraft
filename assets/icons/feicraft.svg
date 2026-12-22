@@ -8,11 +8,10 @@
   <g transform="translate(-245.76 -245.76) scale(1.48)">
     <circle cx="512" cy="512" r="330" fill="#FF9F43"/>
     <g transform="translate(51.4 76.3) scale(0.90)">
-      <polygon points="880,300 150,380 360,520" fill="url(#gu)"/>
-      <polygon points="880,300 285,725 360,520" fill="#4B32D9"/>
-      <polygon points="460,482 285,255 354,528" fill="#4B32D9"/>
-      <path d="M833 320 L360 520" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="butt"/>
+      <polygon points="881.9,249.9 176.2,325.0 405.2,445.1" fill="url(#gu)"/>
+      <polygon points="881.9,249.9 285.1,771.6 405.2,445.1" fill="#4B32D9"/>
+      <polygon points="405.2,445.1 255.0,212.3 500.5,406.0" fill="#4B32D9"/>
+      <path d="M810.8 279.0 L405.2 445.1" fill="none" stroke="#FFFFFF" stroke-width="14" stroke-linecap="butt"/>
     </g>
-    <circle cx="812" cy="556" r="22" fill="#FFFFFF"/>
   </g>
 </svg>

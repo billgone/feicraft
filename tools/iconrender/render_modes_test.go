@@ -57,7 +57,7 @@ func TestNormalizeAndValidModes(t *testing.T) {
 			t.Fatalf("normalizeMode(%q) = %q, 期望 %q", in, got, want)
 		}
 	}
-	for _, mode := range []string{"plain", "rounded", "circle", "macos", "foreground", "badge", "wide", "tile", "tile-rounded", "tile-circle"} {
+	for _, mode := range []string{"plain", "rounded", "circle", "macos", "foreground", "badge", "wide", "tile", "tile-rounded", "tile-circle", "tile-circle-fit"} {
 		if !validMode(mode) {
 			t.Fatalf("validMode(%q) 应为 true", mode)
 		}
@@ -186,7 +186,7 @@ func TestRenderSingleModes(t *testing.T) {
 	}
 }
 
-// renderForeground 把标记缩放到 57% 并居中；缺 SVG 报错。
+// renderForeground 把标记缩放到 53% 并居中；缺 SVG 报错。
 func TestRenderForegroundCentersScaledLayer(t *testing.T) {
 	dir := t.TempDir()
 	svg := writeRenderTestSVG(t, dir, "fg.svg", `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><rect width="100" height="100" fill="#00FF00"/></svg>`)

@@ -143,10 +143,6 @@ func TestEmbeddedWindowIconDecodesWithBrandPixels(t *testing.T) {
 			t.Fatalf("windowIcon 缺少%s像素", check.name)
 		}
 	}
-	dot := image.Rect(226, 131, 252, 158)
-	if !scanRegion(window, dot, func(r, g, b, a uint8) bool { return isNearWhite(r, g, b, a) }) {
-		t.Fatal("windowIcon 落点位置附近缺少白色像素")
-	}
 }
 
 type fakeIconWindow struct {

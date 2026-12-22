@@ -542,9 +542,6 @@ class GenIconsTest(unittest.TestCase):
         self.assertLessEqual(abs(g - 159), 14)
         self.assertLessEqual(abs(b - 67), 16)
         self.assertEqual(a, 255)
-        r, g, b, a = plain.pixel(956, 577)
-        self.assertGreaterEqual(min(r, g, b), 250)
-        self.assertEqual(a, 255)
         r, g, b, a = plain.pixel(512, 512)
         self.assertLessEqual(abs(r - 75), 14)
         self.assertLessEqual(abs(g - 50), 14)
@@ -744,6 +741,16 @@ class GenIconsTest(unittest.TestCase):
                 self.assertEqual(image.pixel(0, 0)[3], 0)
                 self.assertEqual(image.pixel(legacy - 1, legacy - 1)[3], 0)
                 self.assertEqual(image.pixel(legacy // 2, legacy // 2)[3], 255)
+                # 圆形 legacy 图标应缩放适配圆形遮罩：非背景像素不触达圆边
+                cx = cy = (legacy - 1) / 2.0
+                max_radius = 0.0
+                for y in range(legacy):
+                    for x in range(legacy):
+                        r, g, b, a = image.pixel(x, y)
+                        if a > 16 and not (abs(r - 0xF2) <= 8 and abs(g - 0xF5) <= 8 and abs(b - 0xFA) <= 8):
+                            max_radius = max(max_radius, ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5)
+                self.assertGreater(max_radius, legacy * 0.36, "圆形图标缺少主体")
+                self.assertLess(max_radius, legacy * 0.495, "圆形图标主体应完整落在圆形遮罩内")
             with self.subTest(density=density, drawable="background"):
                 image = self.load_png(directory / "ic_launcher_background.png")
                 self.assertEqual((image.width, image.height), (adaptive, adaptive))
@@ -767,10 +774,10 @@ class GenIconsTest(unittest.TestCase):
                 self.assertIsNotNone(bbox)
                 width_ratio = (bbox[2] - bbox[0]) / float(adaptive)
                 height_ratio = (bbox[3] - bbox[1]) / float(adaptive)
-                self.assertGreater(width_ratio, 0.52)
-                self.assertLess(width_ratio, 0.64)
-                self.assertGreater(height_ratio, 0.52)
-                self.assertLess(height_ratio, 0.64)
+                self.assertGreater(width_ratio, 0.46)
+                self.assertLess(width_ratio, 0.62)
+                self.assertGreater(height_ratio, 0.42)
+                self.assertLess(height_ratio, 0.62)
 
         android_ns = "{http://schemas.android.com/apk/res/android}"
         anydpi = res / "mipmap-anydpi-v26"

@@ -109,7 +109,7 @@ README_CONTENT = """# FeiCraft 品牌图标导出物
 
 ## 真源
 
-- `branding/feicraft-icon.svg`：透明底主标识（纯橙填充圆 + 蓝紫折纸飞机 + 纯白折痕与纯紫垂尾 + 白点；整体 1.48× 撑满画布）
+- `branding/feicraft-icon.svg`：透明底主标识（纯橙填充圆 + 蓝紫折纸飞机 + 纯白折痕与纯紫垂尾；无外框、无落点；整体 1.48× 撑满画布，下翼加厚、机头大幅出圈）
 - `branding/feicraft-mark.svg`：透明底完整标识（用于 Android 自适应前景与宽幅标记）
 - `branding/feicraft-background.svg`：纯色底板 `#F2F5FA`（用于不透明平台与圆角/圆形底板）
 - `branding/feicraft-mark-mono.svg`：`currentColor` 单色标识
@@ -148,7 +148,8 @@ python -I scripts/render_logo_candidates.py --check
   统一使用 `#F2F5FA` 824/1024 内容网格、圆角半径 186 与柔和投影。
 - iOS：`ios/AppIcon.appiconset/` 全套不透明 `#F2F5FA` 全幅合成 PNG 与 `Contents.json`。
 - Android：`android/res/mipmap-<density>/` 的 legacy 圆角/圆形底板图标、自适应前景
-  （透明底完整标识 57% 居中，含出圈机头落入 66/108dp 安全圆）与 `#F2F5FA` 背景；
+  （透明底完整标识 53% 居中，含大幅出圈机头落入 66/108dp 安全圆）与 `#F2F5FA` 背景；
+  legacy 圆形图标使用 `tile-circle-fit`（标识 84% 居中）避免圆遮罩裁切机头；
   `mipmap-anydpi-v26/` 提供自适应图标 XML。
 - Linux：`linux/hicolor/<N>x<N>/apps/feicraft.png`（透明底主标识）。
 - Web：`web/` 下的 favicon.ico/PNG（透明底）、apple-touch-icon 与 android-chrome
@@ -396,7 +397,7 @@ def build_jobs(staging: Path):
         ))
         jobs.append(png_job(
             staging, f"{base}/ic_launcher_round.png",
-            BACKGROUND_SVG, legacy, "tile-circle", mark=ICON_SVG,
+            BACKGROUND_SVG, legacy, "tile-circle-fit", mark=ICON_SVG,
         ))
         jobs.append(png_job(
             staging, f"{base}/ic_launcher_foreground.png",

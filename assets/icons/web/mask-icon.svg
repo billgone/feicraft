@@ -2,10 +2,9 @@
   <g transform="translate(-245.76 -245.76) scale(1.48)">
     <circle cx="512" cy="512" r="330" fill="currentColor"/>
     <g transform="translate(51.4 76.3) scale(0.90)" fill="currentColor">
-      <polygon points="880,300 150,380 360,520"/>
-      <polygon points="880,300 285,725 360,520"/>
-      <polygon points="460,482 285,255 354,528"/>
+      <polygon points="881.9,249.9 176.2,325.0 405.2,445.1"/>
+      <polygon points="881.9,249.9 285.1,771.6 405.2,445.1"/>
+      <polygon points="405.2,445.1 255.0,212.3 500.5,406.0"/>
     </g>
-    <circle cx="812" cy="556" r="22" fill="currentColor"/>
   </g>
 </svg>
