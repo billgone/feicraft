@@ -677,15 +677,22 @@ func decodeRichText(rich *pbentities.RichText) string {
 	return out.String()
 }
 
+// RichTextDivergence 在 inner_text 与元素树拼接不一致时被调用（两者均非空）。
+// 元素树权威（参考实现 decoders.py 接收侧只走树），分歧必须可见：controller
+// 应把它接到 Error 日志，禁止静默取一（AGENTS.md 第 19 条）。nil 安全。
+var RichTextDivergence func(inner, tree string)
+
 // decodeRichTextSegments 依照官方 schema 遍历富文本树，产出有序段列表：
 // 从 element_ids 根出发，按 child_ids 递归，取 TEXT/P 元素的
 // TextProperty.content、AT 元素的 AtProperty（@某人显示为属性内容，携带
 // UserId 供资料卡查询）与 A 元素的 AnchorProperty.content（属性定义见研究
-// 文档 §3.1）。innerText 非空时整条消息按单一普通文本段返回。
+// 文档 §3.1）。
+//
+// inner_text 处理（迭代 014 M5，真机实证修正）：inner_text 与 elements 是
+// proto2 双 required，真实报文两者并存；innerText 非空绝不短路元素树——
+// 否则 @提及段全部丢失（真机缺陷）。树为空时回退 innerText 单文本段；
+// 两者都有且拼接不一致时树权威并经 RichTextDivergence 上报。
 func decodeRichTextSegments(rich *pbentities.RichText) []model.Segment {
-	if text := rich.GetInnerText(); text != "" {
-		return []model.Segment{{Text: text}}
-	}
 	dict := rich.GetElements().GetDictionary()
 	var segments []model.Segment
 	seen := map[string]bool{}
@@ -729,6 +736,22 @@ func decodeRichTextSegments(rich *pbentities.RichText) []model.Segment {
 	}
 	for _, root := range rich.GetElementIds() {
 		visit(root)
+	}
+	// 树无可用内容时回退 innerText（仅 innerText 的降级形态，防御性）。
+	var tree strings.Builder
+	for _, segment := range segments {
+		tree.WriteString(segment.Text)
+	}
+	joined := tree.String()
+	if len(segments) == 0 || joined == "" {
+		if inner := rich.GetInnerText(); inner != "" {
+			return []model.Segment{{Text: inner}}
+		}
+		return segments
+	}
+	// 两者都有：树权威；与 innerText 不一致时必须上报可见（AGENTS.md #19）。
+	if inner := rich.GetInnerText(); inner != "" && inner != joined && RichTextDivergence != nil {
+		RichTextDivergence(inner, joined)
 	}
 	return segments
 }

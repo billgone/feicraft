@@ -91,3 +91,82 @@ func TestMessageFromMessageCarriesMentions(t *testing.T) {
 		t.Fatalf("Mentions[0] = %+v, want {UserID:ou_zhang Text:@张三}", message.Mentions[0])
 	}
 }
+
+// richTextDivergenceSink 收集分歧上报便于断言（richTextDivergence 钩子的测试侧）。
+var richTextDivergenceSink []string
+
+// resetRichTextDivergence 清空钩子与快照；测试用。
+func resetRichTextDivergence(t *testing.T) func() {
+	t.Helper()
+	prev := RichTextDivergence
+	RichTextDivergence = func(inner, tree string) {
+		richTextDivergenceSink = append(richTextDivergenceSink, inner+"\x00"+tree)
+	}
+	sink := richTextDivergenceSink
+	richTextDivergenceSink = nil
+	return func() { RichTextDivergence = prev; richTextDivergenceSink = sink }
+}
+
+// 迭代 014 M5：真实报文的 inner_text 与元素树同时存在（proto2 双 required，
+// 参考实现 builders.py 发送侧两者都填、decoders.py 接收侧只走元素树）。
+// innerText 非空时元素树仍必须权威展开，否则真实消息的 @提及全部丢失
+// （真机复验实证：所有收到的消息 mentions 均为空）。
+func TestInnerTextPresentStillWalksTree(t *testing.T) {
+	rich := atRichTextFixture(t)
+	rich.InnerText = goproto.String("你好 @张三 早上好") // 与树拼接一致的真实形态
+	segments := decodeRichTextSegments(rich)
+	if len(segments) != 3 {
+		t.Fatalf("innerText 存在时段数量 = %d, want 3: %+v", len(segments), segments)
+	}
+	if segments[1].Mention == nil || segments[1].Mention.UserID != "ou_zhang" {
+		t.Fatalf("第 2 段应为 AT 段: %+v", segments[1])
+	}
+}
+
+// MessageFromMessage 全链路：真实 TEXT 消息（innerText 与 AT 树并存）必须
+// 产出 Mentions——修复前该形态 mentions 恒为空（真机缺陷的单元复现）。
+func TestMessageFromMessageInnerTextCarriesMentions(t *testing.T) {
+	rich := atRichTextFixture(t)
+	rich.InnerText = goproto.String("你好 @张三 早上好")
+	content, err := goproto.Marshal(&pbentities.TextContent{RichText: rich})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := textEntityFixture(t, "om_inner", "oc_group", "ou_li", "", pbentities.Message_GROUP)
+	m.Content = content
+	message, ok, err := MessageFromMessage("om_inner", m, false)
+	if err != nil || !ok {
+		t.Fatalf("MessageFromMessage ok=%v err=%v", ok, err)
+	}
+	if len(message.Mentions) != 1 || message.Mentions[0].UserID != "ou_zhang" {
+		t.Fatalf("Mentions = %+v, want 1 条 ou_zhang（innerText 存在时树丢失）", message.Mentions)
+	}
+}
+
+// innerText 与树拼接不一致时：树权威（参考实现行为），分歧必须上报可见，
+// 禁止静默取一（AGENTS.md 第 19 条）。
+func TestRichTextDivergenceReported(t *testing.T) {
+	defer resetRichTextDivergence(t)()
+	rich := atRichTextFixture(t)
+	rich.InnerText = goproto.String("服务端口径与树不同")
+	segments := decodeRichTextSegments(rich)
+	if len(segments) != 3 || segments[1].Mention == nil {
+		t.Fatalf("分歧时段仍应取元素树: %+v", segments)
+	}
+	if len(richTextDivergenceSink) != 1 {
+		t.Fatalf("分歧上报次数 = %d, want 1（必须可见）", len(richTextDivergenceSink))
+	}
+}
+
+// 仅 innerText、无可用元素树的降级形态（防御性）：返回单文本段。
+func TestInnerTextOnlyWithoutTree(t *testing.T) {
+	defer resetRichTextDivergence(t)()
+	rich := &pbentities.RichText{InnerText: goproto.String("纯文本")}
+	segments := decodeRichTextSegments(rich)
+	if len(segments) != 1 || segments[0].Text != "纯文本" || segments[0].Mention != nil {
+		t.Fatalf("innerText-only 段 = %+v", segments)
+	}
+	if len(richTextDivergenceSink) != 0 {
+		t.Fatalf("无树可对照时不应报分歧: %+v", richTextDivergenceSink)
+	}
+}

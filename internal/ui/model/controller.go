@@ -18,6 +18,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/logging"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/qiangyt/FeiCraft/internal/proto"
 	"github.com/qiangyt/FeiCraft/internal/store"
 )
 
@@ -339,6 +340,12 @@ func NewController(cfg ControllerConfig) *Controller {
 		reactionBusy:            map[string]bool{},
 		forwardBusy:             map[string]bool{},
 		selfReactionVersions:    map[string]int64{},
+	}
+	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
+	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
+	// required），该分歧是协议观察信号而非正常路径。
+	proto.RichTextDivergence = func(inner, tree string) {
+		c.logger.Error("富文本 inner_text 与元素树拼接不一致", "inner_text", inner, "tree", tree)
 	}
 	return c
 }
