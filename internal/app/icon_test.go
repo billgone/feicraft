@@ -144,8 +144,8 @@ func TestEmbeddedWindowIconDecodesWithBrandPixels(t *testing.T) {
 		}
 	}
 	dot := image.Rect(226, 131, 252, 158)
-	if !scanRegion(window, dot, func(r, g, b, a uint8) bool { return isAmber(r, g, b, a) }) {
-		t.Fatal("windowIcon 琥珀点位置附近缺少琥珀色像素")
+	if !scanRegion(window, dot, func(r, g, b, a uint8) bool { return isNearWhite(r, g, b, a) }) {
+		t.Fatal("windowIcon 落点位置附近缺少白色像素")
 	}
 }
 

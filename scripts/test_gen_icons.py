@@ -543,9 +543,7 @@ class GenIconsTest(unittest.TestCase):
         self.assertLessEqual(abs(b - 67), 16)
         self.assertEqual(a, 255)
         r, g, b, a = plain.pixel(956, 577)
-        self.assertLessEqual(abs(r - 255), 8)
-        self.assertLessEqual(abs(g - 176), 12)
-        self.assertLessEqual(abs(b - 32), 14)
+        self.assertGreaterEqual(min(r, g, b), 250)
         self.assertEqual(a, 255)
         r, g, b, a = plain.pixel(512, 512)
         self.assertLessEqual(abs(r - 75), 14)
@@ -769,10 +767,10 @@ class GenIconsTest(unittest.TestCase):
                 self.assertIsNotNone(bbox)
                 width_ratio = (bbox[2] - bbox[0]) / float(adaptive)
                 height_ratio = (bbox[3] - bbox[1]) / float(adaptive)
-                self.assertGreater(width_ratio, 0.56)
-                self.assertLess(width_ratio, 0.68)
-                self.assertGreater(height_ratio, 0.56)
-                self.assertLess(height_ratio, 0.68)
+                self.assertGreater(width_ratio, 0.52)
+                self.assertLess(width_ratio, 0.64)
+                self.assertGreater(height_ratio, 0.52)
+                self.assertLess(height_ratio, 0.64)
 
         android_ns = "{http://schemas.android.com/apk/res/android}"
         anydpi = res / "mipmap-anydpi-v26"
