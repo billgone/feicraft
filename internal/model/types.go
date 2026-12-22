@@ -122,13 +122,51 @@ type Message struct {
 	// 携带 AtProperty.UserId 与显示文本（属性 Content，含 "@"）。随消息
 	// content_json 持久化；旧消息无该字段时回退空。
 	Mentions []Mention `json:"mentions,omitempty"`
+	// SystemEvent 是 SYSTEM 消息 SystemContent 九字段投影（迭代 015）：
+	// 仅 type=SYSTEM 的消息携带；随 content_json 持久化，旧消息回退空。
+	SystemEvent *SystemEvent `json:"system_event,omitempty"`
 }
 
 // Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询
-// 与资料卡打开），Text 是显示文本（"@名字"）。
+// 与资料卡打开），Text 是显示文本（"@名字"）。系统消息（迭代 015）复用该
+// 结构承载可点击 CHATTER 变量：UserID 取 chatter ids[0]，Text 为变量显示
+// 文本（无 "@" 前缀）。
 type Mention struct {
 	UserID string `json:"user_id"`
 	Text   string `json:"text"`
+}
+
+// SystemEvent 是 SystemContent 九字段的完整投影（迭代 015，REA 实证）：
+// message_template/contents/type/type_num/event/item_actions 逐字段透传，
+// content_values/new_content_values/sys_content_values 三层按
+// new_content_values > content_values > sys_content_values 取第一个非空层
+// 合并进 Values（实证三层同构并存、内容一致；优先级是稳定规则非猜测，
+// 三层不同时以更"新"字段名优先）。event 与 item_actions 语义未知不解释，
+// 只透传保证不丢信息。
+type SystemEvent struct {
+	Template string                     `json:"template,omitempty"` // message_template=1（英文原文）
+	Type     string                     `json:"type,omitempty"`     // type=3 枚举名（如 USER_INVITE_OTHERS_JOIN）
+	TypeNum  int32                      `json:"type_num,omitempty"` // type_num=6（本地化主键）
+	Contents map[string]string          `json:"contents,omitempty"` // contents=2 变量文本
+	Event    []byte                     `json:"event,omitempty"`    // event=4 原始字节（透传不解释）
+	Values   map[string]SystemValue     `json:"values,omitempty"`   // 三 values 层的合并视图
+	Actions  map[int32]SystemItemAction `json:"actions,omitempty"`  // item_actions=9（样本为空，透传投影）
+}
+
+// SystemValue 是系统消息模板变量的结构化值：CHATTER 型携带 chatter id 列表
+// 且实证 is_clickable=true，TEXT 型携带显示文本。
+type SystemValue struct {
+	Kind      string   `json:"kind,omitempty"` // CHATTER | TEXT（枚举名）
+	IDs       []string `json:"ids,omitempty"`  // CHATTER 的 chatter id
+	Text      string   `json:"text,omitempty"` // TEXT 的文本
+	Clickable bool     `json:"clickable,omitempty"`
+}
+
+// SystemItemAction 是 item_actions 值的透传投影：实证样本为空 map，语义未知
+// 不解释——只记录 oneof 分支名与原始编码字节，供后续真机复验。
+type SystemItemAction struct {
+	Kind string `json:"kind,omitempty"` // oneof 分支名（invite_at_chatters 等）
+	Raw  []byte `json:"raw,omitempty"`  // 原始编码字节
 }
 
 // Segment 是富文本解码的有序段：普通文本段（Mention=nil）或 AT 段。

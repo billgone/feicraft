@@ -169,7 +169,9 @@ func TestMessageFromMessageDecodesNonTextPlaceholders(t *testing.T) {
 				}
 				return b
 			}},
-		{name: "系统消息条目文本", msgType: pbentities.Message_SYSTEM, want: "群主修改了群名",
+		// 迭代 015：旧 items[].text 拼接已被取代（REA 实证真实数据该字段无
+		// 文本）；无模板无 typeNum 的 SystemContent 回退显式占位。
+		{name: "系统消息显式占位", msgType: pbentities.Message_SYSTEM, want: "[系统消息 type=0]",
 			content: func(t *testing.T) []byte { return mustSystemContent(t, "群主修改了群名") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

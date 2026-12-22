@@ -444,6 +444,44 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	}
 }
 
+// systemRow 渲染系统消息居中行（迭代 015）：无 Mentions 保持既有纯文本行
+// （灰字居中）；有 Mentions（CHATTER 可点击变量）按分段渲染——普通段
+// TextMuted 灰字、mention 段 Accent 可点击（复用资料卡链路；系统行无气泡
+// 背景，悬停背景仍是 HoverFill 透明叠加）。字号沿用系统行 FontAux（官方
+// 校准留主控）。
+func (s *messageListState) systemRow(c *ui.Context, row displayRow, message coremodel.Message) {
+	key := s.hoverKey(row, message)
+	if len(message.Mentions) == 0 {
+		ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
+			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted)
+		})
+		return
+	}
+	segments := splitMentionSegments(message.Text, message.Mentions)
+	if segments == nil {
+		// 正文与提及失配说明解码/持久化数据被破坏：显式 Error 后按整行
+		// 原文渲染（AGENTS.md #19，与气泡正文同口径）。
+		appLogger.Error("系统消息分段与文本不一致", "message_id", message.ID)
+		ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
+			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted)
+		})
+		return
+	}
+	ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
+		ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
+			for _, segment := range segments {
+				if segment.mention == nil {
+					ui.Text(c, segment.text).FontSize(FontAux).TextColor(pal(c).TextMuted)
+					continue
+				}
+				// 传递提及在 Mentions 里的真实下标（段序号 ≠ 提及序号）。
+				s.mentionChipAt(c, message, key, segment.mentionIndex, *segment.mention, FontAux)
+			}
+		})
+	})
+	s.profileCardOverlay(c, key, message)
+}
+
 // renderRow 渲染一行：日期分隔、系统消息居中行或气泡消息行。
 func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []coremodel.Message) {
 	if row.separator {
@@ -454,9 +492,7 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 	}
 	message := messages[row.index]
 	if message.Kind == coremodel.MessageKindSystem {
-		ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
-			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted)
-		})
+		s.systemRow(c, row, message)
 		return
 	}
 	// 行容器：悬停工具条与时间标签画进窗口覆盖层（不参与行布局，行高
@@ -707,9 +743,18 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 	})
 }
 
-// mentionChip 渲染一个 @提及段：品牌蓝文本；表外成员可点击（开/关资料卡），
-// 命中 specialMentionTargets 的特殊目标仅高亮不可点卡。
+// mentionChip 渲染一个 @提及段（气泡正文，FontBody）：品牌蓝文本；表外成员
+// 可点击（开/关资料卡），命中 specialMentionTargets 的特殊目标仅高亮不可
+// 点卡。
 func (s *messageListState) mentionChip(c *ui.Context, message coremodel.Message, key string, index int, mention coremodel.Mention) {
+	s.mentionChipAt(c, message, key, index, mention, FontBody)
+}
+
+// mentionChipAt 渲染一个可点击提及段，字号由调用方决定（气泡正文 FontBody、
+// 系统行 FontAux）：品牌蓝文本 + 悬停背景（透明底 HoverFill 叠加）+ 资料卡
+// 锚点与命中诊断挂点。表外成员可点击（开/关资料卡），命中
+// specialMentionTargets 的特殊目标仅高亮不可点卡。
+func (s *messageListState) mentionChipAt(c *ui.Context, message coremodel.Message, key string, index int, mention coremodel.Mention, fontSize float32) {
 	if strings.TrimSpace(mention.Text) == "" {
 		// AtProperty.Content 为协议 deprecated 字段、明确可空：无可展示文本
 		// 时不渲染空段（非兜底）。
@@ -718,7 +763,7 @@ func (s *messageListState) mentionChip(c *ui.Context, message coremodel.Message,
 	chip := ui.ButtonBase(c).Label(mention.Text).Shrink(0)
 	applyHoverBackground(c, chip, ui.Transparent, !specialMentionTargets[mention.UserID])
 	chip.Children(func() {
-		ui.Text(c, mention.Text).FontSize(FontBody).TextColor(pal(c).Accent)
+		ui.Text(c, mention.Text).FontSize(fontSize).TextColor(pal(c).Accent)
 	})
 	if specialMentionTargets[mention.UserID] {
 		// 特殊目标（@所有人等，显式映射表）：仅高亮，点击无动作。

@@ -169,6 +169,9 @@ type ChatEntry struct {
 	LastActive time.Time
 	// MemberCount 是群成员数（派生展示字段，cmd 64 解析后填充；0 表示未知）。
 	MemberCount int32
+	// ChatType 是会话形态投影（iter-017：0 未知/1 单聊/2 群组/3 话题群），
+	// 取自登记项的权威 rec.chatType（cmd 64 修正链路），供分组面板按形态过滤。
+	ChatType int32
 	// Muted/Bot/AllMembers 是行徽标的派生展示字段（iter-009 M5 已接线）：
 	// Muted 来自 cmd 64 IsRemind=false（缺省 true=非静音）；Bot 来自 cmd 46
 	// 资料 Type==BOT（群内成员与 P2P 对端）；AllMembers 按固化形状取 cmd 64
@@ -347,6 +350,11 @@ func NewController(cfg ControllerConfig) *Controller {
 	proto.RichTextDivergence = func(inner, tree string) {
 		c.logger.Error("富文本 inner_text 与元素树拼接不一致", "inner_text", inner, "tree", tree)
 	}
+	// 迭代 015：系统消息模板变量缺失（Contents 与 Values 均无该变量）时
+	// {var} 原样保留并记 Error 日志（AGENTS.md #19，禁静默兜底）。
+	proto.SystemTemplateVarsMissing = func(template string, missing []string) {
+		c.logger.Error("系统消息模板变量缺失", "template", template, "missing_vars", strings.Join(missing, ","))
+	}
 	return c
 }
 
@@ -491,7 +499,8 @@ func (c *Controller) commitLocked() {
 		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
-			Bot: rec.bot, AllMembers: rec.allMembers, Muted: rec.muted,
+			ChatType: int32(rec.chatType),
+			Bot:      rec.bot, AllMembers: rec.allMembers, Muted: rec.muted,
 			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {

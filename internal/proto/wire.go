@@ -421,26 +421,32 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 	if chatType == model.ChatTypeUnknown || m.GetChatId() == "" {
 		return model.Message{}, false, nil
 	}
-	text, err := decodeMessageText(m)
+	text, systemEvent, err := decodeMessageText(m)
 	if err != nil {
 		return model.Message{}, false, err
 	}
 	out := model.Message{
 		// @提及段投影（迭代 014 M1）：push 与历史路径共用本入口，TEXT 与
 		// POST 的富文本 AT 元素在这里展开为 Mentions。
-		Mentions:  decodeMessageMentions(m),
-		ID:        m.GetId(),
-		ChatID:    m.GetChatId(),
-		SenderID:  m.GetFromId(),
+		Mentions: decodeMessageMentions(m),
+		ID:       m.GetId(),
+		ChatID:   m.GetChatId(),
+		SenderID: m.GetFromId(),
 		CreatedAt: time.Unix(m.GetCreateTime(), 0),
-		Text:      text,
-		P2P:       chatType == model.ChatTypeP2P,
-		ChatType:  chatType,
-		Position:  m.GetPosition(),
-		Status:    model.MessageStatus(m.GetStatus()),
-		ParentID:  m.GetParentId(),
-		ThreadID:  m.GetThreadId(),
-		AtMe:      atMe,
+		Text:     text,
+		P2P:      chatType == model.ChatTypeP2P,
+		ChatType: chatType,
+		Position: m.GetPosition(),
+		Status:   model.MessageStatus(m.GetStatus()),
+		ParentID: m.GetParentId(),
+		ThreadID: m.GetThreadId(),
+		AtMe:     atMe,
+	}
+	// 系统消息（迭代 015）：Kind 驱动居中行判别器，SystemEvent 携带九字段
+	// 投影（随 content_json 持久化）。
+	if m.GetType() == pbentities.Message_SYSTEM {
+		out.Kind = model.MessageKindSystem
+		out.SystemEvent = systemEvent
 	}
 	// 话题群锚点（研究文档 §3）：无 rootId 的非系统消息以自身 id 作为话题
 	// 锚点；系统消息（type=6）不锚定。
@@ -473,43 +479,53 @@ func chatTypeOf(t pbentities.Message_ChatType) model.ChatType {
 
 // decodeMessageText 按消息类型产出展示文本：文本走正文解码（失败 fail
 // closed），其余类型给占位文本；占位路径的二次解包失败退回占位，不阻断
-// 整条推送。
-func decodeMessageText(m *pbentities.Message) (string, error) {
+// 整条推送。SYSTEM 分支同时返回九字段 SystemEvent 投影（迭代 015）。
+func decodeMessageText(m *pbentities.Message) (string, *model.SystemEvent, error) {
 	switch m.GetType() {
 	case pbentities.Message_TEXT:
-		return decodeTextContent(m.GetContent())
+		text, err := decodeTextContent(m.GetContent())
+		return text, nil, err
 	case pbentities.Message_POST:
 		if text := decodePostContent(m.GetContent()); text != "" {
-			return text, nil
+			return text, nil, nil
 		}
-		return placeholderPost, nil
+		return placeholderPost, nil, nil
 	case pbentities.Message_IMAGE:
-		return placeholderImage, nil
+		return placeholderImage, nil, nil
 	case pbentities.Message_FILE:
 		// N-2（AC-8）：文件名可解时占位带文件名（"[文件]"+名字，无空格，
 		// 与官方列表预览一致）；解不开回退固定占位。列表预览（lastMessage
 		// 消费 Text）与消息体占位共用本函数输出。
-		return placeholderFile + decodeFileContentName(m.GetContent()), nil
+		return placeholderFile + decodeFileContentName(m.GetContent()), nil, nil
 	case pbentities.Message_AUDIO:
-		return placeholderAudio, nil
+		return placeholderAudio, nil, nil
 	case pbentities.Message_MEDIA:
-		return placeholderMedia, nil
+		return placeholderMedia, nil, nil
 	case pbentities.Message_CARD:
-		return placeholderCard, nil
+		return placeholderCard, nil, nil
 	case pbentities.Message_SYSTEM:
-		if text := decodeSystemContent(m.GetContent()); text != "" {
-			return text, nil
+		event := decodeSystemEvent(m.GetContent())
+		if event == nil {
+			// 坏形内容回退占位（占位路径既有契约，不阻断整条推送）。
+			return placeholderSystem, nil, nil
 		}
-		return placeholderSystem, nil
+		text, missing := systemEventText(event)
+		if len(missing) > 0 && SystemTemplateVarsMissing != nil {
+			// 缺失变量已按 {var} 原样保留在文本中可见；钩子让控制器补一条
+			// Error 日志（AGENTS.md #19）。
+			SystemTemplateVarsMissing(event.Template, missing)
+		}
+		return text, event, nil
 	default:
 		// 未实现占位映射的类型（表情、合并转发、共享群等）一律按未知类型
 		// 占位，不误报为文本。
-		return placeholderUnkown, nil
+		return placeholderUnkown, nil, nil
 	}
 }
 
 // decodeMessageMentions 按消息类型提取 @提及段：TEXT 走 TextContent 富文本，
-// POST 走 PostContent.rich_text；其余类型无 @提及投影。
+// POST 走 PostContent.rich_text；SYSTEM 走 CHATTER 可点击变量投影（迭代
+// 015）；其余类型无 @提及投影。
 func decodeMessageMentions(m *pbentities.Message) []model.Mention {
 	switch m.GetType() {
 	case pbentities.Message_TEXT:
@@ -520,6 +536,11 @@ func decodeMessageMentions(m *pbentities.Message) []model.Mention {
 			return nil
 		}
 		return mentionsOfSegments(decodeRichTextSegments(content.GetRichText()))
+	case pbentities.Message_SYSTEM:
+		if event := decodeSystemEvent(m.GetContent()); event != nil {
+			return decodeSystemMentions(event)
+		}
+		return nil
 	default:
 		return nil
 	}
@@ -552,28 +573,82 @@ func decodePostContent(b []byte) string {
 	return text
 }
 
-// decodeSystemContent 解 SystemContent（sys_content_values=8，条目文本在
-// items[].text=3）：按映射键字典序拼接条目文本，保证确定性；解不开时返回
-// 空串由调用方退回占位。
-func decodeSystemContent(b []byte) string {
+// decodeSystemContent 解 SystemContent 为九字段 SystemEvent 投影（迭代 015，
+// REA 实证）：message_template/contents/type/type_num/event 逐字段透传；
+// 三 values 层按 new_content_values > content_values > sys_content_values
+// 取第一个非空层合并（设计 §1）；item_actions 透传投影（oneof 分支名 +
+// 原始字节，语义未知不解释）。解不开返回 nil，由调用方回退占位（占位
+// 路径既有契约）。
+func decodeSystemEvent(b []byte) *model.SystemEvent {
 	var content pbentities.SystemContent
 	if err := goproto.Unmarshal(b, &content); err != nil {
-		return ""
+		return nil
 	}
-	keys := make([]string, 0, len(content.GetSysContentValues()))
-	for key := range content.GetSysContentValues() {
-		keys = append(keys, key)
+	return &model.SystemEvent{
+		Template: content.GetMessageTemplate(),
+		Type:     content.GetType().String(),
+		TypeNum:  content.GetTypeNum(),
+		Contents: content.GetContents(),
+		Event:    content.GetEvent(),
+		Values:   systemValuesOf(&content),
+		Actions:  systemActionsOf(&content),
 	}
-	sort.Strings(keys)
-	var parts []string
-	for _, key := range keys {
-		for _, item := range content.GetSysContentValues()[key].GetItems() {
-			if text := strings.TrimSpace(item.GetText()); text != "" {
-				parts = append(parts, text)
-			}
+}
+
+// systemValuesOf 投影三 values 层的合并视图：new_content_values 非空取它，
+// 否则 content_values，否则 sys_content_values（设计 §1 规则；实证三层
+// 同构并存、内容一致，优先级是稳定规则非猜测）。空层返回 nil。
+func systemValuesOf(content *pbentities.SystemContent) map[string]model.SystemValue {
+	layer := content.GetNewContentValues()
+	if len(layer) == 0 {
+		layer = content.GetContentValues()
+	}
+	if len(layer) == 0 {
+		layer = content.GetSysContentValues()
+	}
+	if len(layer) == 0 {
+		return nil
+	}
+	values := make(map[string]model.SystemValue, len(layer))
+	for key, value := range layer {
+		values[key] = model.SystemValue{
+			Kind:      value.GetType().String(),
+			IDs:       value.GetIds(),
+			Text:      value.GetText(),
+			Clickable: value.GetIsClickable(),
 		}
 	}
-	return strings.Join(parts, " ")
+	return values
+}
+
+// systemActionsOf 投影 item_actions（实证样本为空 map，语义未知不解释）：
+// 每个 action 记录 oneof 分支名与原始编码字节，供后续真机复验，不丢信息。
+func systemActionsOf(content *pbentities.SystemContent) map[int32]model.SystemItemAction {
+	actions := content.GetItemActions()
+	if len(actions) == 0 {
+		return nil
+	}
+	out := make(map[int32]model.SystemItemAction, len(actions))
+	for key, action := range actions {
+		projected := model.SystemItemAction{}
+		switch action.GetAction().(type) {
+		case *pbentities.SystemMessageItemAction_InviteAtChatters_:
+			projected.Kind = "invite_at_chatters"
+		case *pbentities.SystemMessageItemAction_ActionLink_:
+			projected.Kind = "action_link"
+		case *pbentities.SystemMessageItemAction_LarkCommand_:
+			projected.Kind = "lark_command"
+		case *pbentities.SystemMessageItemAction_ChatterTooltip_:
+			projected.Kind = "chatter_tooltip"
+		}
+		// 刚解码成功的内存消息再序列化不会失败；失败时 Raw 留空（该字段
+		// 本就语义未知，投影层不解释）。
+		if raw, err := goproto.Marshal(action); err == nil {
+			projected.Raw = raw
+		}
+		out[key] = projected
+	}
+	return out
 }
 
 // validatePushMessagesMap 对 PushMessagesRequest 的 messages 映射做结构性

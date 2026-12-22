@@ -21,6 +21,9 @@ type storedMessageContent struct {
 	ReactionsKnown    bool                        `json:"reactions_known,omitempty"`
 	// Mentions 是富文本 @提及段（迭代 014 M1）；旧消息无该字段回退空。
 	Mentions []coremodel.Mention `json:"mentions,omitempty"`
+	// SystemEvent 是 SYSTEM 消息九字段投影（迭代 015）；旧消息无该字段
+	// 回退空。
+	SystemEvent *coremodel.SystemEvent `json:"system_event,omitempty"`
 }
 
 // storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
@@ -41,7 +44,7 @@ func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
 		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
-		Mentions: message.Mentions,
+		Mentions: message.Mentions, SystemEvent: message.SystemEvent,
 	})
 }
 
@@ -90,6 +93,7 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		message.SelfReactionTypes = content.SelfReactionTypes
 		message.ReactionsKnown = content.ReactionsKnown
 		message.Mentions = content.Mentions
+		message.SystemEvent = content.SystemEvent
 	}
 	if row.MediaJSON != "" {
 		var media storedMessageMedia
