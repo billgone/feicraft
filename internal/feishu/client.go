@@ -722,6 +722,12 @@ func (c *Client) gatewayPost(ctx context.Context, command int32, payload []byte)
 	defer resp.Body.Close()
 	c.logger.Debug("网关请求响应", "command", command, "status", resp.StatusCode)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// 非 2xx：读取并脱敏记录响应 body 前缀，供协议诊断（禁止静默丢弃）。
+		// body 可能是 JSON 错误说明或 protobuf；只记录可打印文本前缀与长度。
+		diagBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		c.logger.Warn("网关请求被拒绝", "command", command, "status", resp.StatusCode,
+			"content_type", resp.Header.Get("Content-Type"), "body_bytes", len(diagBody),
+			"body_prefix", sanitizeDiagnosticBody(diagBody))
 		return nil, fmt.Errorf("Feishu message request returned HTTP %d", resp.StatusCode)
 	}
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxFrameBytes+1))
@@ -765,6 +771,33 @@ func (c *Client) SendText(ctx context.Context, chatID, text string) (string, err
 		return "", errors.New("Feishu did not confirm message delivery")
 	}
 	return id, nil
+}
+
+// sanitizeDiagnosticBody 把网关错误响应 body 转成安全的诊断文本：可打印
+// ASCII/UTF-8 文本原样保留（截断到 512 字符），二进制内容记十六进制前缀。
+// 只用于诊断日志，不包含凭据；服务端错误说明本身可能含请求路径等非秘密信息。
+func sanitizeDiagnosticBody(body []byte) string {
+	const maxLen = 512
+	trimmed := body
+	if len(trimmed) > maxLen {
+		trimmed = trimmed[:maxLen]
+	}
+	printable := true
+	for _, b := range trimmed {
+		if b < 0x20 && b != '\n' && b != '\r' && b != '\t' || b > 0x7E {
+			printable = false
+			break
+		}
+	}
+	if printable {
+		return string(trimmed)
+	}
+	const hexPrefix = 64
+	n := len(trimmed)
+	if n > hexPrefix {
+		n = hexPrefix
+	}
+	return fmt.Sprintf("binary:%x", trimmed[:n])
 }
 
 func cookieApplies(cookie model.StoredCookie, req *http.Request, now time.Time) bool {
