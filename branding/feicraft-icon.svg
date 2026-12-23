@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect x="0" y="0" width="1024" height="1024" fill="#00D6B9"/>
-  <rect x="0" y="0" width="1024" height="645" fill="#7FB8FF"/>
+  <rect x="0" y="0" width="1024" height="1024" fill="#1DDCC1"/>
+  <rect x="0" y="0" width="1024" height="645" fill="#8CC1FF"/>
   <g transform="translate(-104.8 -4.2) scale(1.2836)">
     <!-- tail streamers -->
     <path d="M390 470 C305 436 215 392 132 362 C185 430 270 488 360 528 Z" fill="#1F232B"/>

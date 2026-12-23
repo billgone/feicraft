@@ -6,9 +6,9 @@
 
 ## 真源
 
-- `branding/feicraft-icon.svg`：全幅主标识（上蓝天 `#7FB8FF` / 下草原 `#00D6B9` 圆角方形背景 + 原创卡通黑白燕子）
+- `branding/feicraft-icon.svg`：全幅主标识（上蓝天 `#8CC1FF` / 下草原 `#1DDCC1` 圆角方形背景 + 原创卡通黑白燕子）
 - `branding/feicraft-mark.svg`：透明底燕子（用于 Android 自适应前景与宽幅标记）
-- `branding/feicraft-background.svg`：纯色两段背景（上蓝 `#7FB8FF` 645px / 下绿 `#00D6B9` 379px）
+- `branding/feicraft-background.svg`：纯色两段背景（上蓝 `#8CC1FF` 645px / 下绿 `#1DDCC1` 379px）
 - `branding/feicraft-mark-mono.svg`：`currentColor` 单色燕子剪影
 
 ## 生成与校验
