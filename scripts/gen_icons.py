@@ -109,9 +109,9 @@ README_CONTENT = """# FeiCraft 品牌图标导出物
 
 ## 真源
 
-- `branding/feicraft-icon.svg`：全幅主标识（上蓝天 `#3370FF` / 下草原 `#00D6B9` 圆角方形背景 + 原创卡通黑白燕子）
+- `branding/feicraft-icon.svg`：全幅主标识（上蓝天 `#5E9CFF` / 下草原 `#00D6B9` 圆角方形背景 + 原创卡通黑白燕子）
 - `branding/feicraft-mark.svg`：透明底燕子（用于 Android 自适应前景与宽幅标记）
-- `branding/feicraft-background.svg`：纯色两段背景（上蓝 `#3370FF` 645px / 下绿 `#00D6B9` 379px）
+- `branding/feicraft-background.svg`：纯色两段背景（上蓝 `#5E9CFF` 645px / 下绿 `#00D6B9` 379px）
 - `branding/feicraft-mark-mono.svg`：`currentColor` 单色燕子剪影
 
 ## 生成与校验
@@ -279,7 +279,7 @@ def build_static_files(icons: Path):
         "short_name": "FeiCraft",
         "start_url": "/",
         "display": "standalone",
-        "background_color": "#3370FF",
+        "background_color": "#5E9CFF",
         "theme_color": "#3370FF",
         "icons": [
             {
