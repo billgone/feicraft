@@ -8,6 +8,7 @@ import (
 	"time"
 
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
 )
 
 // 迭代 016：旧卡片消息占位行回填。016 解码前 CARD 消息以"[卡片]"占位入库
@@ -87,13 +88,22 @@ func TestCardBackfillFillsLegacyPlaceholderRowsOnChatOpen(t *testing.T) {
 	if len(calls) != 1 || calls[0].chatID != "oc_card" || len(calls[0].positions) != 1 || calls[0].positions[0] != 40 {
 		t.Fatalf("cmd 43 应只请求占位行位置 40: %+v", calls)
 	}
-	// store 行 content_json 已写回 card 投影。
-	row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_card", "om_card_legacy")
-	if err != nil || !ok {
-		t.Fatalf("占位行缺失: ok=%v err=%v", ok, err)
+	// store 行 content_json 已写回 card 投影（落库在 changed() 之后异步
+	// 执行，轮询等待写入完成——修复前偶发在写入前读取）。
+	var row store.Message
+	var found bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		message, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_card", "om_card_legacy")
+		if err == nil && ok && strings.Contains(message.ContentJSON, `"card":{`) {
+			row, found = message, true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	if !strings.Contains(row.ContentJSON, `"kind":"card"`) || !strings.Contains(row.ContentJSON, `"card":{`) {
-		t.Fatalf("store 行未写回 card 投影: %q", row.ContentJSON)
+	if !found {
+		fetched, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_card", "om_card_legacy")
+		t.Fatalf("store 行未写回 card 投影: ok=%v err=%v json=%q", ok, err, fetched.ContentJSON)
 	}
 	decoded, err := messageFromStore(row)
 	if err != nil || decoded.Kind != coremodel.MessageKindCard || decoded.Card == nil || decoded.Card.Header.Title != "Clock-out Reminder" {
