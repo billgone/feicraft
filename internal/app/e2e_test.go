@@ -163,6 +163,10 @@ type gatewayConfig struct {
 	putReaction     func(body []byte) []byte
 	deleteReaction  func(body []byte) []byte
 	transmitMessage func(body []byte) []byte
+	// patchChatSetting 接管 X-Command=60（会话设置，iter-020 免打扰/@
+	// 所有人免打扰）；入参是请求信封字节，返回响应信封字节。nil 时收到
+	// cmd 60 按意外请求报错。
+	patchChatSetting func(body []byte) []byte
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
@@ -291,6 +295,14 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 			}
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(cfg.transmitMessage(body))
+		case "60":
+			if cfg.patchChatSetting == nil {
+				t.Errorf("场景未配置 60 会话设置响应")
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			_, _ = w.Write(cfg.patchChatSetting(body))
 		case "12001":
 			if cfg.pullBySids == nil {
 				t.Errorf("场景未配置 12001 补拉响应")
@@ -1871,4 +1883,270 @@ func mustGatewayPayload(t *testing.T, message goproto.Message) []byte {
 		t.Fatal(err)
 	}
 	return payload
+}
+
+// ---------- iter-020 M2：设置抽屉免打扰/@所有人切换全链路（AC-5） ----------
+//
+// 假网关（httptest）→ 真实 feishu.Client（cmd 60 PATCH_CHAT_SETTING）→
+// 控制器以响应权威值回写 → State 投影 → 抽屉复选框勾选态与列表铃铛斜杠
+// 图标联动；失败（Packet.status≠0）勾选态不翻转且错误反馈可见。
+
+// muteBellBandE2E 返回会话行时间文字下方的铃铛检测带（免打扰后铃铛斜杠
+// 图标渲染于时间列下方；镜像 chat_list_fidelity_test.go 的 bellRegion）。
+func muteBellBandE2E(timeRect ui.Rect) ui.Rect {
+	x := int(timeRect.X) + int(timeRect.W) - 20
+	if x < 0 {
+		x = 0
+	}
+	return ui.Rect{X: float32(x), Y: timeRect.Y + timeRect.H + 1, W: 24, H: 20}
+}
+
+// countNonBackgroundPixelsE2E 统计区域内与背景色任一通道差异超过 12 的像素
+// 数（半透明图标不必精确算色，只需与背景可区分；复刻
+// chat_list_fidelity_test.go 的 countNonBackgroundPixels——内部测试包助手
+// 对外部测试包不可见，按 read_receipt 既有手法本地复刻）。
+func countNonBackgroundPixelsE2E(img *image.RGBA, region ui.Rect, bg ui.Color) int {
+	if img == nil {
+		return 0
+	}
+	const tol = 12
+	x0 := max(0, int(region.X))
+	x1 := min(img.Bounds().Dx(), int(region.X+region.W))
+	y0 := max(0, int(region.Y))
+	y1 := min(img.Bounds().Dy(), int(region.Y+region.H))
+	count := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := img.PixOffset(x, y)
+			r, g, b := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
+			if absiE2E(r-int(bg.R)) > tol || absiE2E(g-int(bg.G)) > tol || absiE2E(b-int(bg.B)) > tol {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// headerMoreCenterE2E 从无障碍树定位详情头部可点的"更多"按钮（导航列同名
+// 项置灰不可点，按 Disabled 排除），返回其中心坐标。
+func headerMoreCenterE2E(t *testing.T, tester *ui.Tester) (float32, float32) {
+	t.Helper()
+	for _, info := range tester.AccessAll() {
+		if info.Name == "更多" && !info.Disabled && info.Bounds.W > 0 {
+			return info.Bounds.X + info.Bounds.W/2, info.Bounds.Y + info.Bounds.H/2
+		}
+	}
+	t.Fatalf("无障碍树缺少可点的\"更多\"按钮: %v", tester.Texts())
+	return 0, 0
+}
+
+// openDrawerViaHeaderE2E 悬停并点击头部"更多"，再点"设置"打开设置抽屉。
+func openDrawerViaHeaderE2E(t *testing.T, tester *ui.Tester) {
+	t.Helper()
+	x, y := headerMoreCenterE2E(t, tester)
+	tester.Move(x, y)
+	tester.Frame()
+	tester.ClickAt(x, y)
+	tester.Frame()
+	if err := tester.Click("设置"); err != nil {
+		t.Fatalf("菜单缺可点的\"设置\"项: %v; 视图=%v", err, tester.Texts())
+	}
+	tester.Frame()
+}
+
+// TestChatSettingsDrawerMuteToggle 全链路：P2P 免打扰复选框切换（勾选态翻
+// 转 + 列表铃铛图标出现/消失 + cmd 60 请求 update_field 含 IS_REMIND）→
+// 失败路径（status≠0：勾选态不翻转 + 错误反馈可见）→ 群"@所有人的消息不
+// 提示"（update_field 含 IS_MUTE_AT_ALL）。
+func TestChatSettingsDrawerMuteToggle(t *testing.T) {
+	var mu sync.Mutex
+	var updateFields []pbentities.ChatSetting_Field
+	var failNext bool
+	// 活动行时间列锚点：推送消息覆盖 create_time（entities.Message 字段 4，
+	// fixtures 既有字段 4=1 之上后写覆盖，一分钟前），时间列文案为今天的
+	// HH:MM，供铃铛检测带定位（镜像 chat_list_fidelity 手法）。
+	ts := time.Now().Add(-time.Minute).Unix()
+	p2pTimeText := time.Unix(ts, 0).Format("15:04")
+	cfg := gatewayConfig{
+		skipDefaultPush: true,
+		extraPushes: [][]byte{
+			pushFrame("sid-e2e-mute-p2p", buildChatTextPush("om_mute_p2p", "oc_chat", "ou_peer", "私聊开场", proto.ChatP2P, wireVarint(4, uint64(ts)))),
+			pushFrame("sid-e2e-mute-group", buildGroupTextPush("om_mute_g", "oc_mute_group", "ou_groupie", "群聊开场")),
+		},
+		pullChats: func(body []byte) []byte {
+			return pullChatsResponse(t, map[string]*pbentities.Chat{
+				"oc_mute_group": {Id: goproto.String("oc_mute_group"), Name: goproto.String("免打扰研发群"),
+					Type: pbentities.Chat_GROUP.Enum(), MemberCount: goproto.Int32(4)},
+			})
+		},
+		patchChatSetting: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 60 请求信封解不开: %v", err)
+				return actionTestResponse(60, &pbchats.PatchChatSettingResponse{})
+			}
+			if packet.Command != 60 {
+				t.Errorf("cmd 60 请求 command = %d", packet.Command)
+			}
+			var req pbchats.PatchChatSettingRequest
+			if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
+				t.Errorf("cmd 60 请求载荷解不开: %v", uerr)
+			}
+			mu.Lock()
+			updateFields = append(updateFields, req.GetUpdateChatSettingField()...)
+			failed := failNext
+			mu.Unlock()
+			if failed {
+				// 官方网关不回显命令：status≠0 按失败，body 不必有效。
+				return proto.MarshalPacket(proto.Packet{Command: 60, Status: 5,
+					Payload: mustGatewayPayload(t, &pbchats.PatchChatSettingResponse{})})
+			}
+			// 响应回显请求设置：客户端以响应权威值回写本地派生。
+			resp := &pbchats.PatchChatSettingResponse{ChatId: goproto.String(req.GetChatId())}
+			if setting := req.GetChatSetting(); setting != nil {
+				resp.ChatSetting = &pbentities.ChatSetting{IsRemind: setting.IsRemind, IsMuteAtAll: setting.IsMuteAtAll}
+			}
+			return actionTestResponse(60, resp)
+		},
+	}
+	g, _, controller := buildScenarioController(t, cfg, false, nil)
+	a, err := app.NewWithController(app.Config{}, controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{
+		Now:         time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC),
+		Dark:        true, // 固定深色外观，铃铛像素判定确定
+		Preferences: ui.Preferences{ReduceMotion: true},
+	})
+	tester.UseScreenReader()
+	scenarioLogin(t, tester, controller)
+	clickNativeUI(t, tester, "连接")
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.Connection == model.Connected && s.ActiveChatID == "oc_chat" && !s.Busy &&
+			strings.Contains(s.Transcript, "私聊开场")
+	})
+	openDrawerViaHeaderE2E(t, tester)
+	// 初始未静音：时间文字下方无铃铛。
+	timeRect, ok := tester.Find(p2pTimeText)
+	if !ok {
+		t.Fatalf("列表活动会话行时间 %q 未渲染: %v", p2pTimeText, tester.Texts())
+	}
+	if n := countNonBackgroundPixelsE2E(tester.Image(), muteBellBandE2E(timeRect), ui.Hex(app.ColorBgSelected)); n != 0 {
+		t.Fatalf("免打扰前检测带不应有铃铛（非背景像素 = %d）", n)
+	}
+	// 点击免打扰复选框：请求 update_field 含 IS_REMIND，勾选态翻转，铃铛出现。
+	if err := tester.Click("消息免打扰"); err != nil {
+		t.Fatalf("免打扰复选框不可点: %v", err)
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_chat" {
+				return entry.Muted && !s.Busy
+			}
+		}
+		return false
+	})
+	tester.Frame()
+	if info, ok := tester.Access("消息免打扰"); !ok || !info.Checked {
+		t.Fatalf("免打扰勾选态未翻转: ok=%v info=%+v", ok, info)
+	}
+	timeRect, ok = tester.Find(p2pTimeText)
+	if !ok {
+		t.Fatalf("免打扰后列表行时间未渲染: %v", tester.Texts())
+	}
+	if n := countNonBackgroundPixelsE2E(tester.Image(), muteBellBandE2E(timeRect), ui.Hex(app.ColorBgSelected)); n < 5 {
+		t.Fatalf("免打扰后检测带应有铃铛（非背景像素 = %d）", n)
+	}
+	waitGatewayCommand(t, g, "60")
+	// 再点恢复提醒：铃铛消失。
+	if err := tester.Click("消息免打扰"); err != nil {
+		t.Fatal(err)
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_chat" {
+				return !entry.Muted && !s.Busy
+			}
+		}
+		return false
+	})
+	tester.Frame()
+	timeRect, ok = tester.Find(p2pTimeText)
+	if !ok {
+		t.Fatalf("恢复后列表行时间未渲染: %v", tester.Texts())
+	}
+	if n := countNonBackgroundPixelsE2E(tester.Image(), muteBellBandE2E(timeRect), ui.Hex(app.ColorBgSelected)); n != 0 {
+		t.Fatalf("恢复提醒后铃铛应消失（非背景像素 = %d）", n)
+	}
+	// 失败路径：status≠0 → 勾选态不翻转 + 错误反馈可见。
+	mu.Lock()
+	failNext = true
+	mu.Unlock()
+	if err := tester.Click("消息免打扰"); err != nil {
+		t.Fatal(err)
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "免打扰切换失败") && !s.Busy
+	})
+	tester.Frame()
+	if info, ok := tester.Access("消息免打扰"); !ok || info.Checked {
+		t.Fatalf("失败后勾选态不应翻转: ok=%v info=%+v", ok, info)
+	}
+	if !tester.HasText("免打扰切换失败，请重试") {
+		t.Fatalf("抽屉状态行应显示错误反馈: %v", tester.Texts())
+	}
+	mu.Lock()
+	failNext = false
+	mu.Unlock()
+	// 群"@所有人的消息不提示"：切换活动会话后抽屉随帧重渲染为群形态。
+	if err := controller.SelectChat("oc_mute_group"); err != nil {
+		t.Fatal(err)
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		return s.ActiveChatID == "oc_mute_group" && !s.Busy && strings.Contains(s.Transcript, "群聊开场")
+	})
+	tester.Frame()
+	if tester.HasText("创建群组") {
+		// 群形态抽屉不应出现 P2P 专属条目（顺带锚定抽屉已随会话切换重渲染）。
+		t.Fatalf("群抽屉不应出现创建群组: %v", tester.Texts())
+	}
+	if err := tester.Click("@所有人的消息不提示"); err != nil {
+		t.Fatalf("@所有人复选框不可点: %v; 视图=%v", err, tester.Texts())
+	}
+	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_mute_group" {
+				return entry.MuteAtAll && !s.Busy
+			}
+		}
+		return false
+	})
+	tester.Frame()
+	if info, ok := tester.Access("@所有人的消息不提示"); !ok || !info.Checked {
+		t.Fatalf("@所有人勾选态未翻转: ok=%v info=%+v", ok, info)
+	}
+	// 请求字段断言：update_field 恰含 IS_REMIND 与 IS_MUTE_AT_ALL 两种。
+	mu.Lock()
+	defer mu.Unlock()
+	seen := map[pbentities.ChatSetting_Field]bool{}
+	for _, field := range updateFields {
+		seen[field] = true
+	}
+	if !seen[pbentities.ChatSetting_IS_REMIND] || !seen[pbentities.ChatSetting_IS_MUTE_AT_ALL] {
+		t.Fatalf("cmd 60 update_field = %v, 期望含 IS_REMIND 与 IS_MUTE_AT_ALL", updateFields)
+	}
+	commands := waitGatewayCommand(t, g, "60")
+	// 4 次：免打扰开/关 + 失败路径请求（status≠0 由响应裁决，请求本身照发）
+	// + 群@所有人切换。
+	if commands["60"] != 4 {
+		t.Fatalf("cmd 60 请求次数 = %d, 期望 4（免打扰开/关 + 失败路径 + @所有人）", commands["60"])
+	}
+	// 收尾关闭抽屉：包级展开态（chat_settings_drawer.go 的 chatSettingsOpen）
+	// 为内外部测试包共享，抽屉开着收尾会把 Modal 背景泄漏进后续用例。
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if tester.HasText("创建群组") {
+		t.Fatalf("收尾 Escape 未关闭抽屉: %v", tester.Texts())
+	}
 }

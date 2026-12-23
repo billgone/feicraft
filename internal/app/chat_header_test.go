@@ -39,31 +39,62 @@ func TestChatHeaderRendersTitleMemberCountAndTabs(t *testing.T) {
 	}
 }
 
-// TestChatHeaderMoreMenuNoPanelByDefault 断言"更多"菜单官方形态（iter-009
-// N-3）：调试三项移除后本轮无会话功能项，菜单面板不渲染、"更多"点击无
-// 副作用（机制保留，空清单时直接不渲染面板）。
-func TestChatHeaderMoreMenuNoPanelByDefault(t *testing.T) {
-	a, err := New(Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer a.Controller().Close()
-	data := chatHeaderData{name: "研发群"}
-	tester := ui.NewTesterWith(func(c *ui.Context) { a.viewChatHeader(c, data) }, 660, 200,
-		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
-	tester.Frame()
-	if a.headerMoreOpen {
-		t.Fatal("更多菜单初始应关闭")
-	}
-	if err := tester.Click("更多"); err != nil {
-		t.Fatalf("更多应可点: %v", err)
-	}
-	tester.Frame()
-	for _, gone := range []string{"退出登录", "连接", "断开连接"} {
-		if tester.HasText(gone) {
-			t.Fatalf("更多菜单不应含调试项 %q: %v", gone, tester.Texts())
+// TestChatHeaderMenuReplicatesOfficial 断言一级"…"菜单按 REA 取证原样复刻
+// （iter-020 M2，research §3）：P2P 为 添加标签页/查看任务/设置（3 项），
+// 群为 添加群公告/添加标签页/查看任务/设置（4 项，添加群公告居首）；本轮
+// 未接线条目禁用并带「暂未接入」tooltip，仅"设置"可点并打开设置抽屉。
+//
+// 裁决变更记录：iter-009 N-3 的"空清单不渲染面板"旧裁决由 iter-020 用户
+// 裁决（菜单原样复刻官方交互）取代，原
+// TestChatHeaderMoreMenuNoPanelByDefault 按新行为重写为本测试。
+func TestChatHeaderMenuReplicatesOfficial(t *testing.T) {
+	t.Run("P2P 三项与禁用态", func(t *testing.T) {
+		h := newChatSettingsHarness(t, false)
+		h.openChatSettingsMenu(t)
+		assertAscendingY(t, h.tester, []string{"添加标签页", "查看任务", "设置"})
+		if h.tester.HasText("添加群公告") {
+			t.Fatalf("P2P 菜单不应含添加群公告: %v", h.tester.Texts())
 		}
-	}
+		for _, name := range []string{"添加标签页", "查看任务"} {
+			info, ok := h.tester.Access(name)
+			if !ok || !info.Disabled {
+				t.Fatalf("菜单项 %q 应禁用: ok=%v info=%+v", name, ok, info)
+			}
+			if info.Description != "暂未接入" {
+				t.Fatalf("菜单项 %q tooltip = %q, 期望 暂未接入", name, info.Description)
+			}
+		}
+		info, ok := h.tester.Access("设置")
+		if !ok || info.Disabled {
+			t.Fatalf("菜单项\"设置\"应可点: ok=%v info=%+v", ok, info)
+		}
+		// 点击"设置"：菜单收起，右侧设置抽屉打开。
+		if err := h.tester.Click("设置"); err != nil {
+			t.Fatal(err)
+		}
+		h.tester.Frame()
+		if h.tester.HasText("添加标签页") {
+			t.Fatalf("点击设置后菜单应收起: %v", h.tester.Texts())
+		}
+		if !h.tester.HasText("创建群组") {
+			t.Fatalf("点击设置应打开抽屉: %v", h.tester.Texts())
+		}
+		// 外部点击收起菜单（开菜单验证一次外部关闭语义）。
+		h.tester.Key(0, ui.KeyEscape)
+		h.tester.Frame()
+		if h.tester.HasText("创建群组") {
+			t.Fatalf("Escape 后抽屉应关闭: %v", h.tester.Texts())
+		}
+	})
+	t.Run("群四项含添加群公告", func(t *testing.T) {
+		h := newChatSettingsHarness(t, true)
+		h.openChatSettingsMenu(t)
+		assertAscendingY(t, h.tester, []string{"添加群公告", "添加标签页", "查看任务", "设置"})
+		info, ok := h.tester.Access("添加群公告")
+		if !ok || !info.Disabled || info.Description != "暂未接入" {
+			t.Fatalf("添加群公告应禁用带提示: ok=%v info=%+v", ok, info)
+		}
+	})
 }
 
 // TestComposerSendButtonTwoStates 表驱动发送箭头图标两态配色（iter-009 C-2

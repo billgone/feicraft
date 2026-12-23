@@ -221,20 +221,24 @@ func TestHeaderMoreMenuNoDebugItemsE2E(t *testing.T) {
 	}
 }
 
-// TestHeaderMenuMechanismRetained 验证 N-3 机制保留：菜单面板机制（菜单
-// 清单非空时渲染、点击执行后收起）仍可用——临时注入一枚会话功能项，
-// 断言渲染与点击语义，结束恢复空清单（本轮默认无面板）。
+// TestHeaderMenuMechanismRetained 验证菜单面板机制（清单渲染、点击执行后
+// 收起）仍可用。裁决变更：iter-020 用户裁决（菜单原样复刻官方交互）取代
+// iter-009 N-3 的"空清单不渲染面板"，清单改为按会话形态结构化派生
+// （chatHeaderMenuItems），不再支持外部注入；本测试改为断言真实条目的
+// 渲染与点击语义——点击"设置"执行动作（打开设置抽屉）并收起菜单。
 func TestHeaderMenuMechanismRetained(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Controller().Close()
-	saved := headerMenuItems
-	headerMenuItems = []headerMenuItem{{label: "会话置顶", action: func() {}}}
-	defer func() { headerMenuItems = saved }()
-	called := false
-	headerMenuItems[0].action = func() { called = true }
+	// 包级抽屉状态重置（防跨用例残留，见 chat_settings_drawer.go 注释）。
+	chatSettingsOpen = false
+	chatSettingsNotice = ""
+	t.Cleanup(func() {
+		chatSettingsOpen = false
+		chatSettingsNotice = ""
+	})
 	data := chatHeaderData{name: "研发群"}
 	tester := ui.NewTesterWith(func(c *ui.Context) { a.viewChatHeader(c, data) }, 660, 200,
 		ui.TesterOptions{Dark: true, Now: m4Now, Preferences: ui.Preferences{ReduceMotion: true}})
@@ -246,14 +250,18 @@ func TestHeaderMenuMechanismRetained(t *testing.T) {
 	if !a.headerMoreOpen {
 		t.Fatal("点击更多后菜单未打开")
 	}
-	if !tester.HasText("会话置顶") {
-		t.Fatalf("菜单机制应渲染注入的功能项: %v", tester.Texts())
+	if !tester.HasText("设置") {
+		t.Fatalf("菜单机制应渲染结构化条目: %v", tester.Texts())
 	}
-	if err := tester.Click("会话置顶"); err != nil {
+	if err := tester.Click("设置"); err != nil {
 		t.Fatalf("菜单项应可点: %v", err)
 	}
-	if !called || a.headerMoreOpen {
-		t.Fatalf("菜单项点击应执行动作并收起菜单: called=%v open=%v", called, a.headerMoreOpen)
+	tester.Frame()
+	// 直渲染视图无活动会话：openChatSettingsNow 置位后抽屉因缺数据源立即
+	// 自关（chat_settings_drawer.go 的守卫），菜单本体已收起；抽屉打开/
+	// 关闭与内容由需要活动会话的 E2E 覆盖（chat_settings_drawer_test.go）。
+	if a.headerMoreOpen || tester.HasText("添加标签页") {
+		t.Fatalf("菜单项点击应收起菜单: open=%v 视图=%v", a.headerMoreOpen, tester.Texts())
 	}
 }
 

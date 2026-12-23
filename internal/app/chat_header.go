@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 
 	"github.com/egoist/mygo/ui"
@@ -13,8 +14,9 @@ import (
 // tabs 行：iter-009 #10 起为官方静态默认集合（消息激活蓝胶囊 / 文件 /
 // 云文档 彩色小图标 / ＋），置灰占位不跳转，动态 ChatTab 与内容区非目标。
 // 工具区：iter-009 N-1 起补齐 5 枚（搜索/音视频/添加成员/日历·当天日期/
-// 更多），除"更多"外置灰占位；"更多"菜单调试项已迁移（N-3），本轮清单
-// 为空时不渲染面板。
+// 更多），除"更多"外置灰占位；"更多"菜单 iter-020 M2 起按 REA 取证结构化
+// 复刻（用户裁决取代 iter-009 N-3 的空清单裁决）：锚定"更多"按钮下方右
+// 对齐的窗口 Overlay，仅"设置"接线（打开设置抽屉），其余条目照录禁用。
 
 // chatHeaderData 是头部渲染所需的展示数据。
 type chatHeaderData struct {
@@ -40,15 +42,40 @@ var headerTabs = []headerTab{
 	{name: "＋"},
 }
 
-// headerMenuItem 是"更多"菜单的一枚功能项（机制保留，iter-009 N-3）。
-type headerMenuItem struct {
-	label  string
-	action func()
+// chatMenuItem 是一级"更多"菜单的一枚条目（iter-020 M2 结构化清单）。
+type chatMenuItem struct {
+	label    string // 官方文案，同时是无障碍名
+	disabled bool   // 本轮未接线的条目照录禁用
+	tooltip  string // 禁用项的悬停提示
+	action   func() // 仅"设置"非空：打开设置抽屉
 }
 
-// headerMenuItems 是"更多"菜单当前功能项清单；本轮调试项迁移后为空
-// （空清单时不渲染面板）。
-var headerMenuItems []headerMenuItem
+// chatMenuTooltipNotWired 是本轮未接线条目的统一悬停提示。
+const chatMenuTooltipNotWired = "暂未接入"
+
+// chatHeaderMenuItems 按 REA 取证（research §3，2026-12-23）返回一级"…"
+// 菜单条目：P2P 为 添加标签页/查看任务/设置（3 项）；群（群组/话题群）为
+// 添加群公告/添加标签页/查看任务/设置（4 项，添加群公告居首）。仅"设置"
+// 经 onSettings 接线（打开右侧设置抽屉），其余照录官方文案但禁用。
+func chatHeaderMenuItems(group bool, onSettings func()) []chatMenuItem {
+	items := make([]chatMenuItem, 0, 4)
+	if group {
+		items = append(items, chatMenuItem{label: "添加群公告", disabled: true, tooltip: chatMenuTooltipNotWired})
+	}
+	items = append(items,
+		chatMenuItem{label: "添加标签页", disabled: true, tooltip: chatMenuTooltipNotWired},
+		chatMenuItem{label: "查看任务", disabled: true, tooltip: chatMenuTooltipNotWired},
+		chatMenuItem{label: "设置", action: onSettings},
+	)
+	return items
+}
+
+// chatEntryIsGroup 判断会话条目是否群聊形态（群组/话题群，iter-017
+// ChatType 投影）；未知形态与单聊一致按 P2P 处理。
+func chatEntryIsGroup(entry uimodel.ChatEntry) bool {
+	return entry.ChatType == int32(coremodel.ChatTypeGroup) ||
+		entry.ChatType == int32(coremodel.ChatTypeTopicGroup)
+}
 
 // memberCountText 成员数展示文本；无人数字段时不显示。
 func memberCountText(count int32) string {
@@ -71,6 +98,8 @@ func activeChatEntry(state nativeState) (uimodel.ChatEntry, bool) {
 // viewChatHeader 渲染详情头部。
 func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 	ui.Column(c).FillWidth().Shrink(0).Gap(0).Padding(8, 12, 0, 12).Children(func() {
+		var more ui.Element
+		moreBuilt := false
 		ui.Row(c).Height(44).Gap(8).AlignItems(ui.Center).Children(func() {
 			avatarBox(c, data.name, DetailAvatarSize, true)
 			ui.Text(c, data.name).FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary).SingleLine()
@@ -89,7 +118,8 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 			headerIconButton(c, "音视频通话", IconNavMeeting)
 			headerIconButton(c, "添加成员", IconAddMember)
 			headerToolCalendar(c)
-			more := ui.ButtonBase(c).Size(28, 28).Label("更多").Radius(6).Center().Shrink(0)
+			more = ui.ButtonBase(c).Size(28, 28).Label("更多").Radius(6).Center().Shrink(0)
+			moreBuilt = true
 			applyHoverBackground(c, more, ui.Transparent, true)
 			more.Children(func() { ui.Icon(c, IconToolMore).FontSize(18).TextColor(pal(c).TextSecondary) })
 			if more.Clicked() {
@@ -118,17 +148,54 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 				})
 			}
 		})
-		// "更多"菜单面板（iter-009 N-3）：机制保留；清单为空时不渲染面板，
-		// "更多"点击无副作用（调试项迁移至导航列左下调试区，AC-14/AC-15）。
-		if a.headerMoreOpen && len(headerMenuItems) > 0 {
-			ui.Column(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgComposer).Padding(4).Gap(0).Children(func() {
-				for _, item := range headerMenuItems {
-					item := item
-					menuItem(c, item.label, a.menuAction(item.action))
+		// 一级"…"菜单与设置抽屉（iter-020 M2）均为窗口覆盖层：锚定"更多"
+		// 按钮下方右对齐的菜单 Overlay 与右侧设置抽屉 Overlay 不参与头部
+		// 行布局；两者互斥（打开抽屉即收起菜单）。
+		if a.headerMoreOpen && moreBuilt {
+			a.viewChatHeaderMenu(c, more)
+		}
+		a.viewChatSettingsDrawer(c)
+	})
+}
+
+// viewChatHeaderMenu 渲染一级"…"菜单窗口覆盖层（iter-020 M2，research §3）：
+// 锚定"更多"按钮下方右对齐（AnchorBottomEnd→AnchorTopEnd）。Modal 背景吸收
+// 面板外点击，OverlayShortcut 接管 Escape，条目点击经 menuAction 收起——
+// 取代 iter-009 N-3"空清单不渲染面板"的旧裁决（用户裁决原样复刻官方菜单）。
+func (a *App) viewChatHeaderMenu(c *ui.Context, more ui.Element) {
+	entry, ok := activeChatEntry(a.nativeState())
+	group := ok && chatEntryIsGroup(entry)
+	items := chatHeaderMenuItems(group, a.openChatSettingsNow)
+	ui.Overlay(c, func() {
+		back := ui.ButtonBase(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().
+			Label("更多菜单背景").Shrink(0)
+		escaped := back.OverlayShortcut(0, ui.KeyEscape)
+		panel := ui.Column(c).Shrink(0).Radius(RadiusRow).Background(pal(c).BgComposer).
+			Border(1, pal(c).HoverLine).Padding(4).Gap(0).Key("chat-header-menu")
+		panel.Children(func() {
+			for _, item := range items {
+				item := item
+				onClick := a.menuAction(item.action)
+				if item.disabled {
+					chatMenuDisabledItem(c, item)
+					continue
 				}
-			})
+				menuItem(c, item.label, onClick)
+			}
+		})
+		panel.AttachTo(more, ui.AnchorBottomEnd, ui.AnchorTopEnd).MarginTop(4)
+		if escaped || back.Clicked() {
+			a.headerMoreOpen = false
+			c.Invalidate()
 		}
 	})
+}
+
+// openChatSettingsNow 打开右侧设置抽屉（仅视图线程；"设置"菜单项动作）。
+func (a *App) openChatSettingsNow() {
+	chatSettingsOpen = true
+	chatSettingsNotice = ""
+	a.invalidateWindow()
 }
 
 // menuAction 包装菜单项动作：执行后收起菜单并请求重绘。
@@ -169,4 +236,12 @@ func menuItem(c *ui.Context, label string, onClick func()) {
 	if onClick != nil && item.Clicked() {
 		onClick()
 	}
+}
+
+// chatMenuDisabledItem 渲染一级菜单一枚照录禁用的条目（iter-020 M2）：置灰
+// 显式不可用并挂「暂未接入」tooltip，不伪装可用（AGENTS.md #19）。
+func chatMenuDisabledItem(c *ui.Context, item chatMenuItem) {
+	row := ui.ButtonBase(c).Height(28).FillWidth().Radius(6).PaddingX(10).
+		Label(item.label).Disabled(true).Opacity(0.45).Tooltip(item.tooltip)
+	row.Children(func() { ui.Text(c, item.label).FontSize(13).TextColor(pal(c).TextPrimary) })
 }

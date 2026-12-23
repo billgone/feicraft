@@ -77,6 +77,12 @@ type ChatSettingClient interface {
 	PatchChatSetting(ctx context.Context, chatID string, remind bool) (bool, error)
 }
 
+// ChatMuteAtAllClient 是可选的群"@所有人的消息不提示"能力（iter-020 M2，
+// cmd 60 的 IS_MUTE_AT_ALL 变体）；feishu.Client 直接满足，基础 Client 不强制实现。
+type ChatMuteAtAllClient interface {
+	PatchChatMuteAtAll(ctx context.Context, chatID string, mute bool) (bool, error)
+}
+
 // SendTextWithOptionsClient 是可选引用发送能力。
 type SendTextWithOptionsClient interface {
 	SendTextWithOptions(context.Context, string, string, feishu.SendTextOptions) (string, error)
@@ -185,6 +191,9 @@ type ChatEntry struct {
 	Muted      bool
 	Bot        bool
 	AllMembers bool
+	// MuteAtAll 是群"@所有人的消息不提示"开关的列表投影（iter-020 M2）：
+	// 内存派生（chatRecord.muteAtAll，不落库），默认 false，重启不恢复。
+	MuteAtAll bool
 	// PreviewSender 是预览发送者前缀（iter-009 #3，AC-4）；空表示不加前缀
 	// （P2P、系统消息、无发送者）。LastMessage 保持原文，前缀由渲染层拼装。
 	PreviewSender string
@@ -243,6 +252,10 @@ type chatRecord struct {
 	bot        bool
 	allMembers bool
 	muted      bool
+	// muteAtAll 是群"@所有人的消息不提示"开关（iter-020 M2，cmd 60
+	// is_mute_at_all）：内存派生，不落库，会话注册表重置时随项清空，
+	// 重启不恢复（权威恢复依赖后续 cmd 62 会话设置拉取，本轮默认 false）。
+	muteAtAll bool
 	// badgesGen 记录已应用 cmd 64 概要/徽标的 generation（D1 修复）：重启后
 	// 持久化名预填 resolvedNames 时，名字“已解析”不再豁免本轮 cmd 64——
 	// resolveChatNamesBatch 的 pending 判定以“badgesGen >= generation”为准，
@@ -320,11 +333,13 @@ type Controller struct {
 	// 禁止静默兜底（AGENTS.md #19）：解析失败不得伪装成"查不到资料"。
 	profileFailures map[string]bool
 	consuming       map[Client]struct{}
-	// reactionBusy/forwardBusy/muteBusy 按消息或会话 ID 共享单飞；
-	// reactionUpdateMu 串行化落库与提交。muteBusy 是免打扰切换单飞（iter-020 M1）。
+	// reactionBusy/forwardBusy/muteBusy/muteAtAllBusy 按消息或会话 ID 共享
+	// 单飞；reactionUpdateMu 串行化落库与提交。muteBusy 是免打扰切换单飞
+	// （iter-020 M1）；muteAtAllBusy 是"@所有人"免打扰切换单飞（iter-020 M2）。
 	reactionBusy         map[string]bool
 	forwardBusy          map[string]bool
 	muteBusy             map[string]bool
+	muteAtAllBusy        map[string]bool
 	reactionUpdateMu     sync.Mutex
 	selfReactionVersions map[string]int64
 }
@@ -351,6 +366,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		reactionBusy:            map[string]bool{},
 		forwardBusy:             map[string]bool{},
 		muteBusy:                map[string]bool{},
+		muteAtAllBusy:           map[string]bool{},
 		selfReactionVersions:    map[string]int64{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
@@ -509,7 +525,7 @@ func (c *Controller) commitLocked() {
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
 			ChatType: int32(rec.chatType),
-			Bot:      rec.bot, AllMembers: rec.allMembers, Muted: rec.muted,
+			Bot:      rec.bot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
 			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -619,6 +635,7 @@ func (c *Controller) resetChatsLocked() {
 	c.reactionBusy = map[string]bool{}
 	c.forwardBusy = map[string]bool{}
 	c.muteBusy = map[string]bool{}
+	c.muteAtAllBusy = map[string]bool{}
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
 	c.state.SelfAvatarKey = ""
@@ -3875,6 +3892,91 @@ func (c *Controller) ToggleChatMute(ctx context.Context, chatID string) error {
 			c.state.ActionStatus = "已开启提醒"
 		} else {
 			c.state.ActionStatus = "已开启免打扰"
+		}
+		c.commitLocked()
+	}
+	c.mu.Unlock()
+	if !current {
+		return context.Canceled
+	}
+	c.changed()
+	return nil
+}
+
+// toggleChatMuteAtAllRequest 在锁外发起 cmd 60 会话设置请求（iter-020 M2，
+// IS_MUTE_AT_ALL 变体）；能力断言失败按不支持返回错误，不在守卫外悄悄降级。
+func (c *Controller) toggleChatMuteAtAllRequest(ctx context.Context, client Client, chatID string, mute bool) (bool, error) {
+	atAllClient, capable := client.(ChatMuteAtAllClient)
+	if !capable {
+		return false, errors.New("当前客户端不支持@所有人免打扰切换")
+	}
+	return atAllClient.PatchChatMuteAtAll(ctx, chatID, mute)
+}
+
+// ToggleChatMuteAtAll 切换群"@所有人的消息不提示"（iter-020 M2，cmd 60
+// PATCH_CHAT_SETTING 的 IS_MUTE_AT_ALL 变体）：仅群聊（群组/话题群）支持，
+// 非群返回"仅群聊支持"类错误；请求值取目标态 = 当前 rec.muteAtAll 取反
+// （is_mute_at_all 即开关本身，与 M1 的 is_remind 双名语义不同），成功以
+// 响应权威 is_mute_at_all 回写 rec.muteAtAll 并提交列表投影；失败仅 Warn
+// 脱敏日志与中文反馈，不改本地状态（禁静默兜底）。守卫与单飞沿用既有
+// 动作模式：连接可用、会话已登记、muteAtAllBusy 单飞，defer 清理带
+// generation 保护（镜像 muteBusy）。rec.muteAtAll 为内存派生（不落库，
+// 重启不恢复，默认 false；权威恢复依赖后续 cmd 62 会话设置拉取）。
+func (c *Controller) ToggleChatMuteAtAll(ctx context.Context, chatID string) error {
+	chatID = strings.TrimSpace(chatID)
+	c.mu.Lock()
+	client := c.client
+	rec, registered := c.chats[chatID]
+	accountID, generation := c.accountID, c.generation
+	connected := client != nil && client.State() == coremodel.Connected
+	if !connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用，无法切换@所有人免打扰")
+	}
+	if !registered || rec == nil {
+		c.mu.Unlock()
+		return errors.New("请选择已登记的会话，无法切换@所有人免打扰")
+	}
+	if rec.chatType != coremodel.ChatTypeGroup && rec.chatType != coremodel.ChatTypeTopicGroup {
+		c.mu.Unlock()
+		return errors.New("仅群聊支持@所有人的消息不提示")
+	}
+	if c.muteAtAllBusy[chatID] {
+		c.mu.Unlock()
+		return errors.New("@所有人免打扰切换正在处理中，请稍候")
+	}
+	c.muteAtAllBusy[chatID] = true
+	key := "muteAtAll:" + chatID
+	c.state.ActionBusy[key] = true
+	c.state.ActionStatus = "@所有人免打扰切换处理中…"
+	c.mu.Unlock()
+	c.changed()
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.muteAtAllBusy, chatID)
+			delete(c.state.ActionBusy, key)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	mute := !rec.muteAtAll
+	confirmed, err := c.toggleChatMuteAtAllRequest(ctx, client, chatID, mute)
+	if err != nil {
+		c.logger.Warn("@所有人免打扰切换失败", "error", logging.RedactText(err.Error()))
+		c.setActionStatus("@所有人免打扰切换失败，请重试")
+		return errors.New("@所有人免打扰切换失败，请重试")
+	}
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	if current {
+		if rec := c.chats[chatID]; rec != nil {
+			rec.muteAtAll = confirmed
+		}
+		if confirmed {
+			c.state.ActionStatus = "已不提示@所有人的消息"
+		} else {
+			c.state.ActionStatus = "已恢复@所有人的消息提醒"
 		}
 		c.commitLocked()
 	}
