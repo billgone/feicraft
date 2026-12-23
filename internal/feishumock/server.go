@@ -67,6 +67,7 @@ type Server struct {
 	mu         sync.Mutex
 	nativeLn   net.Listener
 	controlLn  net.Listener
+	proxyLn    net.Listener
 	nativeSrv  *http.Server
 	controlSrv *http.Server
 	started    bool
@@ -81,6 +82,12 @@ type Server struct {
 	record        *recorder
 	replay        *replayIndex
 	wsRecorder    *recorder // 与 HTTP 共用 recorder；预留 WS 独立录制位
+
+	// M3d：场景测试支撑（testsupport.go）。
+	commandHooks   map[int32]func(payload []byte) ([]byte, error)
+	commandCapture func(command int32, body []byte)
+	onWSConnect    func()
+	onWSClose      func()
 }
 
 // New 构造 Server（不监听）。offline 为默认；record/passthrough 需要上游
@@ -189,6 +196,10 @@ func (s *Server) Start() error {
 	go func() { _ = s.nativeSrv.ServeTLS(nativeLn, "", "") }()
 	s.controlSrv = &http.Server{Handler: s.controlMux()}
 	go func() { _ = s.controlSrv.Serve(controlLn) }()
+	if err := s.startProxyListener(); err != nil {
+		_ = s.Close()
+		return err
+	}
 	return nil
 }
 
@@ -200,7 +211,7 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.started = false
-	native, control := s.nativeLn, s.controlLn
+	native, control, proxy := s.nativeLn, s.controlLn, s.proxyLn
 	recorder := s.record
 	s.mu.Unlock()
 	if recorder != nil {
@@ -223,6 +234,11 @@ func (s *Server) Close() error {
 			first = err
 		}
 	}
+	if proxy != nil {
+		if err := proxy.Close(); err != nil && !errors.Is(err, net.ErrClosed) && first == nil {
+			first = err
+		}
+	}
 	return first
 }
 
@@ -234,6 +250,16 @@ func (s *Server) NativeAddr() string {
 		return ""
 	}
 	return s.nativeLn.Addr().String()
+}
+
+// ProxyAddr 返回 CONNECT 代理入口地址；未启动为空串。
+func (s *Server) ProxyAddr() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proxyLn == nil {
+		return ""
+	}
+	return s.proxyLn.Addr().String()
 }
 
 // ControlAddr 返回控制面地址；未启动为空串。
@@ -253,7 +279,7 @@ func (s *Server) Profile(stateDir string) serverprofile.Profile {
 		Version:     1,
 		Name:        s.name,
 		NativeHTTPS: s.NativeAddr(),
-		Proxy:       s.NativeAddr(), // CONNECT 代理入口由 M5 独立监听；当前复用原生入口地址占位
+		Proxy:       s.ProxyAddr(),
 		CACertPath:  s.caCertPath(stateDir),
 		StateDir:    stateDir,
 	}
