@@ -104,8 +104,10 @@ func bannerEdgeRegion(banner ui.Rect, left bool) ui.Rect {
 }
 
 // TestCardViewRendersBannerTitleBodyAndButton 蓝卡三段渲染：横幅渐变两端
-// （样式 DarkMode 变体 #4382FF→#2E65D1）、标题白字、卡体 #292929、按钮
-// 描边蓝款（#4382FF，样式色为准）。
+// （官方暗色实测渲染值 #172F61→#162F60——官方对 theme 语义卡不使用下发
+// 声明色，dump DarkMode 变体 #4382FF→#2E65D1 与官方渲染直接冲突，2026-12-23
+// 用户批准改为实测权威）、标题实测色 #8FB4FF、卡体 #292929、按钮描边蓝款
+// （#4C88FF 实测常量）。
 func TestCardViewRendersBannerTitleBodyAndButton(t *testing.T) {
 	tester := renderCardMessages(t, []coremodel.Message{cardMessage("om_card_blue", cardBlueView())})
 	for _, want := range []string{"Clock-out Reminder", "Thank you for your hard work. Don't forget to clock out.", "Clock out"} {
@@ -118,16 +120,16 @@ func TestCardViewRendersBannerTitleBodyAndButton(t *testing.T) {
 		t.Fatalf("横幅未渲染: %v", tester.Texts())
 	}
 	img := tester.Image()
-	start, okStart := parseCardColor("#4382FF")
-	end, okEnd := parseCardColor("#2E65D1")
+	start, okStart := parseCardColor("#172F61")
+	end, okEnd := parseCardColor("#162F60")
 	if !okStart || !okEnd {
-		t.Fatalf("样式色解析失败")
+		t.Fatalf("实测色解析失败")
 	}
 	if n := countPixelsOfColor(img, bannerEdgeRegion(banner, true), start, 30); n < 24 {
-		t.Fatalf("横幅左端应为渐变起始色 #4382FF（像素 = %d）: %+v", n, banner)
+		t.Fatalf("横幅左端应为实测渐变起始色 #172F61（像素 = %d）: %+v", n, banner)
 	}
 	if n := countPixelsOfColor(img, bannerEdgeRegion(banner, false), end, 30); n < 24 {
-		t.Fatalf("横幅右端应为渐变结束色 #2E65D1（像素 = %d）: %+v", n, banner)
+		t.Fatalf("横幅右端应为实测渐变结束色 #162F60（像素 = %d）: %+v", n, banner)
 	}
 	// 卡体底色 #292929（横幅下方正文区）。
 	cardBg, _ := parseCardColor(cardColorBgDark)
@@ -135,14 +137,15 @@ func TestCardViewRendersBannerTitleBodyAndButton(t *testing.T) {
 	if n := countPixelsOfColor(img, bodyRegion, cardBg, 12); n < 24 {
 		t.Fatalf("卡体应为 #292929（像素 = %d）: %+v", n, bodyRegion)
 	}
-	// 标题白字（样式 colorDarkMode #ffffff，16px semibold 文本）。
+	// 标题实测色 #8FB4FF（官方暗色渲染值；dump 声明 TitleColor #ffffff 被
+	// 官方忽略，与横幅同规则）。
 	title, ok := tester.Find("Clock-out Reminder")
 	if !ok {
 		t.Fatalf("标题未渲染: %v", tester.Texts())
 	}
-	white, _ := parseCardColor("#ffffff")
-	if n := countPixelsOfColor(img, title, white, 28); n < 6 {
-		t.Fatalf("标题应为白字（像素 = %d）", n)
+	titleColor, _ := parseCardColor("#8FB4FF")
+	if n := countPixelsOfColor(img, title, titleColor, 28); n < 6 {
+		t.Fatalf("标题应为实测色 #8FB4FF（像素 = %d）", n)
 	}
 	// 按钮描边蓝款 = 款式实测常量 #4C88FF（dump 声明 borderColorDarkMode
 	// #4382FF 与官方实测渲染不符，以实测为准，差异已记录）。
@@ -156,10 +159,10 @@ func TestCardViewRendersBannerTitleBodyAndButton(t *testing.T) {
 	}
 }
 
-// TestCardViewGreenCardNeutralButton 绿卡：横幅渐变 #3BB02E→#339428（样式
-// DarkMode 变体），中性款按钮描边为款式实测常量 #505050、文字随正文令牌
-// #EBEBEB（dump 声明 borderColor #66f0f0f0 与官方实测渲染不符，按钮色以
-// 样式实测为准，差异记录待真机复验）。
+// TestCardViewGreenCardNeutralButton 绿卡：横幅渐变 #173812→#173A12（官方
+// 暗色实测渲染值，同蓝卡规则），标题实测色 #69CC5C，中性款按钮描边为款式
+// 实测常量 #505050、文字随正文令牌 #EBEBEB（dump 声明 borderColor
+// #66f0f0f0 与官方实测渲染不符，按钮色以样式实测为准，差异记录待真机复验）。
 func TestCardViewGreenCardNeutralButton(t *testing.T) {
 	tester := renderCardMessages(t, []coremodel.Message{cardMessage("om_card_green", cardGreenView())})
 	if !tester.HasText("Weekly Report(12/14-12/20)") || !tester.HasText("Here is your weekly attendance report.") {
@@ -170,13 +173,22 @@ func TestCardViewGreenCardNeutralButton(t *testing.T) {
 		t.Fatalf("绿卡横幅未渲染: %v", tester.Texts())
 	}
 	img := tester.Image()
-	start, _ := parseCardColor("#3BB02E")
-	end, _ := parseCardColor("#339428")
+	start, _ := parseCardColor("#173812")
+	end, _ := parseCardColor("#173A12")
 	if n := countPixelsOfColor(img, bannerEdgeRegion(banner, true), start, 30); n < 24 {
-		t.Fatalf("绿卡横幅左端应为 #3BB02E（像素 = %d）", n)
+		t.Fatalf("绿卡横幅左端应为实测 #173812（像素 = %d）", n)
 	}
 	if n := countPixelsOfColor(img, bannerEdgeRegion(banner, false), end, 30); n < 24 {
-		t.Fatalf("绿卡横幅右端应为 #339428（像素 = %d）", n)
+		t.Fatalf("绿卡横幅右端应为实测 #173A12（像素 = %d）", n)
+	}
+	// 绿卡标题实测色 #69CC5C。
+	title, ok := tester.Find("Weekly Report(12/14-12/20)")
+	if !ok {
+		t.Fatalf("绿卡标题未渲染: %v", tester.Texts())
+	}
+	titleColor, _ := parseCardColor("#69CC5C")
+	if n := countPixelsOfColor(img, title, titleColor, 28); n < 6 {
+		t.Fatalf("绿卡标题应为实测色 #69CC5C（像素 = %d）", n)
 	}
 	button, ok := tester.Find("View details")
 	if !ok {
@@ -312,30 +324,83 @@ func TestParseCardColor(t *testing.T) {
 	}
 }
 
-// TestCardBannerColorsFallbackStyleWins banner 颜色解析链：样式色优先
-// （"theme 语义名与显式样式色并存时以样式色为准"）；样式键缺失回 theme
-// 语义回退表（暗色=实测渲染值）；无 theme 也无样式返回 false（横幅退卡体
-// 底色，不发明色值）。
-func TestCardBannerColorsFallbackStyleWins(t *testing.T) {
+// TestCardBannerColorsPriority 横幅颜色解析链（2026-12-23 修订）：暗色已知
+// theme 以官方实测渲染值优先（官方对 theme 语义卡不使用下发声明色——dump
+// DarkMode 变体 #4382FF→#2E65D1 与官方渲染 #172F61→#162F60 直接冲突实证）；
+// 暗色未知 theme 回样式 DarkMode 变体（仅有的协议证据），变体缺失返回
+// false（横幅退卡体底色，不发明色值）；亮色走样式声明色、缺失回亮色表。
+func TestCardBannerColorsPriority(t *testing.T) {
+	// 暗色 + 已知 theme：实测表覆盖样式 DarkMode 变体。
 	card := cardBlueView()
+	measuredStart, _ := parseCardColor("#172F61")
+	measuredEnd, _ := parseCardColor("#162F60")
+	start, end, ok := cardBannerColors(card, true)
+	if !ok || start != measuredStart || end != measuredEnd {
+		t.Fatalf("暗色 blue 应以实测值优先: %+v %+v %v", start, end, ok)
+	}
+	// 暗色 + 未知 theme：样式 DarkMode 变体。
+	card.Header.Theme = "purple"
 	styleStart, _ := parseCardColor("#4382FF")
 	styleEnd, _ := parseCardColor("#2E65D1")
-	start, end, ok := cardBannerColors(card, true)
-	if !ok || start != styleStart || end != styleEnd {
-		t.Fatalf("样式 DarkMode 变体应优先: %+v %+v %v", start, end, ok)
-	}
-	// 样式键缺失：blue 回实测 #172F61→#13254B。
-	card.Header.StartColorDark, card.Header.EndColorDark = "", ""
-	measuredStart, _ := parseCardColor("#172F61")
-	measuredEnd, _ := parseCardColor("#13254B")
 	start, end, ok = cardBannerColors(card, true)
-	if !ok || start != measuredStart || end != measuredEnd {
-		t.Fatalf("blue 缺样式色应回实测值: %+v %+v %v", start, end, ok)
+	if !ok || start != styleStart || end != styleEnd {
+		t.Fatalf("暗色未知 theme 应回样式 DarkMode 变体: %+v %+v %v", start, end, ok)
 	}
-	// 无 theme 也无样式色：false。
-	card.Header.Theme = ""
-	_, _, ok = cardBannerColors(card, true)
-	if ok {
-		t.Fatalf("无 theme 无样式不应发明色值")
+	// 暗色 + 未知 theme + 无样式变体：false。
+	card.Header.StartColorDark, card.Header.EndColorDark = "", ""
+	if _, _, ok = cardBannerColors(card, true); ok {
+		t.Fatalf("暗色未知 theme 无样式不应发明色值")
+	}
+	// 亮色：样式声明色优先。
+	card = cardBlueView()
+	lightStart, _ := parseCardColor("#4e83fd")
+	lightEnd, _ := parseCardColor("#3370ff")
+	start, end, ok = cardBannerColors(card, false)
+	if !ok || start != lightStart || end != lightEnd {
+		t.Fatalf("亮色应回样式声明色: %+v %+v %v", start, end, ok)
+	}
+	// 亮色 + 无样式 + 已知 theme：亮色回退表。
+	card.Header.StartColor, card.Header.EndColor = "", ""
+	start, end, ok = cardBannerColors(card, false)
+	if !ok || start != lightStart || end != lightEnd {
+		t.Fatalf("亮色缺样式应回亮色表: %+v %+v %v", start, end, ok)
+	}
+	// 亮色 + 无样式 + 未知 theme：false。
+	card.Header.Theme = "purple"
+	if _, _, ok = cardBannerColors(card, false); ok {
+		t.Fatalf("亮色未知 theme 无样式不应发明色值")
+	}
+}
+
+// TestCardTitleColorKnownThemeMeasuredInDark 标题色解析链（2026-12-23 修订）：
+// 暗色已知 theme 以官方实测标题色优先（dump 声明 TitleColor #ffffff 与官方
+// 渲染 #8FB4FF 冲突实证）；暗色未知 theme 回样式声明色；亮色样式声明色
+// 优先（无官方明色实测），缺失统一白色。
+func TestCardTitleColorKnownThemeMeasuredInDark(t *testing.T) {
+	blue := cardBlueView()
+	blueTitle, _ := parseCardColor("#8FB4FF")
+	if got := cardTitleColor(blue, true); got != blueTitle {
+		t.Fatalf("暗色 blue 标题应为实测 #8FB4FF: %+v", got)
+	}
+	green := cardGreenView()
+	greenTitle, _ := parseCardColor("#69CC5C")
+	if got := cardTitleColor(green, true); got != greenTitle {
+		t.Fatalf("暗色 green 标题应为实测 #69CC5C: %+v", got)
+	}
+	// 暗色未知 theme：样式声明色（#ffffff）。
+	unknown := cardBlueView()
+	unknown.Header.Theme = "purple"
+	white := ui.Color{R: 255, G: 255, B: 255, A: 255}
+	if got := cardTitleColor(unknown, true); got != white {
+		t.Fatalf("暗色未知 theme 标题应回样式声明色: %+v", got)
+	}
+	// 亮色：样式声明色优先。
+	if got := cardTitleColor(cardBlueView(), false); got != white {
+		t.Fatalf("亮色标题应回样式声明色: %+v", got)
+	}
+	// 暗色未知 theme 无样式：统一白色。
+	unknown.Header.TitleColor = ""
+	if got := cardTitleColor(unknown, true); got != white {
+		t.Fatalf("无样式标题应统一白色: %+v", got)
 	}
 }

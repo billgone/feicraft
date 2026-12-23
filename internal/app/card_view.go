@@ -4,13 +4,12 @@ package app
 //
 // 式样数值以 docs/research/official-card-system-style.md 实测为准（样式
 // 权威）；卡片颜色常量按迭代 016 决策放本文件（theme.go 被并行会话占用，
-// 禁止修改）。颜色解析链遵循"theme 语义名与显式样式色并存时以样式色为准"：
-// 卡片 style map 的显式色优先，缺失回 theme 语义回退表，再缺失按确定性
-// 降态（横幅退卡体底色），不发明色值。已知保真差异（记录待真机复验）：
-// 官方暗色渲染会把声明色再压暗（实测横幅 #172F61→#13254B，而声明
-// DarkMode 变体为 #4382FF→#2E65D1），本实现按任务决策采用声明 DarkMode
-// 变体；按钮几何同理（声明 height 40/radius 24/padding 36，实测渲染
-// 高 32/圆角 5/水平内边距 13-15，以实测为准）。
+// 禁止修改）。颜色解析链：暗色已知 theme（blue/green）以官方实测渲染值
+// 为权威——官方对 theme 语义卡不使用下发声明色（dump DarkMode 变体与官方
+// 像素实测直接冲突，2026-12-23 用户批准修订，原决策"暗色用声明 DarkMode
+// 变体"作废）；暗色未知 theme 与亮色无实测，走样式声明色链，不发明色值。
+// 按钮几何/颜色全按实测（声明 height 40/radius 24/padding 36 与实测渲染
+// 高 32/圆角 5/水平内边距 13-15 不符，以实测为准）。
 
 import (
 	"net/url"
@@ -68,11 +67,14 @@ const (
 	cardTitleWeight   = 600
 )
 
-// cardThemeBannerDark 是 theme 语义名的横幅渐变回退（暗色，官方式样实测
-// 渲染值：蓝卡基 #13254B 渐变端 #172F61/#162F60 取两端、绿卡渐变端
-// #173812/#173A12）。样式键缺失时使用。
+// cardThemeBannerDark 是 theme 语义名的横幅渐变实测表（暗色）：官方对
+// theme 语义卡不使用下发声明色——dump DarkMode 变体（蓝 #4382FF→#2E65D1）
+// 与官方实测渲染（#172F61→#162F60，research/official-card-system-style.md
+// 像素测量）直接冲突实证，官方按自有设计令牌渲染（2026-12-23 用户批准实测
+// 权威）。蓝卡官方渐变三段 #172F61→#13254B→#162F60 取两端（#13254B 是中位
+// 基色）；绿卡渐变端 #173812/#173A12。
 var cardThemeBannerDark = map[string][2]string{
-	"blue":  {"#172F61", "#13254B"},
+	"blue":  {"#172F61", "#162F60"},
 	"green": {"#173812", "#173A12"},
 }
 
@@ -131,30 +133,37 @@ func parseCardColor(hex string) (ui.Color, bool) {
 	return parse(h)
 }
 
-// cardBannerColors 返回横幅渐变两端色（start→end）：dark 主题用 DarkMode
-// 样式变体、亮色用亮色样式；样式键缺失回 theme 语义回退表（dark=实测
-// 渲染值，light=dump 声明值）；theme 与样式均缺失返回 false，横幅退卡体
-// 底色（确定性降态，不发明色值）。
+// cardBannerColors 返回横幅渐变两端色（start→end）。暗色已知 theme 以官方
+// 实测渲染值优先（官方不使用下发声明色，见 cardThemeBannerDark 注释），
+// 未知 theme 回样式 DarkMode 变体（仅有的协议证据），变体缺失返回 false
+// （横幅退卡体底色，确定性降态不发明色值）。亮色无官方实测，走样式声明
+// 亮色、缺失回亮色回退表（dump 声明值）。
 func cardBannerColors(card *coremodel.CardView, dark bool) (ui.Color, ui.Color, bool) {
 	header := card.Header
-	startHex, endHex := header.StartColor, header.EndColor
+	theme := strings.ToLower(strings.TrimSpace(header.Theme))
 	if dark {
-		// 暗色主题只认 DarkMode 样式变体（任务决策"暗色主题用 DarkMode
-		// 变体"）；变体缺失不落亮色值（暗底上亮色横幅与官方形态不符），
-		// 回 theme 语义回退表（实测值）。
-		startHex, endHex = header.StartColorDark, header.EndColorDark
-	}
-	if start, ok := parseCardColor(startHex); ok {
-		if end, okEnd := parseCardColor(endHex); okEnd {
+		if pair, ok := cardThemeBannerDark[theme]; ok {
+			start, okStart := parseCardColor(pair[0])
+			end, okEnd := parseCardColor(pair[1])
+			if okStart && okEnd {
+				return start, end, true
+			}
+		}
+		// 未知 theme：只认 DarkMode 样式变体；变体缺失不落亮色值（暗底上
+		// 亮色横幅与官方形态不符）。
+		start, okStart := parseCardColor(header.StartColorDark)
+		end, okEnd := parseCardColor(header.EndColorDark)
+		if okStart && okEnd {
 			return start, end, true
 		}
+		return ui.Color{}, ui.Color{}, false
 	}
-	theme := strings.ToLower(strings.TrimSpace(header.Theme))
-	table := cardThemeBannerLight
-	if dark {
-		table = cardThemeBannerDark
+	start, okStart := parseCardColor(header.StartColor)
+	end, okEnd := parseCardColor(header.EndColor)
+	if okStart && okEnd {
+		return start, end, true
 	}
-	if pair, ok := table[theme]; ok {
+	if pair, ok := cardThemeBannerLight[theme]; ok {
 		start, okStart := parseCardColor(pair[0])
 		end, okEnd := parseCardColor(pair[1])
 		if okStart && okEnd {
@@ -164,13 +173,12 @@ func cardBannerColors(card *coremodel.CardView, dark bool) (ui.Color, ui.Color, 
 	return ui.Color{}, ui.Color{}, false
 }
 
-// cardTitleColor 返回横幅标题色：样式 color 优先（"以样式色为准"；实证
-// colorDarkMode 与之同值），缺失回 theme 语义回退（dark=实测值，light=
-// 白色），仍缺失统一白色（横幅有底色时白字可读）。
+// cardTitleColor 返回横幅标题色。暗色已知 theme 以官方实测标题色优先
+// （dump 声明 TitleColor=#ffffff 与官方渲染 #8FB4FF 直接冲突实证，同横幅
+// 规则）；暗色未知 theme 回样式声明色；亮色无官方实测，样式声明色优先。
+// 仍缺失统一白色（横幅有底色时白字可读）。
 func cardTitleColor(card *coremodel.CardView, dark bool) ui.Color {
-	if color, ok := parseCardColor(card.Header.TitleColor); ok {
-		return color
-	}
+	white := ui.Color{R: 255, G: 255, B: 255, A: 255}
 	theme := strings.ToLower(strings.TrimSpace(card.Header.Theme))
 	if dark {
 		if hex, ok := cardThemeTitleDark[theme]; ok {
@@ -178,9 +186,15 @@ func cardTitleColor(card *coremodel.CardView, dark bool) ui.Color {
 				return color
 			}
 		}
-		return ui.Color{R: 255, G: 255, B: 255, A: 255}
+		if color, ok := parseCardColor(card.Header.TitleColor); ok {
+			return color
+		}
+		return white
 	}
-	return ui.Color{R: 255, G: 255, B: 255, A: 255}
+	if color, ok := parseCardColor(card.Header.TitleColor); ok {
+		return color
+	}
+	return white
 }
 
 // cardThemeDark 判定当前帧主题为深色（与 paletteFor 同判据：nil 视为浅色）。
