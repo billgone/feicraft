@@ -53,11 +53,11 @@ func isBrandBlue(r, g, b, a uint8) bool {
 }
 
 func isSkyBlue(r, g, b, a uint8) bool {
-	return b >= 235 && g >= 170 && g <= 240 && r >= 110 && r <= 200 && a >= 180
+	return b >= 235 && g >= 160 && g <= 215 && r >= 90 && r <= 170 && a >= 180
 }
 
 func isGrassGreen(r, g, b, a uint8) bool {
-	return g >= 200 && b >= 170 && b <= 235 && r <= 150 && a >= 180
+	return g >= 180 && b >= 150 && r <= 50 && a >= 180
 }
 
 func isBirdDark(r, g, b, a uint8) bool {

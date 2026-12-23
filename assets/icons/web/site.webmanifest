@@ -3,7 +3,7 @@
   "short_name": "FeiCraft",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#9BD0FF",
+  "background_color": "#7FB8FF",
   "theme_color": "#3370FF",
   "icons": [
     {
