@@ -22,11 +22,11 @@ import (
 
 // CA 是 Mock 的证书签发机构：为任一官方主机名按需签发叶证书。
 type CA struct {
-	mu      sync.Mutex
-	cert    *x509.Certificate
-	key     *ecdsa.PrivateKey
-	leaves  map[string]tls.Certificate
-	serial  int64
+	mu     sync.Mutex
+	cert   *x509.Certificate
+	key    *ecdsa.PrivateKey
+	leaves map[string]tls.Certificate
+	serial int64
 }
 
 // NewCA 生成自签 CA。
@@ -115,4 +115,9 @@ func normalizeHost(host string) string {
 	host = trimLower(host)
 	host = trimSuffixDot(host)
 	return host
+}
+
+// CertificateFor 导出按主机签发叶证书（诊断与测试支撑）。
+func (s *Server) CertificateFor(host string) (tls.Certificate, error) {
+	return s.ca.CertificateFor(host)
 }

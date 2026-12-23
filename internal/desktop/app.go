@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -100,12 +101,18 @@ func New(opts Options) (*App, error) {
 		}
 	}
 	var redirection netenv.Redirection
+	var acceptCertificate func(host string, der []byte) bool
 	if profile.Active() {
 		var err error
 		redirection, err = netenv.NewRedirection(profile)
 		if err != nil {
 			return nil, fmt.Errorf("初始化 Mock 传输失败: %w", err)
 		}
+		acceptCertificate, err = netenv.VerifyMockCertificate(profile)
+		if err != nil {
+			return nil, fmt.Errorf("初始化 Mock WebView 证书策略失败: %w", err)
+		}
+		configureWebViewProxyForMock(profile.Proxy)
 	}
 	mygo.App.SetName(app.AppName)
 	mygo.App.SetVersion(app.Version)
@@ -257,6 +264,8 @@ func New(opts Options) (*App, error) {
 		Modules: func(session coremodel.SessionData) (*webview.Manager, error) {
 			return app.NewWebViewManager(shell.NativeWindow(), app.WebViewManagerOptions{
 				Roots: webview.DefaultRoots(opts.Region), Region: opts.Region, SessionData: &session,
+				SessionSuffix:     webviewSessionSuffix(profile),
+				AcceptCertificate: acceptCertificate,
 			})
 		},
 	}
@@ -686,4 +695,29 @@ func (d desktopMediaDownloader) DownloadMedia(ctx context.Context, metadata *fei
 		return nil, err
 	}
 	return client.DownloadMedia(ctx, metadata, limit)
+}
+
+
+// webviewSessionSuffix 返回 WebView 独立会话名后缀（Profile 状态隔离）。
+func webviewSessionSuffix(profile serverprofile.Profile) string {
+	if !profile.Active() {
+		return ""
+	}
+	return profile.Name
+}
+
+// configureWebViewProxyForMock 在 Windows WebView2 创建前注入进程级代理
+// （进程内环境变量，不改系统代理）；已设置时保持现状。非 Windows 平台的
+// WebView 代理属于受控测试环境配置（见 feishu-mock 规范 §5）。
+func configureWebViewProxyForMock(proxyAddr string) {
+	if proxyAddr == "" {
+		return
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+	if strings.TrimSpace(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")) != "" {
+		return
+	}
+	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--proxy-server=http://"+proxyAddr)
 }

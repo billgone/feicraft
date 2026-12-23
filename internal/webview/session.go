@@ -26,11 +26,16 @@ type SessionAdapter struct {
 	clear  func(mygo.SiteData) error
 }
 
-// NewSessionAdapter 创建与默认会话隔离的持久化命名会话。
-func NewSessionAdapter(region auth.Region) *SessionAdapter {
+// NewSessionAdapter 创建与默认会话隔离的持久化命名会话。sessionSuffix 非空
+// 时追加到会话名（Mock Profile 状态隔离，迭代 021）：Mock 登录的 WebView
+// cookie/storage 与真实会话互不可见。
+func NewSessionAdapter(region auth.Region, sessionSuffix ...string) *SessionAdapter {
 	name := "feicraft-complex-feishu"
 	if region.Name == "lark" {
 		name = "feicraft-complex-lark"
+	}
+	if len(sessionSuffix) > 0 && sessionSuffix[0] != "" {
+		name += "." + sessionSuffix[0]
 	}
 	s := mygo.NewSession(name)
 	a := &SessionAdapter{native: s}

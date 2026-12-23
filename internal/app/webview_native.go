@@ -18,6 +18,11 @@ type WebViewManagerOptions struct {
 	SessionData  *model.SessionData
 	OpenExternal func(string) error
 	Available    func() bool
+	// SessionSuffix 追加到独立 WebView 会话名（Mock Profile 状态隔离，迭代 021）。
+	SessionSuffix string
+	// AcceptCertificate 是 Mock MITM 证书错误策略（nil 时维持默认失败）。
+	// 仅在 Profile 激活时注入，只放行 Mock CA 签发且登记域内的证书。
+	AcceptCertificate func(host string, der []byte) bool
 }
 
 // NewWebViewManager 为指定原生窗口创建惰性管理器，不自动启用模块。
@@ -32,8 +37,8 @@ func NewWebViewManager(window *mygo.Window, opts WebViewManagerOptions) (*webvie
 	if opts.Roots == nil {
 		return nil, fmt.Errorf("WebView 模块入口尚未登记")
 	}
-	session := webview.NewSessionAdapter(region)
-	factory := &nativeWebViewFactory{window: window, session: session.NativeSession()}
+	session := webview.NewSessionAdapter(region, opts.SessionSuffix)
+	factory := &nativeWebViewFactory{window: window, session: session.NativeSession(), acceptCertificate: opts.AcceptCertificate}
 	available := opts.Available
 	if available == nil {
 		available = func() bool { return window != nil && mygo.WebViewAvailable() }
@@ -60,8 +65,9 @@ func NewWebViewManager(window *mygo.Window, opts WebViewManagerOptions) (*webvie
 }
 
 type nativeWebViewFactory struct {
-	window  *mygo.Window
-	session *mygo.Session
+	window            *mygo.Window
+	session           *mygo.Session
+	acceptCertificate func(host string, der []byte) bool
 }
 
 func (f *nativeWebViewFactory) Available() bool { return f.window != nil && mygo.WebViewAvailable() }
@@ -77,6 +83,13 @@ func (f *nativeWebViewFactory) Create(_ any, spec webview.Spec) (webview.Page, e
 	})
 	if err != nil {
 		return nil, err
+	}
+	if f.acceptCertificate != nil {
+		// Mock MITM 证书策略：只放行 Profile CA 签发且登记域内的证书。
+		acceptCertificate := f.acceptCertificate
+		native.Page().SetCertificateErrorHandler(func(e mygo.CertificateError) bool {
+			return acceptCertificate(e.Host, e.Certificate)
+		})
 	}
 	return &nativeWebViewPage{native: native}, nil
 }
