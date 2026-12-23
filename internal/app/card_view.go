@@ -288,8 +288,15 @@ func (s *messageListState) cardActionButton(c *ui.Context, action coremodel.Card
 	label := strings.TrimSpace(action.Label)
 	if label == "" {
 		// label 不在卡片数据：按 open_url 主机名显示（缺失已在解码侧经
-		// CardProjectionAnomaly 上报，此处不猜测其他文案）。
-		label = cardURLHost(action.URL)
+		// CardProjectionAnomaly 上报，此处不猜测其他文案）。主机名也为空
+		// 时无任何可显示内容——不渲染空按钮（与 mentionChip 空文本段不
+		// 渲染同口径；真机样本外形态实证：一卡 25 个无 label action 渲染
+		// 成一排空描边框）。
+		if host := cardURLHost(action.URL); host != "" {
+			label = host
+		} else {
+			return
+		}
 	}
 	openable := cardURLOpenable(action.URL)
 	primary := strings.EqualFold(strings.TrimSpace(action.Mode), "primary")

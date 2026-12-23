@@ -266,6 +266,25 @@ func TestCardButtonLabelMissingShowsURLHost(t *testing.T) {
 	}
 }
 
+// TestCardButtonEmptyLabelAndHostNotRendered label 与 URL 主机名均为空的
+// action 不渲染空按钮（真机样本外形态实证：日历助手一卡 25 个无 label
+// action 渲染成一排空描边框；异常已由解码侧 CardProjectionAnomaly 上报，
+// 错误态日志可见，与 mentionChip 空文本段不渲染同口径）。
+func TestCardButtonEmptyLabelAndHostNotRendered(t *testing.T) {
+	card := cardBlueView()
+	card.Actions = []coremodel.CardAction{
+		{Method: "OPEN_URL", URL: "", Label: "", Mode: "primary"},
+		{Method: "OPEN_URL", URL: "https://applink.feishu.cn/x", Label: "Valid", Mode: "primary"},
+	}
+	tester := renderCardMessages(t, []coremodel.Message{cardMessage("om_card_emptyact", card)})
+	if !tester.HasText("Valid") {
+		t.Fatalf("正常按钮应渲染: %v", tester.Texts())
+	}
+	if tester.HasText("applink.feishu.cn") {
+		t.Fatalf("空 label 且无主机名的按钮不应渲染: %v", tester.Texts())
+	}
+}
+
 // TestCardViewFallsBackToPlaceholderWhenCardMissing Card 投影缺失（解码失败
 // 回退/旧数据）保持 "[卡片]" 文本气泡既有行为，不渲染三段卡片。
 func TestCardViewFallsBackToPlaceholderWhenCardMissing(t *testing.T) {
