@@ -140,7 +140,9 @@ func TestContactsModulesPaginationAndErrors(t *testing.T) {
 	service.mu.Lock()
 	service.processErr = errors.New("申请处理失败")
 	service.mu.Unlock()
-	pane.processApplication(contacts.ContactApplication{ID: "app_1", UserID: "ou_1"}, contacts.ApplicationAgreed)
+	if err := tester.Click("同意"); err != nil {
+		t.Fatal(err)
+	}
 	waitContactsPane(t, tester, func() bool { return tester.HasText("处理失败：申请处理失败") })
 }
 

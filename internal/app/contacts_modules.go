@@ -285,7 +285,7 @@ func (p *ContactsPane) viewModuleBody(c *ui.Context, kind contacts.EntryKind) {
 			ui.Scroll(c).Grow(1).FillHeight().Children(func() {
 				ui.Column(c).FillWidth().Gap(6).Children(func() {
 					for _, application := range applications {
-						contactsApplicationRow(c, application)
+						p.contactsApplicationRow(c, application)
 					}
 				})
 			})
@@ -428,7 +428,7 @@ func (p *ContactsPane) contactsPersonRow(c *ui.Context, person contacts.Person) 
 	}
 }
 
-func contactsApplicationRow(c *ui.Context, application contacts.ContactApplication) {
+func (p *ContactsPane) contactsApplicationRow(c *ui.Context, application contacts.ContactApplication) {
 	theme := pal(c)
 	ui.Row(c).FillWidth().Height(64).Padding(8, 10).Gap(10).AlignItems(ui.Center).Background(theme.BgBubble).Radius(8).Children(func() {
 		avatarBox(c, application.Name, 32, true)
@@ -438,8 +438,8 @@ func contactsApplicationRow(c *ui.Context, application contacts.ContactApplicati
 				ui.Text(c, application.Message).FontSize(12).TextColor(theme.TextMuted).SingleLine()
 			}
 		})
-		ui.Button(c, "同意")
-		ui.Button(c, "删除记录")
+		contactsFormButton(c, "同意", false, func() { p.processApplication(application, contacts.ApplicationAgreed) })
+		contactsFormButton(c, "删除记录", false, func() { p.processApplication(application, contacts.ApplicationDeleted) })
 	})
 }
 
