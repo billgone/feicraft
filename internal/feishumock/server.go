@@ -4,6 +4,7 @@ package feishumock
 // 全部主机证书由内置 CA 按 SNI 动态签发；另有独立 loopback 控制面。
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -57,6 +58,7 @@ type Server struct {
 	nativeSrv  *http.Server
 	controlSrv *http.Server
 	started    bool
+	ws         *wsHub
 }
 
 // New 构造 Server（不监听）。当前仅支持 offline 模式。
@@ -81,7 +83,7 @@ func New(opts Options) (*Server, error) {
 	}
 	s := &Server{
 		ca: ca, mode: opts.Mode, name: name, now: now,
-		route: newRouteTable(), journ: newJournal(2048),
+		route: newRouteTable(), journ: newJournal(2048), ws: newWSHub(),
 	}
 	s.state = newScenario(now)
 	s.installRoutes()
@@ -92,6 +94,8 @@ func New(opts Options) (*Server, error) {
 // installRoutes 注册全部官方主机路由；各面handler分文件实现。
 func (s *Server) installRoutes() {
 	s.installAuthRoutes()
+	s.installGatewayRoutes()
+	s.installWSRoutes()
 }
 
 // installControlRoutes 预留控制面路由安装点（controlMux 已内联注册）。
@@ -341,12 +345,14 @@ func (s *Server) journaledHandler(next http.Handler) http.Handler {
 		s.journ.add(JournalEntry{
 			Kind: KindHTTP, Dir: "in",
 			Host: requestHost(r), Path: r.URL.Path,
-			Status: rec.status, Bytes: rec.bytes,
+			Command: r.Header.Get("X-Command"),
+			Status:  rec.status, Bytes: rec.bytes,
 		})
 	})
 }
 
-// statusRecorder 捕获响应状态与字节数。
+// statusRecorder 捕获响应状态与字节数；必须转发 Hijacker/Flusher，
+// 否则 WS 升级（gorilla Hijack）与流式响应会失败。
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
@@ -364,4 +370,18 @@ func (r *statusRecorder) Write(p []byte) (int, error) {
 	n, err := r.ResponseWriter.Write(p)
 	r.bytes += n
 	return n, err
+}
+
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := r.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("feishumock: 底层连接不支持 Hijack")
+	}
+	return h.Hijack()
 }

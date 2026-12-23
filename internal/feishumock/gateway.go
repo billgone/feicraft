@@ -1,0 +1,116 @@
+package feishumock
+
+// HTTP 网关：POST /im/gateway/，请求/响应均为裸 improto.Packet（无 Frame）。
+// 按 X-Command 分派到命令处理器；未注册命令显式失败（禁静默兜底）。
+// 真机语义：响应不回显请求命令，Packet.status==0 为成功判据
+// （docs/research/feishu-gateway-protocol.md §1.3、pb-desc-arbitration.md）。
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/qiangyt/FeiCraft/internal/proto"
+	goproto "google.golang.org/protobuf/proto"
+)
+
+const maxGatewayBodyBytes = 8 << 20
+
+func (s *Server) installGatewayRoutes() {
+	for _, domain := range []string{"feishu.cn", "larksuite.com"} {
+		s.route.add("internal-api-lark-api."+domain, "/im/gateway/", http.MethodPost, s.handleGateway)
+	}
+}
+
+// commandHandler 处理单个网关命令：入参请求 Packet 的 payload，返回响应消息。
+type commandHandler func(s *Server, req *proto.Packet) (goproto.Message, error)
+
+// handleGateway 收包 → 分派 → 回包。
+func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayBodyBytes))
+	if err != nil {
+		http.Error(w, "feishumock: 读取网关请求失败", http.StatusBadRequest)
+		return
+	}
+	packet, err := proto.ParsePacket(body)
+	if err != nil {
+		http.Error(w, "feishumock: 非法 Packet", http.StatusBadRequest)
+		return
+	}
+	handler, ok := gatewayCommands[packet.Command]
+	if !ok {
+		s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+			Command: fmt.Sprint(packet.Command), Unmatched: "未注册命令"})
+		http.Error(w, fmt.Sprintf("feishumock: 未注册网关命令 %d", packet.Command), http.StatusBadRequest)
+		return
+	}
+	respMessage, err := handler(s, &packet)
+	if err != nil {
+		s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+			Command: fmt.Sprint(packet.Command), Unmatched: err.Error()})
+		http.Error(w, fmt.Sprintf("feishumock: 命令 %d 处理失败: %v", packet.Command, err), http.StatusBadRequest)
+		return
+	}
+	payload, err := goproto.Marshal(respMessage)
+	if err != nil {
+		http.Error(w, "feishumock: 编码响应失败", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-protobuf")
+	_, _ = w.Write(proto.MarshalPacket(proto.Packet{
+		PayloadType: proto.PayloadPB,
+		Command:     packet.Command,
+		Status:      0,
+		Payload:     payload,
+	}))
+}
+
+// 网关命令号（proto 包未命名的沿用生产常量字面量；依据
+// docs/research/feishu-gateway-protocol.md §3 与 internal/feishu 各文件）。
+const (
+	cmdDeleteMessage      int32 = 9
+	cmdPutChat            int32 = 13
+	cmdPutReadMessages    int32 = 40
+	cmdPullPositions      int32 = 43
+	cmdPullChatters       int32 = 46
+	cmdPutTransmit        int32 = 51
+	cmdPutMergeForward    int32 = 1201
+	cmdPatchChatSetting   int32 = 60
+	cmdPullChattersResign int32 = 71
+	cmdPullFeedCards      int32 = 1000
+)
+
+// gatewayCommands 是网关命令注册表（M3b IM 核心；联系人/日历由 M3c 扩展）。
+var gatewayCommands = map[int32]commandHandler{
+	proto.CommandPutMessage:        (*Server).cmdPutMessage,
+	proto.CommandPullMessagesByIds: (*Server).cmdPullMessagesByIds,
+	cmdDeleteMessage:               (*Server).cmdDeleteMessage,
+	cmdPutChat:                     (*Server).cmdPutChat,
+	proto.CommandPullReactions:     (*Server).cmdPullReactions,
+	proto.CommandPutReaction:       (*Server).cmdPutReaction,
+	proto.CommandDeleteReaction:    (*Server).cmdDeleteReaction,
+	cmdPutReadMessages:             (*Server).cmdMarkRead,
+	cmdPullPositions:               (*Server).cmdPullByPositions,
+	cmdPullChatters:                (*Server).cmdPullChatters,
+	cmdPutTransmit:                 (*Server).cmdPutTransmit,
+	cmdPatchChatSetting:            (*Server).cmdPatchChatSetting,
+	proto.CommandPullChatsByIds:    (*Server).cmdPullChats,
+	cmdPullChattersResign:          (*Server).cmdPullChattersResignStatus,
+	cmdPullFeedCards:               (*Server).cmdPullFeedCards,
+	proto.CommandPullPacketsBySids: (*Server).cmdPullPacketsBySids,
+}
+
+// requireChat 校验会话存在；缺失按显式错误返回（禁静默兜底）。
+func (s *Server) requireChat(chatID string) (*chat, error) {
+	if chatID == "" {
+		return nil, errors.New("chat_id 为空")
+	}
+	s.state.im.mu.Lock()
+	defer s.state.im.mu.Unlock()
+	c, ok := s.state.im.chats[chatID]
+	if !ok {
+		return nil, fmt.Errorf("会话不存在: %s", chatID)
+	}
+	return c, nil
+}

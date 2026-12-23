@@ -77,18 +77,21 @@ type scenario struct {
 	sessionCookie string
 	deviceCookie  string
 	csrfCookie    string
+
+	im *imState
 }
 
 func newScenario(now func() time.Time) *scenario {
 	return &scenario{
 		now: now,
 		self: user{
-			ID:   "ou_mock_self",
+			ID:   selfUserID,
 			Name: "Mock 用户",
 		},
 		sessionCookie: "mock-session-cookie",
 		deviceCookie:  "mock-device-id",
 		csrfCookie:    "mock-csrf-token",
+		im:            newIMState(),
 	}
 }
 
@@ -96,4 +99,5 @@ func (s *scenario) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.qr = qrFlow{}
+	s.im.reset()
 }
