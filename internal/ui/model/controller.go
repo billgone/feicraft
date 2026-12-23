@@ -2571,27 +2571,39 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 const maxMentionBackfillBatch = 50
 
 // mentionBackfillCandidatesLocked 收集会话窗口内的重拉候选：提及回填（迭代
-// 014 M4a）与系统消息占位回填（迭代 015）。提及候选=文本型（Kind 为空或
-// text/post——AT 元素只存在于文本/富文本正文，协议事实）且文本含 "@" 且
-// Mentions 为空；协议上 AT 元素的显示文本必以 "@" 开头，无 "@" 文本不可能
-// 有 mention——这是推导不是兜底。系统候选=文本恰好是"[系统消息]"占位且
-// Kind 非 system（015 解码前 SYSTEM 消息以该占位入库，真机库实证）；服务端
-// 重拉后按 015 投影更新。候选排除 mentionBackfillAttempts 已尝试项，上限
-// 50 条。调用方必须持有 c.mu。
+// 014 M4a）、系统消息占位回填（迭代 015）、卡片占位回填（迭代 016）。提及
+// 候选=文本型（Kind 为空或 text/post——AT 元素只存在于文本/富文本正文，协
+// 议事实）且文本含 "@" 且 Mentions 为空；协议上 AT 元素的显示文本必以 "@"
+// 开头，无 "@" 文本不可能有 mention——这是推导不是兜底。系统候选=文本恰好
+// 是"[系统消息]"占位且 Kind 非 system（015 解码前 SYSTEM 消息以该占位入库，
+// 真机库实证）。卡片候选=文本恰好是"[卡片]"且无 Card 投影（016 解码前
+// CARD 消息以该占位入库，真机库实证；016 后正常投影行 Text 同为该占位，
+// 故必须叠加 Card==nil 判定；解码失败回退行 Kind 已是 card 且 Card 空，
+// 保留候选资格以在解码器修复后经重拉重建投影）。候选排除
+// mentionBackfillAttempts 已尝试项，上限 50 条。调用方必须持有 c.mu。
 func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremodel.Message {
 	candidates := make([]coremodel.Message, 0, maxMentionBackfillBatch)
 	for i := range rec.log {
 		message := rec.log[i]
+		key := rec.chatID + "/" + message.ID
+		if _, attempted := c.mentionBackfillAttempts[key]; attempted {
+			continue
+		}
+		// 卡片候选须在 Kind 守卫前判定：解码失败回退行的 Kind 已是 card，
+		// 会被下方守卫跳过（迭代 016）。
+		if message.Text == legacyCardPlaceholderText && message.Card == nil {
+			candidates = append(candidates, message)
+			if len(candidates) >= maxMentionBackfillBatch {
+				break
+			}
+			continue
+		}
 		if message.Kind != coremodel.MessageKind("") && message.Kind != coremodel.MessageKindText && message.Kind != coremodel.MessageKindPost {
 			continue
 		}
 		// 015 前入库的 SYSTEM 消息占位行：占位文本 + 空 Kind（真机库实证形态）。
 		systemPlaceholder := message.Text == legacySystemPlaceholderText && message.Kind != coremodel.MessageKindSystem
 		if (!strings.Contains(message.Text, "@") || len(message.Mentions) != 0) && !systemPlaceholder {
-			continue
-		}
-		key := rec.chatID + "/" + message.ID
-		if _, attempted := c.mentionBackfillAttempts[key]; attempted {
 			continue
 		}
 		candidates = append(candidates, message)
@@ -2605,6 +2617,10 @@ func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremode
 // legacySystemPlaceholderText 是 015 解码前 SYSTEM 消息的入库占位文本
 // （真机库实证 23 条 text_summary='[系统消息]'、content_json 无 kind）。
 const legacySystemPlaceholderText = "[系统消息]"
+
+// legacyCardPlaceholderText 是 016 解码前 CARD 消息的入库占位文本（真机库
+// 实证）；016 后正常投影行 Text 同为该值，候选判定必须叠加 Card==nil。
+const legacyCardPlaceholderText = "[卡片]"
 
 // mergeMentionBackfillMessage 以服务端投影为事实源合并内存行（M4a）：Text/
 // Mentions/Position/Status/RootID 等服务端解码字段取回拉结果；reactions 三
@@ -2626,6 +2642,15 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 	}
 	merged.ImageKey, merged.ImageURL, merged.FileName = local.ImageKey, local.ImageURL, local.FileName
 	merged.FileSize, merged.FileMIME, merged.Duration, merged.CardSummary = local.FileSize, local.FileMIME, local.Duration, local.CardSummary
+	// 卡片占位行回填（迭代 016）：服务端投影重建 CardView 时采纳服务端
+	// Kind 与 CardSummary（Card 本体经 merged := server 基座携带），置于
+	// 媒体保留行之后（CardSummary 是卡片的服务端投影，非本地较新快照）；
+	// 仅在投影真正到达时采纳——重拉解码再失败则保持旧行形态（占位气泡
+	// 可见，错误态不被掩盖）。
+	if server.Kind == coremodel.MessageKindCard && server.Card != nil {
+		merged.Kind = server.Kind
+		merged.CardSummary = server.CardSummary
+	}
 	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
 	if profile, ok := c.resolvedProfiles[merged.SenderID]; ok {
 		if name := strings.TrimSpace(profile.Name); name != "" {
