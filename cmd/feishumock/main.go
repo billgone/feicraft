@@ -120,5 +120,11 @@ func parseArgs(args []string, stderr io.Writer) (*runOptions, error) {
 	if err := options.stateAbs(); err != nil {
 		return nil, err
 	}
+	// 显式校验模式（AGENTS.md #19：禁止静默兜底回落 offline）。
+	switch options.mode {
+	case "offline", "record", "passthrough", "replay":
+	default:
+		return nil, fmt.Errorf("未知模式 %q（可选 offline/record/passthrough/replay）", options.mode)
+	}
 	return options, nil
 }

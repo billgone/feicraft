@@ -40,6 +40,10 @@ DEFAULT_ALLOW_FILES = (
     # internal/app/webview_native.go：纯 mygo.Window/WebView 原生委托胶水，
     # 需真实窗口与 Chromium 才能执行且无注入 seam，headless 不可测（主控已批准）。
     "internal/app/webview_native.go",
+    # internal/desktop/app.go：生产装配 + 原生平台胶水（原生登录窗口、OS 凭据
+    # 库、MyGo 事件循环 Run）；客户端委托薄层由 internal/app 与 internal/ui/model
+    # 的 E2E 在更高层覆盖，headless 无法构造真实窗口/OS 凭据库（主控已批准）。
+    "internal/desktop/app.go",
 )
 
 

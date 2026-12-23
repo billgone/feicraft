@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qiangyt/FeiCraft/internal/feishumock"
 )
 
 func TestParseArgsDefaults(t *testing.T) {
@@ -52,5 +54,54 @@ func TestRunStartsAndWritesProfile(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "feishumock 已启动") {
 		t.Fatalf("启动横幅缺失: stdout=%q stderr=%q", stdout.String(), stderr.String())
+	}
+}
+
+// run() 错误分支：replay 缺 cassette、record 缺 capture 目录均启动失败。
+func TestRunModeErrorBranches(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--state-dir", t.TempDir(), "--mode", "replay"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("replay 缺 cassette 应退出 1，实际 %d stderr=%s", code, stderr.String())
+	}
+	if code := run([]string{"--state-dir", t.TempDir(), "--mode", "record"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("record 缺 capture 应退出 1，实际 %d stderr=%s", code, stderr.String())
+	}
+	if code := run([]string{"--state-dir", t.TempDir(), "--mode", "unknown"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("未知模式必须显式拒绝（退出 2），实际 %d", code)
+	}
+}
+
+// mockOptions 各模式映射与 stateAbs 相对路径解析。
+func TestMockOptionsMapping(t *testing.T) {
+	options := &runOptions{stateDir: "rel"}
+	if err := options.stateAbs(); err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(options.stateDir) {
+		t.Fatalf("stateDir 未绝对化: %s", options.stateDir)
+	}
+	cases := []struct{ mode, capture, replay string }{
+		{"offline", "", ""},
+		{"record", "cap", ""},
+		{"passthrough", "", ""},
+		{"replay", "", "dir"},
+	}
+	for _, tc := range cases {
+		options := &runOptions{stateDir: t.TempDir(), mode: tc.mode, capture: tc.capture, replayDir: tc.replay}
+		opts := options.mockOptions()
+		switch tc.mode {
+		case "record":
+			if opts.Mode != feishumock.ModeRecord || opts.CaptureDir != "cap" {
+				t.Fatalf("record 映射错误: %+v", opts)
+			}
+		case "replay":
+			if opts.Mode != feishumock.ModeReplay || opts.ReplayDir != "dir" {
+				t.Fatalf("replay 映射错误: %+v", opts)
+			}
+		case "passthrough":
+			if opts.Mode != feishumock.ModePassthrough {
+				t.Fatalf("passthrough 映射错误: %+v", opts)
+			}
+		}
 	}
 }
