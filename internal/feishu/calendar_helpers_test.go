@@ -109,7 +109,7 @@ func TestCalendarHelpersValidation(t *testing.T) {
 	if got, err := calendarColorToProto(""); err != nil || got != -1 {
 		t.Fatalf("empty color = %d, %v", got, err)
 	}
-	if _, err := calendarFromProto(nil); err == nil {
+	if _, err := calendarFromProto(nil, ""); err == nil {
 		t.Fatal("expected nil calendar error")
 	}
 	var _ *pbentities.Calendar = nil
@@ -163,5 +163,30 @@ func TestCalendarProtoColorHandlesNegativeARGB(t *testing.T) {
 		if got := calendarProtoColor(tc.in); got != tc.want {
 			t.Fatalf("calendarProtoColor(%d) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestCalendarManagedMapsCreatorAndOwnerRole(t *testing.T) {
+	// 服务端对每人的日历 type 都标 PRIMARY，不能作管理权判据；
+	// "我管理的" = 创建者是本账号或访问角色为 OWNER。
+	item := &pbentities.Calendar{
+		Id:            goproto.String("cal_1"),
+		CreatorUserId: goproto.String("ou_self"),
+		AccessRole:    pbentities.Calendar_READER.Enum(),
+	}
+	if got, err := calendarFromProto(item, "ou_self"); err != nil || !got.Managed {
+		t.Fatalf("创建者=本账号应 Managed: %+v, %v", got, err)
+	}
+	if got, err := calendarFromProto(item, "ou_other"); err != nil || got.Managed {
+		t.Fatalf("创建者=他人不应 Managed: %+v, %v", got, err)
+	}
+	item.AccessRole = pbentities.Calendar_OWNER.Enum()
+	if got, err := calendarFromProto(item, "ou_other"); err != nil || !got.Managed {
+		t.Fatalf("OWNER 角色应 Managed: %+v, %v", got, err)
+	}
+	// type=PRIMARY 不再充当主日历/管理权标记。
+	item.Type = pbentities.Calendar_PRIMARY.Enum()
+	if got, err := calendarFromProto(item, "ou_other"); err != nil || got.Primary {
+		t.Fatalf("type=PRIMARY 不应置 Primary: %+v, %v", got, err)
 	}
 }

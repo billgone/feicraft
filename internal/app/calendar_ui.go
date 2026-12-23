@@ -442,13 +442,14 @@ func (p *CalendarPane) viewMiniMonth(c *ui.Context, anchor time.Time, loc *time.
 	}
 	days := int(visible.End.Sub(visible.Start).Hours() / 24)
 	ui.Column(c).Gap(6).Children(func() {
-		ui.Row(c).Height(28).Center().Children(func() {
-			ui.Text(c, fmt.Sprintf("%d年%d月", anchor.Year(), anchor.Month())).FontSize(13).FontWeight(600).TextColor(pal(c).TextPrimary)
+		ui.Row(c).Height(28).Center().Gap(4).Children(func() {
+			ui.Text(c, fmt.Sprintf("%d年%d月", anchor.Year(), anchor.Month())).FontSize(13).FontWeight(600).TextColor(pal(c).TextPrimary).SingleLine()
 			ui.Spacer(c)
-			if ui.Button(c, "迷你日历上个月").Clicked() {
+			// 官方基准：小号箭头按钮；长文本按钮会把标题挤到换行。
+			if calendarChevronButton(c, "迷你日历上个月", "<") {
 				p.SelectDate(anchor.AddDate(0, -1, 0))
 			}
-			if ui.Button(c, "迷你日历下个月").Clicked() {
+			if calendarChevronButton(c, "迷你日历下个月", ">") {
 				p.SelectDate(anchor.AddDate(0, 1, 0))
 			}
 		})
@@ -497,16 +498,29 @@ func (p *CalendarPane) viewCalendarGroup(c *ui.Context, title string, calendars 
 		for _, item := range calendars {
 			visible := item.Visible
 			ui.Row(c).Height(30).Gap(8).Center().PaddingX(4).Children(func() {
+				// 官方基准：彩色勾选框在名字左侧，勾选态填充日历色。
 				color := pal(c).Accent
 				if item.Color != "" {
 					color = ui.Hex(item.Color)
 				}
-				if ui.Checkbox(c, &visible, item.Title).Changed() {
-					p.ToggleCalendar(item.ID, visible)
+				box := ui.ButtonBase(c).Size(16, 16).Radius(3).Label("日历可见：" + item.Title)
+				box.Draw(func(painter *ui.Painter, rect ui.Rect) {
+					if visible {
+						painter.Fill(rect, color, 3)
+						check := ui.Hex("#FFFFFF")
+						painter.Line(rect.X+3, rect.Y+8, rect.X+6, rect.Y+11, 1.6, check)
+						painter.Line(rect.X+6, rect.Y+11, rect.X+12, rect.Y+4, 1.6, check)
+					} else {
+						painter.Line(rect.X, rect.Y, rect.X+rect.W, rect.Y, 1, color)
+						painter.Line(rect.X+rect.W-1, rect.Y, rect.X+rect.W-1, rect.Y+rect.H, 1, color)
+						painter.Line(rect.X+rect.W-1, rect.Y+rect.H-1, rect.X, rect.Y+rect.H-1, 1, color)
+						painter.Line(rect.X, rect.Y+rect.H-1, rect.X, rect.Y, 1, color)
+					}
+				})
+				if box.Clicked() {
+					p.ToggleCalendar(item.ID, !visible)
 				}
-				if item.Color != "" {
-					ui.Box(c).Size(8, 8).Radius(4).Background(color)
-				}
+				ui.Text(c, item.Title).FontSize(12).TextColor(pal(c).TextPrimary).SingleLine().Ellipsis("…")
 			})
 		}
 	})
@@ -518,7 +532,7 @@ func calendarGroups(calendars []calendar.Calendar, query string) (managed, subsc
 		if query != "" && !strings.Contains(strings.ToLower(item.Title), query) {
 			continue
 		}
-		if item.Primary || strings.Contains(strings.ToLower(item.Role), "owner") || strings.Contains(strings.ToLower(item.Role), "manage") {
+		if item.Managed || item.Primary || strings.Contains(strings.ToLower(item.Role), "owner") || strings.Contains(strings.ToLower(item.Role), "manage") {
 			managed = append(managed, item)
 		} else {
 			subscribed = append(subscribed, item)
@@ -732,9 +746,22 @@ func (p *CalendarPane) viewTimelineDay(c *ui.Context, start, end time.Time, inst
 
 func (p *CalendarPane) viewTimelineEvent(c *ui.Context, instance calendar.EventInstance, top, height, leftPercent, rightPercent float32) {
 	color := p.instanceColor(c, instance)
+	p.mu.Lock()
+	selected := p.selectedID == instance.ID
+	p.mu.Unlock()
 	element := ui.ButtonBase(c).Absolute().Top(top).LeftPercent(leftPercent).RightPercent(rightPercent).Height(height).
 		Radius(4).Padding(4, 6).Key(instance.ID).Label("日程：" + instance.Summary + " " + instance.Start.Format("15:04"))
 	element.Draw(func(painter *ui.Painter, rect ui.Rect) {
+		if selected {
+			// 官方基准：选中事件实底 + 白色斜纹高亮。
+			painter.Fill(rect, color.Alpha(0.85), 4)
+			step := float32(10)
+			for x := rect.X - rect.H; x < rect.X+rect.W; x += step {
+				painter.Line(x, rect.Y+rect.H, x+rect.H, rect.Y, 1, ui.Hex("#FFFFFF").Alpha(0.25))
+			}
+			painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: 3, H: rect.H}, ui.Hex("#FFFFFF"), 0)
+			return
+		}
 		painter.Fill(rect, color.Alpha(0.18), 4)
 		painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: 3, H: rect.H}, color, 0)
 	})
@@ -1019,4 +1046,13 @@ func calendarAnchorTitle(anchor time.Time, view calendar.ViewKind, weekStart tim
 
 func calendarWeekdayName(day time.Weekday) string {
 	return []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}[int(day)%7]
+}
+
+// calendarChevronButton 官方样式的迷你箭头按钮；a11y 标签独立于可见文本。
+func calendarChevronButton(c *ui.Context, label, glyph string) bool {
+	element := ui.ButtonBase(c).Size(22, 22).Radius(4).Center().Label(label)
+	element.Children(func() {
+		ui.Text(c, glyph).FontSize(12).TextColor(pal(c).TextSecondary)
+	})
+	return element.Clicked()
 }

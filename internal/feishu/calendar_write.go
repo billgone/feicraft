@@ -151,7 +151,7 @@ func (c *Client) SaveCalendar(ctx context.Context, item calendar.Calendar) (cale
 		if len(response.GetCalendars()) != 1 {
 			return calendar.Calendar{}, errors.New("日历更新响应数量不唯一")
 		}
-		return calendarFromProto(response.GetCalendars()[0])
+		return calendarFromProto(response.GetCalendars()[0], c.session.User.ID)
 	}
 	response := &pbcalendars.CreateCalendarResponse{}
 	if _, err := c.gatewayProto(ctx, gatewayCreateCalendar, &pbcalendars.CreateCalendarRequest{CalendarSaveInfos: []*pbentities.CalendarSaveInfo{info}}, response); err != nil {
@@ -160,7 +160,7 @@ func (c *Client) SaveCalendar(ctx context.Context, item calendar.Calendar) (cale
 	if len(response.GetCalendars()) != 1 {
 		return calendar.Calendar{}, errors.New("日历创建响应数量不唯一")
 	}
-	return calendarFromProto(response.GetCalendars()[0])
+	return calendarFromProto(response.GetCalendars()[0], c.session.User.ID)
 }
 
 // DeleteCalendar 使用 cmd 1001005（WEB_DELETE_CALENDAR）删除日历。
@@ -173,7 +173,9 @@ func (c *Client) DeleteCalendar(ctx context.Context, id string) error {
 }
 
 // calendarFromProto 映射服务端 entities.Calendar；权限按访问角色推导。
-func calendarFromProto(item *pbentities.Calendar) (calendar.Calendar, error) {
+// Managed 依据创建者是否本账号（服务端对每人的日历 type 都标 PRIMARY，
+// 不能用作主日历/管理权判据）。
+func calendarFromProto(item *pbentities.Calendar, userID string) (calendar.Calendar, error) {
 	if item == nil || strings.TrimSpace(item.GetId()) == "" {
 		return calendar.Calendar{}, errors.New("日历响应缺少 ID")
 	}
@@ -184,7 +186,9 @@ func calendarFromProto(item *pbentities.Calendar) (calendar.Calendar, error) {
 	}
 	return calendar.Calendar{
 		ID: item.GetId(), Title: item.GetSummary(), Color: calendarProtoColor(item.GetBackgroundColor()),
-		Visible: item.GetIsVisible(), Primary: item.GetIsPrimary() || item.GetType() == pbentities.Calendar_PRIMARY,
+		Visible: item.GetIsVisible(), Primary: item.GetIsPrimary(),
+		Managed: strings.TrimSpace(item.GetCreatorUserId()) == strings.TrimSpace(userID) ||
+			role == pbentities.Calendar_OWNER,
 		Role:     role.String(),
 		Timezone: timezone, Description: item.GetDescription(),
 		CanView: role >= pbentities.Calendar_READER, CanCreate: role >= pbentities.Calendar_WRITER,

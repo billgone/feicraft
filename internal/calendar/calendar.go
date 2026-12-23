@@ -55,7 +55,9 @@ type Calendar struct {
 	Color       string
 	Visible     bool
 	Primary     bool
-	Role        string
+	// Managed 表示本账号有管理权的日历（官方侧栏"我管理的"分组）。
+	Managed bool
+	Role    string
 	Timezone    string
 	Workday     []time.Weekday
 	CanView     bool

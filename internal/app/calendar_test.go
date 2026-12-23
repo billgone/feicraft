@@ -865,3 +865,26 @@ func TestCalendarTimelineEventStaysInOwnDayColumn(t *testing.T) {
 		t.Fatalf("事件块右缘 %.1f 越过周一列右缘 %.1f", info.Bounds.X+info.Bounds.W, right)
 	}
 }
+
+func TestCalendarGroupsSplitManagedAndSubscribed(t *testing.T) {
+	// 官方基准：侧栏分"我管理的 / 我订阅的"；服务端对每人日历 type 都
+	// 标 PRIMARY，分组依据是 Managed（创建者/OWNER）。
+	calendars := []calendar.Calendar{
+		{ID: "mine", Title: "羌冀亭", Managed: true, Primary: true},
+		{ID: "task", Title: "我的任务", Managed: true},
+		{ID: "a", Title: "陈斌"},
+		{ID: "b", Title: "work", Role: "READER"},
+	}
+	managed, subscribed := calendarGroups(calendars, "")
+	if len(managed) != 2 || managed[0].ID != "mine" || managed[1].ID != "task" {
+		t.Fatalf("我管理的分组不符: %+v", managed)
+	}
+	if len(subscribed) != 2 || subscribed[0].ID != "a" || subscribed[1].ID != "b" {
+		t.Fatalf("我订阅的分组不符: %+v", subscribed)
+	}
+	// 搜索过滤
+	managed, subscribed = calendarGroups(calendars, "羌")
+	if len(managed) != 1 || len(subscribed) != 0 {
+		t.Fatalf("搜索过滤不符: %+v, %+v", managed, subscribed)
+	}
+}

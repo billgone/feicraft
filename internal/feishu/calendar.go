@@ -34,8 +34,9 @@ func (c *Client) Calendars(ctx context.Context) ([]calendar.Calendar, error) {
 	ids := make([]string, 0, len(response.GetCalendars()))
 	roles := make(map[string]string, len(response.GetCalendars()))
 	primary := ""
+	userID := c.session.User.ID
 	for _, raw := range response.GetCalendars() {
-		item, err := calendarFromProto(raw)
+		item, err := calendarFromProto(raw, userID)
 		if err != nil {
 			return nil, err
 		}
