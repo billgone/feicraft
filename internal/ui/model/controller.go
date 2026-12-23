@@ -71,6 +71,12 @@ type ForwardClient interface {
 	ForwardMessage(context.Context, string, []string, bool, string) (map[string]string, error)
 }
 
+// ChatSettingClient 是可选的会话设置能力（iter-020 M1 免打扰，cmd 60）；
+// feishu.Client 直接满足，基础 Client 不强制实现。
+type ChatSettingClient interface {
+	PatchChatSetting(ctx context.Context, chatID string, remind bool) (bool, error)
+}
+
 // SendTextWithOptionsClient 是可选引用发送能力。
 type SendTextWithOptionsClient interface {
 	SendTextWithOptions(context.Context, string, string, feishu.SendTextOptions) (string, error)
@@ -314,9 +320,11 @@ type Controller struct {
 	// 禁止静默兜底（AGENTS.md #19）：解析失败不得伪装成"查不到资料"。
 	profileFailures map[string]bool
 	consuming       map[Client]struct{}
-	// reactionBusy/forwardBusy 按消息 ID 共享单飞；reactionUpdateMu 串行化落库与提交。
+	// reactionBusy/forwardBusy/muteBusy 按消息或会话 ID 共享单飞；
+	// reactionUpdateMu 串行化落库与提交。muteBusy 是免打扰切换单飞（iter-020 M1）。
 	reactionBusy         map[string]bool
 	forwardBusy          map[string]bool
+	muteBusy             map[string]bool
 	reactionUpdateMu     sync.Mutex
 	selfReactionVersions map[string]int64
 }
@@ -342,6 +350,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		consuming:               map[Client]struct{}{},
 		reactionBusy:            map[string]bool{},
 		forwardBusy:             map[string]bool{},
+		muteBusy:                map[string]bool{},
 		selfReactionVersions:    map[string]int64{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
@@ -609,6 +618,7 @@ func (c *Controller) resetChatsLocked() {
 	c.selfReactionVersions = map[string]int64{}
 	c.reactionBusy = map[string]bool{}
 	c.forwardBusy = map[string]bool{}
+	c.muteBusy = map[string]bool{}
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
 	c.state.SelfAvatarKey = ""
@@ -3795,5 +3805,83 @@ func (c *Controller) Close() error {
 	if client != nil {
 		return client.Disconnect()
 	}
+	return nil
+}
+
+// toggleChatMuteRequest 在锁外发起 cmd 60 会话设置请求（iter-020 M1）；
+// 能力断言失败按不支持返回错误，不在守卫外悄悄降级。
+func (c *Controller) toggleChatMuteRequest(ctx context.Context, client Client, chatID string, remind bool) (bool, error) {
+	settingClient, capable := client.(ChatSettingClient)
+	if !capable {
+		return false, errors.New("当前客户端不支持免打扰切换")
+	}
+	return settingClient.PatchChatSetting(ctx, chatID, remind)
+}
+
+// ToggleChatMute 切换会话免打扰（iter-020 M1，cmd 60 PATCH_CHAT_SETTING）：
+// 目标 remind = rec.muted（当前免打扰 true ⇒ 请求开启提醒 is_remind=true），
+// 成功以响应权威 is_remind 回写 rec.muted（!confirmed）并提交列表投影；
+// 失败仅 Warn 脱敏日志与中文反馈，不改本地状态（禁静默兜底）。
+// 守卫与单飞沿用既有动作模式：连接可用、会话已登记、muteBusy 单飞，
+// defer 清理带 generation 保护（镜像 forwardBusy）。
+func (c *Controller) ToggleChatMute(ctx context.Context, chatID string) error {
+	chatID = strings.TrimSpace(chatID)
+	c.mu.Lock()
+	client := c.client
+	rec, registered := c.chats[chatID]
+	accountID, generation := c.accountID, c.generation
+	connected := client != nil && client.State() == coremodel.Connected
+	if !connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用，无法切换免打扰")
+	}
+	if !registered || rec == nil {
+		c.mu.Unlock()
+		return errors.New("请选择已登记的会话，无法切换免打扰")
+	}
+	if c.muteBusy[chatID] {
+		c.mu.Unlock()
+		return errors.New("免打扰切换正在处理中，请稍候")
+	}
+	c.muteBusy[chatID] = true
+	key := "mute:" + chatID
+	c.state.ActionBusy[key] = true
+	c.state.ActionStatus = "免打扰切换处理中…"
+	c.mu.Unlock()
+	c.changed()
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.muteBusy, chatID)
+			delete(c.state.ActionBusy, key)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	remind := rec.muted
+	confirmed, err := c.toggleChatMuteRequest(ctx, client, chatID, remind)
+	if err != nil {
+		c.logger.Warn("免打扰切换失败", "error", logging.RedactText(err.Error()))
+		c.setActionStatus("免打扰切换失败，请重试")
+		return errors.New("免打扰切换失败，请重试")
+	}
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	if current {
+		if rec := c.chats[chatID]; rec != nil {
+			rec.muted = !confirmed
+		}
+		if confirmed {
+			c.state.ActionStatus = "已开启提醒"
+		} else {
+			c.state.ActionStatus = "已开启免打扰"
+		}
+		c.commitLocked()
+	}
+	c.mu.Unlock()
+	if !current {
+		return context.Canceled
+	}
+	c.changed()
 	return nil
 }
