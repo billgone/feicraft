@@ -185,8 +185,10 @@ func (c *Client) calendarEditable(calendarID string) bool {
 	}
 }
 
+// calendarProtoColor 转换服务端颜色：带 alpha 的 int32 ARGB（负数）取
+// RGB 部分；-1/0 表示无色。
 func calendarProtoColor(value int32) string {
-	if value < 0 {
+	if value == 0 || value == -1 {
 		return ""
 	}
 	return fmt.Sprintf("#%06X", uint32(value)&0xFFFFFF)

@@ -146,3 +146,22 @@ func TestServerEventNumericTimezoneFallsBackToLocal(t *testing.T) {
 		t.Fatalf("timezone = %q, want %q", event.Timezone, time.Local.String())
 	}
 }
+
+func TestCalendarProtoColorHandlesNegativeARGB(t *testing.T) {
+	// 服务端颜色是带 alpha 的 int32 ARGB（负数）；-1/0 才表示无色。
+	cases := []struct {
+		in   int32
+		want string
+	}{
+		{-567359, "#F757C1"},   // 0xFFF757C1
+		{-10456065, "#6073FF"}, // 0xFF6073FF
+		{0x3370FF, "#3370FF"},
+		{-1, ""}, // proto 默认无色
+		{0, ""},
+	}
+	for _, tc := range cases {
+		if got := calendarProtoColor(tc.in); got != tc.want {
+			t.Fatalf("calendarProtoColor(%d) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

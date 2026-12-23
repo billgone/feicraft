@@ -590,6 +590,38 @@ const (
 	calendarNowLineColor   = "#F54A45"
 )
 
+// calendarMinutesToY 把当日分钟数换算为时间轴纵向像素（官方基准：
+// 事件块与刻度线严格对齐，48px/小时）。
+func calendarMinutesToY(minutes float32) float32 {
+	return minutes * calendarPixelsPerHour / 60
+}
+
+// calendarGMTLabel 生成官方样式的时区标签（GMT+8 / GMT+5:30 / GMT-8）。
+func calendarGMTLabel(now time.Time, loc *time.Location) string {
+	_, offset := now.In(loc).Zone()
+	sign := "+"
+	if offset < 0 {
+		sign = "-"
+		offset = -offset
+	}
+	hours := offset / 3600
+	minutes := (offset % 3600) / 60
+	if minutes == 0 {
+		return fmt.Sprintf("GMT%s%d", sign, hours)
+	}
+	return fmt.Sprintf("GMT%s%d:%02d", sign, hours, minutes)
+}
+
+// calendarColor 返回日历的显示颜色；未设色返回空。
+func (p *CalendarPane) calendarColor(id string) string {
+	for i := range p.calendars {
+		if p.calendars[i].ID == id {
+			return p.calendars[i].Color
+		}
+	}
+	return ""
+}
+
 func (p *CalendarPane) viewTimeline(c *ui.Context, anchor time.Time, view calendar.ViewKind, instances []calendar.EventInstance, weekStart time.Weekday, loc *time.Location) {
 	visible, err := calendar.VisibleRange(anchor, view, weekStart, loc)
 	if err != nil {
@@ -610,7 +642,7 @@ func (p *CalendarPane) viewTimeline(c *ui.Context, anchor time.Time, view calend
 		}
 		ui.Row(c).Height(56).Gap(0).Border(1, theme.Border).Children(func() {
 			ui.Column(c).Width(56).Center().Children(func() {
-				ui.Text(c, "GMT+8").FontSize(10).TextColor(pal(c).TextMuted)
+				ui.Text(c, calendarGMTLabel(p.now(), loc)).FontSize(10).TextColor(pal(c).TextMuted)
 			})
 			for day := 0; day < days; day++ {
 				date := visible.Start.AddDate(0, 0, day)
@@ -641,11 +673,16 @@ func (p *CalendarPane) viewTimeline(c *ui.Context, anchor time.Time, view calend
 
 func (p *CalendarPane) viewTimeGutter(c *ui.Context, loc *time.Location) {
 	theme := c.Theme()
+	now := p.now().In(loc)
 	ui.Column(c).Width(56).Height(calendarTimelineHeight).Border(1, theme.Border).Children(func() {
 		for hour := 0; hour < 24; hour++ {
 			y := float32(hour) * calendarPixelsPerHour
 			ui.Text(c, fmt.Sprintf("%02d:00", hour)).Absolute().Top(y - 7).Right(6).FontSize(10).TextColor(pal(c).TextMuted)
 		}
+		// 官方基准：当前时间线处显示实时时间文本。
+		ui.Text(c, now.Format("15:04")).Absolute().
+			Top(calendarMinutesToY(float32(now.Hour())*60+float32(now.Minute())) - 7).
+			Right(6).FontSize(10).FontWeight(600).TextColor(pal(c).Accent)
 	})
 }
 
@@ -668,32 +705,33 @@ func (p *CalendarPane) viewTimelineDay(c *ui.Context, start, end time.Time, inst
 	if isToday {
 		column.DrawOver(func(painter *ui.Painter, rect ui.Rect) {
 			now := p.now().In(loc)
-			y := float32(now.Hour())*calendarPixelsPerHour + float32(now.Minute())
+			y := calendarMinutesToY(float32(now.Hour())*60 + float32(now.Minute()))
 			color := ui.Hex(calendarNowLineColor)
 			painter.Line(rect.X, rect.Y+y, rect.X+rect.W, rect.Y+y, 1, color)
 			painter.Fill(ui.Rect{X: rect.X - 3, Y: rect.Y + y - 3, W: 6, H: 6}, color, 3)
 		})
 	}
-	for _, item := range positioned {
-		instance := item.Instance
-		minutesStart := float32(instance.Start.In(loc).Hour())*60 + float32(instance.Start.In(loc).Minute())
-		minutesEnd := float32(instance.End.In(loc).Hour())*60 + float32(instance.End.In(loc).Minute())
-		top := minutesStart
-		height := minutesEnd - minutesStart
-		if height < 20 {
-			height = 20
+	// 事件块必须挂在本日列之下：Absolute 相对直接父节点布局，若挂到
+	// 时间轴 Row 上，Left/RightPercent 会按整条时间轴宽度计算而跨日列。
+	column.Children(func() {
+		for _, item := range positioned {
+			instance := item.Instance
+			minutesStart := float32(instance.Start.In(loc).Hour())*60 + float32(instance.Start.In(loc).Minute())
+			minutesEnd := float32(instance.End.In(loc).Hour())*60 + float32(instance.End.In(loc).Minute())
+			top := calendarMinutesToY(minutesStart)
+			height := calendarMinutesToY(minutesEnd - minutesStart)
+			if height < 20 {
+				height = 20
+			}
+			leftPercent := float32(item.Column) / float32(item.Columns) * 100
+			rightPercent := float32(item.Columns-item.Column-1) / float32(item.Columns) * 100
+			p.viewTimelineEvent(c, instance, top, height, leftPercent, rightPercent)
 		}
-		leftPercent := float32(item.Column) / float32(item.Columns) * 100
-		rightPercent := float32(item.Columns-item.Column-1) / float32(item.Columns) * 100
-		p.viewTimelineEvent(c, instance, top, height, leftPercent, rightPercent)
-	}
+	})
 }
 
 func (p *CalendarPane) viewTimelineEvent(c *ui.Context, instance calendar.EventInstance, top, height, leftPercent, rightPercent float32) {
-	color := pal(c).Accent
-	if instance.Color != "" {
-		color = ui.Hex(instance.Color)
-	}
+	color := p.instanceColor(c, instance)
 	element := ui.ButtonBase(c).Absolute().Top(top).LeftPercent(leftPercent).RightPercent(rightPercent).Height(height).
 		Radius(4).Padding(4, 6).Key(instance.ID).Label("日程：" + instance.Summary + " " + instance.Start.Format("15:04"))
 	element.Draw(func(painter *ui.Painter, rect ui.Rect) {
@@ -901,12 +939,21 @@ func (p *CalendarPane) viewAgenda(c *ui.Context, anchor time.Time, instances []c
 	})
 }
 
+// instanceColor 事件显示颜色：事件色优先，其次所属日历色（官方基准：
+// 服务端事件多为无色 -1，按日历色渲染），最后主题强调色。
+func (p *CalendarPane) instanceColor(c *ui.Context, instance calendar.EventInstance) ui.Color {
+	if instance.Color != "" {
+		return ui.Hex(instance.Color)
+	}
+	if color := p.calendarColor(instance.CalendarID); color != "" {
+		return ui.Hex(color)
+	}
+	return pal(c).Accent
+}
+
 func (p *CalendarPane) viewEventPill(c *ui.Context, instance calendar.EventInstance, compact bool) {
 	theme := c.Theme()
-	color := pal(c).Accent
-	if instance.Color != "" {
-		color = ui.Hex(instance.Color)
-	}
+	color := p.instanceColor(c, instance)
 	label := instance.Summary
 	if label == "" {
 		label = "未命名日程"

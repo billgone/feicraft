@@ -97,8 +97,9 @@ func TestCalendarTimelinePositionsAndDragsEvent(t *testing.T) {
 	if !ok {
 		t.Fatalf("缺少时间轴日程节点: %v", tester.Texts())
 	}
-	if info.Bounds.H < 50 || info.Bounds.H > 65 {
-		t.Fatalf("一小时日程高度 = %.1f, want 60", info.Bounds.H)
+	if info.Bounds.H < 44 || info.Bounds.H > 52 {
+		// 48px/小时：一小时日程高度 48（官方基准，分钟须换算像素）。
+		t.Fatalf("一小时日程高度 = %.1f, want 48", info.Bounds.H)
 	}
 	cx, cy := info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2
 	tester.Move(cx, cy)
@@ -711,5 +712,156 @@ func waitCalendarPane(t *testing.T, tester *ui.Tester, ready func() bool) {
 func TestCalendarPaneRejectsNilService(t *testing.T) {
 	if _, err := NewCalendarPane(nil, CalendarPaneOptions{}); err == nil {
 		t.Fatal(fmt.Errorf("expected nil service error"))
+	}
+}
+
+func TestCalendarTimelineEventAlignsWithGutter(t *testing.T) {
+	// 官方基准：事件块纵向位置与时间刻度严格对齐（10:00 块的顶边
+	// 压在 10:00 刻度线上）；分钟必须换算为像素（48px/小时）。
+	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	service := &calendarReaderFake{
+		calendars: []calendar.Calendar{{ID: "work", Title: "工作", Visible: true, Color: "#3370FF"}},
+		instances: []calendar.EventInstance{{ID: "e1", EventID: "e1", CalendarID: "work", Summary: "晨会", Start: fixed, End: fixed.Add(time.Hour)}},
+	}
+	pane, err := NewCalendarPane(service, CalendarPaneOptions{Now: func() time.Time { return fixed }, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane.mu.Lock()
+	pane.timelineScroll = ui.ScrollState{Y: 0}
+	pane.mu.Unlock()
+	tester := ui.NewTesterWith(pane.View, 1100, 900, ui.TesterOptions{Now: fixed, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if err := clickCalendarButton(t, tester, "加载日历"); err != nil {
+		t.Fatal(err)
+	}
+	waitCalendarPane(t, tester, func() bool { return snapshotCalendarPane(pane).loaded })
+	tester.Frame()
+	info, ok := tester.Access("日程：晨会 10:00")
+	if !ok {
+		t.Fatalf("缺少时间轴日程节点: %v", tester.Texts())
+	}
+	gutter, ok := tester.Access("10:00")
+	if !ok {
+		t.Fatalf("缺少 10:00 刻度标签: %v", tester.Texts())
+	}
+	lineY := gutter.Bounds.Y + 7 // 刻度文本放在刻度线上方 7px
+	if diff := info.Bounds.Y - lineY; diff < -2 || diff > 2 {
+		t.Fatalf("事件块顶边 = %.1f, 刻度线 = %.1f, 偏差 %.1f 超差", info.Bounds.Y, lineY, diff)
+	}
+	if info.Bounds.H < 44 || info.Bounds.H > 52 {
+		t.Fatalf("一小时日程高度 = %.1f, want 48", info.Bounds.H)
+	}
+}
+
+func TestCalendarGutterShowsCurrentTimeLabel(t *testing.T) {
+	// 官方基准：刻度栏在当前时间线处显示实时时间文本（如 12:53）。
+	fixed := time.Date(2026, 12, 22, 10, 23, 0, 0, time.UTC)
+	pane, err := NewCalendarPane(&calendarReaderFake{}, CalendarPaneOptions{Now: func() time.Time { return fixed }, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(pane.View, 1100, 900, ui.TesterOptions{Now: fixed, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if err := clickCalendarButton(t, tester, "加载日历"); err != nil {
+		t.Fatal(err)
+	}
+	waitCalendarPane(t, tester, func() bool { return snapshotCalendarPane(pane).loaded })
+	tester.Frame()
+	if !tester.HasText("10:23") {
+		t.Fatalf("刻度栏缺少当前时间标签: %v", tester.Texts())
+	}
+}
+
+func TestCalendarGMTLabelUsesRealOffset(t *testing.T) {
+	shanghai := time.FixedZone("Asia/Shanghai", 8*60*60)
+	cases := []struct {
+		loc  *time.Location
+		want string
+	}{
+		{time.UTC, "GMT+0"},
+		{shanghai, "GMT+8"},
+		{time.FixedZone("IST", 5*60*60+30*60), "GMT+5:30"},
+		{time.FixedZone("PST", -8*60*60), "GMT-8"},
+	}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	for _, tc := range cases {
+		if got := calendarGMTLabel(now, tc.loc); got != tc.want {
+			t.Fatalf("calendarGMTLabel(%v) = %q, want %q", tc.loc, got, tc.want)
+		}
+	}
+}
+
+func TestCalendarInstanceColorFallsBackToCalendarColor(t *testing.T) {
+	// 服务端事件多为无色（-1）；官方按所属日历颜色渲染。
+	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	service := &calendarReaderFake{
+		calendars: []calendar.Calendar{
+			{ID: "pink", Title: "粉", Visible: true, Color: "#F757C1"},
+			{ID: "nocolor", Title: "无色", Visible: true},
+		},
+		instances: []calendar.EventInstance{
+			{ID: "e1", EventID: "e1", CalendarID: "pink", Summary: "甲", Start: fixed, End: fixed.Add(time.Hour)},
+		},
+	}
+	pane, err := NewCalendarPane(service, CalendarPaneOptions{Now: func() time.Time { return fixed }, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(pane.View, 1100, 900, ui.TesterOptions{Now: fixed, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if err := clickCalendarButton(t, tester, "加载日历"); err != nil {
+		t.Fatal(err)
+	}
+	waitCalendarPane(t, tester, func() bool { return snapshotCalendarPane(pane).loaded })
+	if got := pane.calendarColor("pink"); got != "#F757C1" {
+		t.Fatalf("日历颜色 = %q, want #F757C1", got)
+	}
+	if got := pane.calendarColor("nocolor"); got != "" {
+		t.Fatalf("未设色日历应返回空, got %q", got)
+	}
+	if got := pane.calendarColor("missing"); got != "" {
+		t.Fatalf("未知日历应返回空, got %q", got)
+	}
+}
+
+func TestCalendarTimelineEventStaysInOwnDayColumn(t *testing.T) {
+	// 官方基准：事件块只落在所属日列内。块 X 范围必须落在其日列表头
+	// 的 X 范围内（表头列与时间轴列同宽对齐）。
+	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC) // 周二
+	monday := fixed.AddDate(0, 0, -1)
+	service := &calendarReaderFake{
+		calendars: []calendar.Calendar{{ID: "work", Title: "工作", Visible: true, Color: "#3370FF"}},
+		instances: []calendar.EventInstance{
+			{ID: "e_mon", EventID: "e1", CalendarID: "work", Summary: "周一会", Start: monday.Add(time.Hour), End: monday.Add(2 * time.Hour)},
+		},
+	}
+	pane, err := NewCalendarPane(service, CalendarPaneOptions{Now: func() time.Time { return fixed }, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane.mu.Lock()
+	pane.timelineScroll = ui.ScrollState{Y: 0}
+	pane.mu.Unlock()
+	tester := ui.NewTesterWith(pane.View, 1100, 900, ui.TesterOptions{Now: fixed, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if err := clickCalendarButton(t, tester, "加载日历"); err != nil {
+		t.Fatal(err)
+	}
+	waitCalendarPane(t, tester, func() bool { return snapshotCalendarPane(pane).loaded })
+	tester.Frame()
+	info, ok := tester.Access("日程：周一会 11:00")
+	if !ok {
+		t.Fatalf("缺少事件节点: %v", tester.Texts())
+	}
+	// 布局常量：侧栏 276 + 刻度栏 56，其余宽度 7 等分（tester 窗口 1100）。
+	dayStart := float32(276 + 56)
+	dayWidth := float32(1100-276-56) / 7
+	left := dayStart + dayWidth // 周一是第 2 列
+	if info.Bounds.X < left-2 {
+		t.Fatalf("事件块左缘 %.1f 越过周一列左缘 %.1f", info.Bounds.X, left)
+	}
+	if right := left + dayWidth; info.Bounds.X+info.Bounds.W > right+2 {
+		t.Fatalf("事件块右缘 %.1f 越过周一列右缘 %.1f", info.Bounds.X+info.Bounds.W, right)
 	}
 }
