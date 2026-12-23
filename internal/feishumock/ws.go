@@ -44,6 +44,14 @@ var wsUpgrader = websocket.Upgrader{
 }
 
 func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
+	switch s.mode {
+	case ModeReplay:
+		s.serveReplayWS(w, r)
+		return
+	case ModeRecord, ModePassthrough:
+		s.serveUpstreamWS(w, r)
+		return
+	}
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		s.journ.add(JournalEntry{Kind: KindWS, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
@@ -329,5 +337,134 @@ func (s *Server) CloseConns(abnormal bool) {
 			}
 		}
 		_ = conn.Close()
+	}
+}
+
+// serveUpstreamWS 把 WS 连接按原 query 转发真实上游并双向录帧（record）。
+func (s *Server) serveUpstreamWS(w http.ResponseWriter, r *http.Request) {
+	upstreamURL := "wss://" + r.Host + r.RequestURI
+	upstreamConn, _, err := s.upstreamWS.DialContext(r.Context(), upstreamURL, nil)
+	if err != nil {
+		s.journ.add(JournalEntry{Kind: KindWS, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+			Unmatched: "上游 WS 连接失败: " + err.Error()})
+		http.Error(w, "feishumock: 上游 WS 连接失败（record 模式不伪造成功）", http.StatusBadGateway)
+		return
+	}
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		_ = upstreamConn.Close()
+		return
+	}
+	s.journ.add(JournalEntry{Kind: KindWS, Dir: "in", Host: requestHost(r), Path: r.URL.Path})
+	done := make(chan struct{}, 2)
+	// 上游 → 客户端（记录为出站帧）。
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for {
+			messageType, data, err := upstreamConn.ReadMessage()
+			if err != nil {
+				_ = conn.Close()
+				return
+			}
+			if s.record != nil {
+				s.recordWSFrame("out", requestHost(r), data, messageType)
+			}
+			if err := conn.WriteMessage(messageType, data); err != nil {
+				_ = upstreamConn.Close()
+				return
+			}
+		}
+	}()
+	// 客户端 → 上游（记录为入站帧）。
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for {
+			messageType, data, err := conn.ReadMessage()
+			if err != nil {
+				_ = upstreamConn.Close()
+				return
+			}
+			if s.record != nil {
+				s.recordWSFrame("in", requestHost(r), data, messageType)
+			}
+			if err := upstreamConn.WriteMessage(messageType, data); err != nil {
+				_ = conn.Close()
+				return
+			}
+		}
+	}()
+	<-done
+	_ = conn.Close()
+	_ = upstreamConn.Close()
+}
+
+// recordWSFrame 解帧后按 fcap 记录（保留原始帧字节）。
+func (s *Server) recordWSFrame(dir, host string, data []byte, messageType int) {
+	_ = messageType
+	event := &WSEvent{Dir: dir, Host: host, Bytes: len(data)}
+	if frame, err := proto.ParseFrame(data); err == nil {
+		event.Encoding = frame.PayloadEncoding
+		event.PayloadType = frame.PayloadType
+		if packet, err := proto.FramePayload(frame); err == nil {
+			if p, err := proto.ParsePacket(packet); err == nil {
+				event.Command = p.Command
+				event.SID = p.SID
+			}
+		}
+	}
+	s.record.RecordWS(event, data)
+}
+
+// serveReplayWS 按 cassette 出站帧顺序回放；客户端上行心跳/ACK 忽略并记录，
+// 其他上行帧显式记录不转发（replay 离线，无上游）。
+func (s *Server) serveReplayWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	s.journ.add(JournalEntry{Kind: KindWS, Dir: "in", Host: requestHost(r), Path: r.URL.Path})
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			if frame, err := proto.ParseFrame(data); err == nil {
+				if payload, err := proto.FramePayload(frame); err == nil {
+					if packet, err := proto.ParsePacket(payload); err == nil &&
+						(packet.Command == proto.CommandPing || packet.Command == proto.CommandACK) {
+						continue // 心跳/ACK 离线容忍
+					}
+				}
+			}
+			s.journ.add(JournalEntry{Kind: KindWS, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+				Unmatched: "回放模式收到非心跳/ACK 上行帧"})
+		}
+	}()
+	for {
+		if err := r.Context().Err(); err != nil {
+			return
+		}
+		event, err := s.replay.nextWSFrame()
+		if err != nil {
+			s.journ.add(JournalEntry{Kind: KindWS, Dir: "out", Host: requestHost(r), Unmatched: err.Error()})
+			return
+		}
+		if event == nil {
+			// 帧序列耗尽：保持连接等待客户端关闭（心跳容忍）。
+			<-readDone
+			return
+		}
+		data, err := s.replay.readBlob(event.PayloadRef)
+		if err != nil {
+			s.journ.add(JournalEntry{Kind: KindWS, Dir: "out", Unmatched: err.Error()})
+			return
+		}
+		if err := conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			return
+		}
 	}
 }

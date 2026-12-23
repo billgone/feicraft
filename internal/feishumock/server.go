@@ -5,11 +5,14 @@ package feishumock
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/serverprofile"
 )
 
@@ -40,6 +44,14 @@ type Options struct {
 	Name string
 	// Now 注入时钟；nil 用真实时间。
 	Now func() time.Time
+	// CaptureDir 是 record 模式的录制输出目录（调用方显式选择的本机目录）。
+	CaptureDir string
+	// ReplayDir 是 replay 模式的 cassette 目录（capture.fcap）。
+	ReplayDir string
+	// UpstreamAddr 把官方主机拨到指定 host:port（测试伪上游）；生产留空走真实 DNS。
+	UpstreamAddr map[string]string
+	// UpstreamCA 信任伪上游 CA（测试）；生产留空用系统根。
+	UpstreamCA *x509.CertPool
 }
 
 // Server 是 feishumock 服务实例。
@@ -60,15 +72,24 @@ type Server struct {
 	started    bool
 	ws         *wsHub
 	faults     map[int32]int
+
+	// M4：record/passthrough/replay 运行态。
+	upstream      *http.Transport
+	upstreamWS    *websocket.Dialer
+	upstreamQuery map[string]string
+	upstreamCA    *x509.CertPool
+	record        *recorder
+	replay        *replayIndex
+	wsRecorder    *recorder // 与 HTTP 共用 recorder；预留 WS 独立录制位
 }
 
-// New 构造 Server（不监听）。当前仅支持 offline 模式。
+// New 构造 Server（不监听）。offline 为默认；record/passthrough 需要上游
+// 事实，replay 需要 cassette。
 func New(opts Options) (*Server, error) {
 	switch opts.Mode {
-	case "", ModeOffline:
-		opts.Mode = ModeOffline
+	case "", ModeOffline, ModeRecord, ModeReplay, ModePassthrough:
 	default:
-		return nil, fmt.Errorf("feishumock: 模式 %q 尚未实现（当前仅 offline）", opts.Mode)
+		return nil, fmt.Errorf("feishumock: 未知模式 %q", opts.Mode)
 	}
 	ca, err := NewCA()
 	if err != nil {
@@ -85,8 +106,34 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		ca: ca, mode: opts.Mode, name: name, now: now,
 		route: newRouteTable(), journ: newJournal(2048), ws: newWSHub(),
+		upstream: upstreamTransport(opts.UpstreamAddr, opts.UpstreamCA),
+		upstreamWS: upstreamWSDialer(opts.UpstreamAddr, opts.UpstreamCA),
+		upstreamQuery: opts.UpstreamAddr,
+		upstreamCA: opts.UpstreamCA,
 	}
 	s.state = newScenario(now)
+	switch opts.Mode {
+	case ModeRecord, ModePassthrough:
+		if opts.Mode == ModeRecord && opts.CaptureDir == "" {
+			return nil, fmt.Errorf("feishumock: record 模式必须显式指定录制目录")
+		}
+		if opts.Mode == ModeRecord {
+			rec, err := openRecorder(opts.CaptureDir)
+			if err != nil {
+				return nil, err
+			}
+			s.record = rec
+		}
+	case ModeReplay:
+		if opts.ReplayDir == "" {
+			return nil, fmt.Errorf("feishumock: replay 模式必须显式指定 cassette 目录")
+		}
+		index, err := loadReplayIndex(opts.ReplayDir)
+		if err != nil {
+			return nil, err
+		}
+		s.replay = index
+	}
 	s.installRoutes()
 	s.installControlRoutes()
 	return s, nil
@@ -145,7 +192,7 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Close 停止服务并释放监听。
+// Close 停止服务并释放监听；record 模式落盘 manifest。
 func (s *Server) Close() error {
 	s.mu.Lock()
 	if !s.started {
@@ -154,7 +201,11 @@ func (s *Server) Close() error {
 	}
 	s.started = false
 	native, control := s.nativeLn, s.controlLn
+	recorder := s.record
 	s.mu.Unlock()
+	if recorder != nil {
+		_ = recorder.Close(s.mode)
+	}
 	if s.nativeSrv != nil {
 		_ = s.nativeSrv.Close()
 	}
@@ -163,12 +214,12 @@ func (s *Server) Close() error {
 	}
 	var first error
 	if native != nil {
-		if err := native.Close(); err != nil && first == nil {
+		if err := native.Close(); err != nil && !errors.Is(err, net.ErrClosed) && first == nil {
 			first = err
 		}
 	}
 	if control != nil {
-		if err := control.Close(); err != nil && first == nil {
+		if err := control.Close(); err != nil && !errors.Is(err, net.ErrClosed) && first == nil {
 			first = err
 		}
 	}
@@ -354,12 +405,18 @@ func (s *Server) ServeUntil(ctx context.Context) error {
 	return s.Close()
 }
 
-// journaledHandler 包装路由表：把每个请求的协议事实写入 journal（不含
-// cookie/query/正文）。
+// journaledHandler 包装路由表：非 offline 模式先走模式处理器（回放/直通），
+// 否则进入有状态路由；随后把协议事实写入 journal（不含 cookie/query/正文）。
 func (s *Server) journaledHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var inner http.Handler = next
+		if s.mode == ModeReplay || s.mode == ModeRecord || s.mode == ModePassthrough {
+			inner = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s.serveModeHTTP(w, r)
+			})
+		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(rec, r)
+		inner.ServeHTTP(rec, r)
 		s.journ.add(JournalEntry{
 			Kind: KindHTTP, Dir: "in",
 			Host: requestHost(r), Path: r.URL.Path,
@@ -367,6 +424,115 @@ func (s *Server) journaledHandler(next http.Handler) http.Handler {
 			Status:  rec.status, Bytes: rec.bytes,
 		})
 	})
+}
+
+// serveModeHTTP 按 replay/record/passthrough 服务一个 HTTP 请求。
+// WS 升级请求交回路由表（WS 处理器自行区分模式：直通/回放/离线）。
+func (s *Server) serveModeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		s.route.ServeHTTP(w, r)
+		return
+	}
+	if s.mode == ModeReplay {
+		s.serveReplayHTTP(w, r)
+		return
+	}
+	s.serveUpstreamHTTP(w, r)
+}
+
+// serveReplayHTTP 严格匹配 cassette 并回放；miss 显式失败。
+func (s *Server) serveReplayHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayBodyBytes))
+	if err != nil {
+		http.Error(w, "feishumock: 读取回放请求失败", http.StatusBadRequest)
+		return
+	}
+	key := httpMatchKey(r.Method, requestHost(r), r.URL.Path, r.Header.Get("X-Command"), body, r.Header.Get("Content-Type"))
+	event, err := s.replay.matchHTTP(key)
+	if err != nil {
+		s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+			Command: r.Header.Get("X-Command"), Unmatched: "回放未命中"})
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	respBody, err := s.replay.readBlob(event.RespBodyRef)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	for name, values := range event.RespHeaders {
+		for _, v := range values {
+			if text, ok := v.(string); ok {
+				w.Header().Add(name, text)
+			}
+		}
+	}
+	if w.Header().Get("Content-Type") == "" {
+		if event.Command != "" || event.Path == "/im/gateway/" {
+			w.Header().Set("Content-Type", "application/x-protobuf")
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+		}
+	}
+	status := event.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(respBody)
+}
+
+// serveUpstreamHTTP 把请求按原 URL 转发真实上游，回写响应；record 模式落盘。
+func (s *Server) serveUpstreamHTTP(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayBodyBytes))
+	if err != nil {
+		http.Error(w, "feishumock: 读取请求失败", http.StatusBadRequest)
+		return
+	}
+	upstreamURL := "https://" + r.Host + r.RequestURI
+	upstreamReq, err := http.NewRequestWithContext(r.Context(), r.Method, upstreamURL, bytes.NewReader(body))
+	if err != nil {
+		http.Error(w, "feishumock: 构建上游请求失败", http.StatusBadGateway)
+		return
+	}
+	upstreamReq.Header = r.Header.Clone()
+	start := time.Now()
+	resp, err := s.upstream.RoundTrip(upstreamReq)
+	duration := time.Since(start)
+	if err != nil {
+		if s.record != nil {
+			s.record.RecordHTTP(&HTTPEvent{
+				Method: r.Method, Host: requestHost(r), Path: r.URL.Path,
+				Command: r.Header.Get("X-Command"), Error: err.Error(), DurationMS: duration.Milliseconds(),
+			}, body, nil)
+		}
+		http.Error(w, "feishumock: 上游请求失败（record 模式不伪造成功）", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxGatewayBodyBytes))
+	if err != nil {
+		http.Error(w, "feishumock: 读上游响应失败", http.StatusBadGateway)
+		return
+	}
+	if s.record != nil {
+		s.record.RecordHTTP(&HTTPEvent{
+			Method: r.Method, Host: requestHost(r), Path: r.URL.Path,
+			Command: r.Header.Get("X-Command"), Status: resp.StatusCode,
+			DurationMS:  duration.Milliseconds(),
+			RespHeaders: recordedResponseHeaders(resp.Header),
+			MatchKey:    httpMatchKey(r.Method, requestHost(r), r.URL.Path, r.Header.Get("X-Command"), body, r.Header.Get("Content-Type")),
+		}, body, respBody)
+	}
+	for _, name := range []string{"Content-Type", "Set-Cookie", "X-Flow-Key", "Location"} {
+		if values := resp.Header.Values(name); len(values) > 0 {
+			for _, v := range values {
+				w.Header().Add(name, v)
+			}
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
 }
 
 // statusRecorder 捕获响应状态与字节数；必须转发 Hijacker/Flusher，
