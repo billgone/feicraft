@@ -62,9 +62,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	_ = ctx
-	if err := server.ServeUntil(ctx); err != nil {
-		fmt.Fprintf(stderr, "feishumock: %v\n", err)
+	<-ctx.Done()
+	// record 模式在 Close 中落盘 manifest；正常关闭不算失败。
+	if err := server.Close(); err != nil {
+		fmt.Fprintf(stderr, "feishumock: 关闭失败: %v\n", err)
 		return 1
 	}
 	return 0

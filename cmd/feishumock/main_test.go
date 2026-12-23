@@ -4,6 +4,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,4 +106,40 @@ func TestMockOptionsMapping(t *testing.T) {
 			}
 		}
 	}
+}
+
+// run() 启动后必须保持监听（此前 Start+ServeUntil 双启动导致启动即退出的
+// 缺陷，AC-2 生产验收发现）：Profile 落盘后控制面端口必须可连通。
+func TestRunKeepsServing(t *testing.T) {
+	stateDir := t.TempDir()
+	done := make(chan int, 1)
+	go func() { done <- run([]string{"--state-dir", stateDir}, &bytes.Buffer{}, &bytes.Buffer{}) }()
+	profilePath := filepath.Join(stateDir, "server-profile.json")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(profilePath); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var profile struct {
+		NativeHTTPS string `json:"native_https"`
+	}
+	body, err := os.ReadFile(profilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &profile); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp", profile.NativeHTTPS, time.Second)
+		if err == nil {
+			_ = conn.Close()
+			return // 监听保持，缺陷已修复
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("启动后原生入口不可连通：Mock 进程提前退出")
 }
