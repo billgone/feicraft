@@ -38,6 +38,77 @@ func (s *Server) controlMux() http.Handler {
 	mux.HandleFunc("GET /control/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"code": 0, "data": s.stateSnapshot()})
 	})
+	// 推送族触发（外部进程驱动 Mock 的主通道）。
+	mux.HandleFunc("POST /control/push", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Type      string `json:"type"` // message | gzip_message | reaction | read | batchcopy | sidonly
+			ChatID    string `json:"chat_id"`
+			SenderID  string `json:"sender_id"`
+			Text      string `json:"text"`
+			MessageID string `json:"message_id"`
+			ReadCount int32  `json:"read_count"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "feishumock: 非法 JSON: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		sender := body.SenderID
+		if sender == "" {
+			sender = peerUserID
+		}
+		var err error
+		switch body.Type {
+		case "message":
+			err = s.PushMessage(body.ChatID, sender, body.Text)
+		case "gzip_message":
+			err = s.PushMessageEncoded(body.ChatID, sender, body.Text, "gzip")
+		case "reaction":
+			if err0 := s.PutReactionForTest(body.MessageID, sender); err0 != nil {
+				err = err0
+				break
+			}
+			err = s.PushReactionEvent(body.MessageID)
+		case "read":
+			err = s.PushReadReceipt(body.ChatID, body.MessageID, body.ReadCount)
+		case "batchcopy":
+			err = s.PushBatchCopy(body.ChatID)
+		case "sidonly":
+			err = s.PushSidOnly()
+		default:
+			http.Error(w, "feishumock: 未知推送类型 "+body.Type, http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			http.Error(w, "feishumock: 推送失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"code": 0})
+	})
+	// WS 断连故障注入。
+	mux.HandleFunc("POST /control/ws/close", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Abnormal bool `json:"abnormal"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "feishumock: 非法 JSON: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.CloseConns(body.Abnormal)
+		writeJSON(w, map[string]any{"code": 0})
+	})
+	// 网关命令故障注入（HTTP 状态）。
+	mux.HandleFunc("POST /control/fault", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Command    int32 `json:"command"`
+			HTTPStatus int   `json:"http_status"` // 0 清除
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "feishumock: 非法 JSON: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.SetFault(body.Command, body.HTTPStatus)
+		writeJSON(w, map[string]any{"code": 0})
+	})
 	return mux
 }
 

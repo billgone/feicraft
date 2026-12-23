@@ -59,6 +59,7 @@ type Server struct {
 	controlSrv *http.Server
 	started    bool
 	ws         *wsHub
+	faults     map[int32]int
 }
 
 // New 构造 Server（不监听）。当前仅支持 offline 模式。
@@ -96,6 +97,9 @@ func (s *Server) installRoutes() {
 	s.installAuthRoutes()
 	s.installGatewayRoutes()
 	s.installWSRoutes()
+	s.installContactCommands()
+	s.installCalendarCommands()
+	s.installMediaRoutes()
 }
 
 // installControlRoutes 预留控制面路由安装点（controlMux 已内联注册）。
@@ -246,7 +250,8 @@ func (s *Server) Reset() {
 // ResetJournal 清空通信记录。
 func (s *Server) ResetJournal() { s.journ.reset() }
 
-// routeTable 按 host+path 分派请求；host 支持后缀通配（如 .feishucdn.com）。
+// routeTable 按 host+path 分派请求；host 支持后缀通配（如 .feishucdn.com），
+// path 支持前缀匹配（下载路径含动态段）。
 type routeTable struct {
 	mu     sync.RWMutex
 	routes []route
@@ -254,8 +259,9 @@ type routeTable struct {
 
 type route struct {
 	host    string // 精确主机或后缀通配（".feishucdn.com" 形式）
-	path    string // 精确路径（保留客户端发来的原始路径）
+	path    string // 精确路径或前缀（prefix=true）
 	method  string // 空为任意
+	prefix  bool   // path 按前缀匹配
 	handler http.HandlerFunc
 }
 
@@ -267,40 +273,52 @@ func (t *routeTable) add(host, path, method string, handler http.HandlerFunc) {
 	t.routes = append(t.routes, route{host: trimLower(host), path: normalizePath(path), method: strings.ToUpper(method), handler: handler})
 }
 
+func (t *routeTable) addPrefix(host, prefix, method string, handler http.HandlerFunc) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.routes = append(t.routes, route{host: trimLower(host), path: prefix, method: strings.ToUpper(method), prefix: true, handler: handler})
+}
+
 // ServeHTTP 按官方主机与路径分派；未注册路由显式失败（禁静默兜底）。
+// 命中优先级：精确主机+精确路径 > 精确主机+前缀 > 通配主机。
 func (t *routeTable) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := requestHost(r)
 	path := normalizePath(r.URL.Path)
 	t.mu.RLock()
-	var (
-		candidate *route
-		exactHost bool
-	)
+	var best *route
+	bestScore := 0
 	for i := range t.routes {
 		rt := &t.routes[i]
 		if !hostMatches(rt.host, host) {
 			continue
 		}
-		if rt.path != path {
+		if rt.prefix {
+			if !strings.HasPrefix(path, rt.path) {
+				continue
+			}
+		} else if rt.path != path {
 			continue
 		}
 		if rt.method != "" && rt.method != r.Method {
 			continue
 		}
-		isExact := rt.host != "" && !strings.HasPrefix(rt.host, ".")
-		if candidate == nil || (isExact && !exactHost) {
-			candidate, exactHost = rt, isExact
+		score := 1
+		if rt.host != "" && !strings.HasPrefix(rt.host, ".") {
+			score += 2
 		}
-		if isExact {
-			break
+		if !rt.prefix {
+			score += 1
+		}
+		if score > bestScore {
+			best, bestScore = rt, score
 		}
 	}
 	t.mu.RUnlock()
-	if candidate == nil {
+	if best == nil {
 		http.Error(w, "feishumock: 未注册路由 "+host+path, http.StatusNotFound)
 		return
 	}
-	candidate.handler(w, r)
+	best.handler(w, r)
 }
 
 func requestHost(r *http.Request) string {

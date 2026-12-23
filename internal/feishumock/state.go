@@ -79,6 +79,10 @@ type scenario struct {
 	csrfCookie    string
 
 	im *imState
+	// calendar 是日历场景状态（M3c）。
+	calendar *calendarState
+	// media 是媒体/上传状态（M3c）。
+	media *mediaState
 }
 
 func newScenario(now func() time.Time) *scenario {
@@ -92,6 +96,8 @@ func newScenario(now func() time.Time) *scenario {
 		deviceCookie:  "mock-device-id",
 		csrfCookie:    "mock-csrf-token",
 		im:            newIMState(),
+		calendar:      newCalendarState(),
+		media:         newMediaState(),
 	}
 }
 
@@ -100,4 +106,6 @@ func (s *scenario) reset() {
 	defer s.mu.Unlock()
 	s.qr = qrFlow{}
 	s.im.reset()
+	s.calendar.reset()
+	s.media.reset()
 }

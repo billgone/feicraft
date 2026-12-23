@@ -26,7 +26,7 @@ func (s *Server) installGatewayRoutes() {
 // commandHandler 处理单个网关命令：入参请求 Packet 的 payload，返回响应消息。
 type commandHandler func(s *Server, req *proto.Packet) (goproto.Message, error)
 
-// handleGateway 收包 → 分派 → 回包。
+// handleGateway 收包 → 分派 → 回包（故障注入优先于分派）。
 func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayBodyBytes))
 	if err != nil {
@@ -36,6 +36,10 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	packet, err := proto.ParsePacket(body)
 	if err != nil {
 		http.Error(w, "feishumock: 非法 Packet", http.StatusBadRequest)
+		return
+	}
+	if status := s.faultStatus(packet.Command); status != 0 {
+		http.Error(w, fmt.Sprintf("feishumock: 命令 %d 故障注入 HTTP %d", packet.Command, status), status)
 		return
 	}
 	handler, ok := gatewayCommands[packet.Command]
@@ -64,6 +68,27 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		Status:      0,
 		Payload:     payload,
 	}))
+}
+
+// faultStatus 返回命令的故障注入 HTTP 状态（0=正常）。
+func (s *Server) faultStatus(command int32) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.faults[command]
+}
+
+// SetFault 注入/清除网关命令的 HTTP 状态故障（控制面）。
+func (s *Server) SetFault(command int32, httpStatus int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.faults == nil {
+		s.faults = map[int32]int{}
+	}
+	if httpStatus == 0 {
+		delete(s.faults, command)
+		return
+	}
+	s.faults[command] = httpStatus
 }
 
 // 网关命令号（proto 包未命名的沿用生产常量字面量；依据
