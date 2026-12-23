@@ -107,9 +107,10 @@ type Client struct {
 
 	// calendarMu 保护日历列表缓存（迭代 018）：可见日历 ID 供范围实例
 	// 查询（cmd 1010006）使用，角色表用于实例可编辑性推导。
-	calendarMu    sync.Mutex
-	calendarIDs   []string
-	calendarRoles map[string]string
+	calendarMu      sync.Mutex
+	calendarIDs     []string
+	calendarRoles   map[string]string
+	calendarPrimary string
 }
 
 func New(opts Options) (*Client, error) {

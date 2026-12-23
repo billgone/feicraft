@@ -33,8 +33,9 @@ func (c *Client) Calendars(ctx context.Context) ([]calendar.Calendar, error) {
 	out := make([]calendar.Calendar, 0, len(response.GetCalendars()))
 	ids := make([]string, 0, len(response.GetCalendars()))
 	roles := make(map[string]string, len(response.GetCalendars()))
-	for _, item := range response.GetCalendars() {
-		item, err := calendarFromProto(item)
+	primary := ""
+	for _, raw := range response.GetCalendars() {
+		item, err := calendarFromProto(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -43,8 +44,11 @@ func (c *Client) Calendars(ctx context.Context) ([]calendar.Calendar, error) {
 			ids = append(ids, item.ID)
 		}
 		roles[item.ID] = item.Role
+		if item.Primary {
+			primary = item.ID
+		}
 	}
-	c.setCalendarIndex(ids, roles)
+	c.setCalendarIndex(ids, roles, primary)
 	return out, nil
 }
 
@@ -85,6 +89,10 @@ func (c *Client) CalendarInstances(ctx context.Context, query calendar.InstanceQ
 		return nil, err
 	}
 	out := make([]calendar.EventInstance, 0, len(response.GetCalendarEventInstance()))
+	// 同一事件（同 unique_key）会出现在每位参与人的日历里；官方客户端只
+	// 渲染一次。按 key 去重并优先保留主日历上的副本（携带本人 RSVP 视角）。
+	primary := c.primaryCalendarID()
+	seenKeys := make(map[string]int)
 	for _, item := range response.GetCalendarEventInstance() {
 		if item == nil {
 			return nil, errors.New("日历实例响应包含空项")
@@ -94,7 +102,11 @@ func (c *Client) CalendarInstances(ctx context.Context, query calendar.InstanceQ
 			return nil, fmt.Errorf("日历实例 %s 缺少事件 %s 详情", item.GetId(), item.GetEventRefId())
 		}
 		timezone := event.GetStartTimezone()
+		// 服务端部分日历/事件的 timezone 是数字时区 ID（无 IANA 名）；
+		// 实例时间为 epoch 秒，显示时区缺失或不可解析时回退查询时区。
 		if timezone == "" {
+			timezone = query.Timezone
+		} else if _, err := calendarLocation(timezone); err != nil {
 			timezone = query.Timezone
 		}
 		start, err := calendarTimestamp(item.GetBeginTime(), timezone)
@@ -112,7 +124,7 @@ func (c *Client) CalendarInstances(ctx context.Context, query calendar.InstanceQ
 				break
 			}
 		}
-		out = append(out, calendar.EventInstance{
+		built := calendar.EventInstance{
 			ID: item.GetId(), EventID: item.GetEventRefId(), CalendarID: item.GetCalendarId(),
 			OrganizerID: event.GetOrganizerCalendarId(), Key: event.GetUniqueKey(),
 			OriginalTime: time.Unix(event.GetOriginalTime(), 0), EventServerID: event.GetId(),
@@ -122,17 +134,37 @@ func (c *Client) CalendarInstances(ctx context.Context, query calendar.InstanceQ
 			Canceled: event.GetStatus() == pbentities.CalendarEvent_CANCELLED,
 			RSVP:     event.GetSelfAttendeeStatus().String(),
 			Editable: c.calendarEditable(item.GetCalendarId()),
-		})
+		}
+		key := event.GetUniqueKey()
+		if key == "" {
+			out = append(out, built)
+			continue
+		}
+		if prev, ok := seenKeys[key]; ok {
+			if built.CalendarID == primary {
+				out[prev] = built
+			}
+			continue
+		}
+		seenKeys[key] = len(out)
+		out = append(out, built)
 	}
 	return out, nil
 }
 
-// setCalendarIndex 记录最近一次日历列表的可见 ID 与访问角色。
-func (c *Client) setCalendarIndex(ids []string, roles map[string]string) {
+// setCalendarIndex 记录最近一次日历列表的可见 ID、访问角色与主日历。
+func (c *Client) setCalendarIndex(ids []string, roles map[string]string, primary string) {
 	c.calendarMu.Lock()
 	defer c.calendarMu.Unlock()
 	c.calendarIDs = ids
 	c.calendarRoles = roles
+	c.calendarPrimary = primary
+}
+
+func (c *Client) primaryCalendarID() string {
+	c.calendarMu.Lock()
+	defer c.calendarMu.Unlock()
+	return c.calendarPrimary
 }
 
 func (c *Client) visibleCalendarIDs() []string {

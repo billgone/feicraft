@@ -79,12 +79,17 @@ func TestCalendarEventToProtoRejectsInvalidValues(t *testing.T) {
 	}
 }
 
-func TestCalendarEventFromProtoRejectsInvalidTimestamp(t *testing.T) {
+func TestCalendarEventFromProtoHandlesInvalidTimezone(t *testing.T) {
+	// 不可解析时区（含数字时区 ID）回退本地时区显示，不再整卡报错。
 	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	message := serverEventFixture(fixed)
 	message.StartTimezone = goproto.String("Bad/Zone")
-	if _, err := serverEventFromProto(message); err == nil {
-		t.Fatal("expected timezone error")
+	event, err := serverEventFromProto(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Timezone != time.Local.String() {
+		t.Fatalf("timezone = %q, want %q", event.Timezone, time.Local.String())
 	}
 	if _, err := serverEventFromProto(nil); err == nil {
 		t.Fatal("expected nil event error")
@@ -120,5 +125,24 @@ func TestCalendarLocationVariants(t *testing.T) {
 		if _, err := calendarLocation(name); err == nil {
 			t.Fatalf("calendarLocation(%q) should fail", name)
 		}
+	}
+}
+
+func TestServerEventNumericTimezoneFallsBackToLocal(t *testing.T) {
+	// 详情响应里 timezone 可能是数字时区 ID；时间为 epoch 秒，
+	// 显示时区回退本地时区而不是整卡报错。
+	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	message := serverEventFixture(fixed)
+	message.StartTimezone = goproto.String("7637332602378046649")
+	message.EndTimezone = goproto.String("7637332602378046649")
+	event, err := serverEventFromProto(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !event.Start.Equal(fixed.In(time.Local)) {
+		t.Fatalf("start = %v, want local %v", event.Start, fixed.In(time.Local))
+	}
+	if event.Timezone != time.Local.String() {
+		t.Fatalf("timezone = %q, want %q", event.Timezone, time.Local.String())
 	}
 }

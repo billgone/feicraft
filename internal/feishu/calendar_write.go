@@ -252,11 +252,21 @@ func serverEventFromProto(message *pbentities.CalendarEvent) (calendar.Event, er
 	if message == nil {
 		return calendar.Event{}, errors.New("日程响应缺少 event")
 	}
-	start, err := calendarTimestamp(message.GetStart(), message.GetStartTimezone())
+	// 服务端部分日历/事件的 timezone 是数字时区 ID（无 IANA 名）；时间为
+	// epoch 秒，显示时区不可解析时回退本地时区。
+	timezone := message.GetStartTimezone()
+	if _, err := calendarLocation(timezone); err != nil {
+		timezone = time.Local.String()
+	}
+	endzone := message.GetEndTimezone()
+	if _, err := calendarLocation(endzone); err != nil {
+		endzone = time.Local.String()
+	}
+	start, err := calendarTimestamp(message.GetStart(), timezone)
 	if err != nil {
 		return calendar.Event{}, err
 	}
-	end, err := calendarTimestamp(message.GetEnd(), message.GetEndTimezone())
+	end, err := calendarTimestamp(message.GetEnd(), endzone)
 	if err != nil {
 		return calendar.Event{}, err
 	}
@@ -271,7 +281,7 @@ func serverEventFromProto(message *pbentities.CalendarEvent) (calendar.Event, er
 		ID: message.GetId(), CalendarID: message.GetCalendarId(), CreatorCalendarID: message.GetCreatorCalendarId(),
 		OrganizerCalendarID: message.GetOrganizerCalendarId(), Key: message.GetUniqueKey(), OriginalTime: time.Unix(message.GetOriginalTime(), 0),
 		Summary: message.GetSummary(), Description: message.GetDescription(), Location: location,
-		Start: start, End: end, Timezone: message.GetStartTimezone(), AllDay: message.GetIsAllDay(),
+		Start: start, End: end, Timezone: timezone, AllDay: message.GetIsAllDay(),
 		Color: calendarProtoColor(message.GetColor()),
 	}
 	if message.GetRrule() != "" {
