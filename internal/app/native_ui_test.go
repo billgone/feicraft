@@ -29,9 +29,8 @@ func TestNativeHeadlessUIE2E(t *testing.T) {
 		NewClient: func(session model.SessionData) (uimodel.Client, error) {
 			return feishu.New(feishu.Options{
 				Session: session, Tickets: service, HTTP: g.http,
-				Dial:       localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"},
-				GatewayURL: g.server.URL + "/im/gateway/",
-			})
+				Dial:       g.dialer(auth.DefaultRegion()),
+							})
 		},
 	})
 	defer controller.Close()

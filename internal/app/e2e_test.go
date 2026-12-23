@@ -10,8 +10,6 @@ import (
 	"image"
 	"io"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -19,7 +17,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/gorilla/websocket"
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
@@ -63,371 +60,6 @@ func (v *memoryVault) Delete(_ context.Context, key string) error {
 	defer v.mu.Unlock()
 	delete(v.data, key)
 	return nil
-}
-
-type routeHTTP struct {
-	base         *httptest.Server
-	sendMu       sync.Mutex
-	sendBodies   [][]byte
-	sendCommands []string
-	upgrades     int
-}
-
-func (h *routeHTTP) Do(req *http.Request) (*http.Response, error) {
-	clone := req.Clone(req.Context())
-	u := *req.URL
-	u.Scheme = "http"
-	u.Host = strings.TrimPrefix(h.base.URL, "http://")
-	clone.URL = &u
-	if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/im/gateway/") {
-		body, err := io.ReadAll(req.Body)
-		if err != nil {
-			return nil, err
-		}
-		clone.Body = io.NopCloser(bytes.NewReader(body))
-		clone.ContentLength = int64(len(body))
-		h.sendMu.Lock()
-		h.sendBodies = append(h.sendBodies, body)
-		h.sendCommands = append(h.sendCommands, req.Header.Get("X-Command"))
-		h.sendMu.Unlock()
-	}
-	return h.base.Client().Do(clone)
-}
-
-type localDialer struct{ url string }
-
-func (d localDialer) Dial(ctx context.Context, raw string) (feishu.WebSocketConn, error) {
-	source, err := url.Parse(raw)
-	if err != nil {
-		return nil, err
-	}
-	target, err := url.Parse(d.url)
-	if err != nil {
-		return nil, err
-	}
-	target.RawQuery = source.RawQuery
-	dialer := websocket.Dialer{HandshakeTimeout: 2 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, target.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	return conn, nil
-}
-
-type fakeGateway struct {
-	server    *httptest.Server
-	http      *routeHTTP
-	connected chan struct{}
-	closed    chan struct{}
-	once      sync.Once
-	closeOnce sync.Once
-}
-
-// gatewayConfig 描述场景测试所需的网关行为变体；零值即默认成功路径。
-type gatewayConfig struct {
-	sendHTTPStatus int      // 非 0 时发送接口返回该状态码，用于发送失败场景
-	extraPushes    [][]byte // 在首条文本消息前推送的额外帧，用于非文本/未知消息场景
-	dropAfterPush  bool     // 推送首条文本后立即异常关闭连接，用于重连场景
-	// pullBySids / pullByIds 分别接管 X-Command=12001（按 sid 补拉包）与
-	// X-Command=8（按 id 补拉消息）的网关响应；入参是请求信封字节，返回
-	// 响应信封字节。nil 时收到对应命令按意外请求报错。
-	pullBySids func(body []byte) []byte
-	pullByIds  func(body []byte) []byte
-	// pullChats 接管 X-Command=64（会话详情）的网关响应；nil 时返回空
-	// 会话集（会话列表名称回退显示 id）。
-	pullChats func(body []byte) []byte
-	// pullChatters 接管 X-Command=46（成员资料，R3 成员名解析）；nil 时
-	// 返回空资料集（发送者名回退显示 id）。
-	pullChatters func(body []byte) []byte
-	// catchupFeed 接管 cmd 1000；nil 返回空 feed，避免已连接场景额外补收。
-	catchupFeed func(body []byte) []byte
-	// markRead / pullHistory 接管 cmd 40/43；未配置时返回确定的空响应。
-	markRead    func(body []byte) []byte
-	pullHistory func(body []byte) []byte
-	// skipDefaultPush 跳过默认的 oc_chat P2P 文本推送，让 extraPushes 完全
-	// 决定推送序列（需要固定消息到达顺序的场景使用）。
-	skipDefaultPush bool
-	// pushSink 是触发式推送钩子（可选）：非 nil 时，WS handler 在既有推送
-	// 序列完成后启动独立写出协程，测试在时序关键点（发送确认后、水位断言
-	// 前后）向该通道投递整帧并由 handler 原样写出。既有默认推送与
-	// extraPushes 语义不变；通道由测试在结束时关闭，写失败或通道关闭时协
-	// 程退出，不干扰既有读循环。
-	pushSink chan []byte
-	// putMessage 接管 X-Command=5（发送消息）的网关响应；入参是请求信封字
-	// 节，返回响应信封字节（镜像服务端 putMessageResponse 确认语义，供测
-	// 试记录本次发送的 message id）。nil 时保持既有固定桩（fake-reply 断
-	// 言 + 固定确认 id），行为不变。
-	putMessage func(body []byte) []byte
-	// cmd24/25/26/51 hooks 让消息动作全链路只访问本地假网关。
-	pullReactions   func(body []byte) []byte
-	putReaction     func(body []byte) []byte
-	deleteReaction  func(body []byte) []byte
-	transmitMessage func(body []byte) []byte
-	// patchChatSetting 接管 X-Command=60（会话设置，iter-020 免打扰/@
-	// 所有人免打扰）；入参是请求信封字节，返回响应信封字节。nil 时收到
-	// cmd 60 按意外请求报错。
-	patchChatSetting func(body []byte) []byte
-}
-
-func newFakeGateway(t *testing.T) *fakeGateway {
-	t.Helper()
-	return newFakeGatewayWith(t, gatewayConfig{})
-}
-
-func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
-	t.Helper()
-	g := &fakeGateway{connected: make(chan struct{}), closed: make(chan struct{})}
-	mux := http.NewServeMux()
-	// 二维码扫码登录端点：init 返回令牌，轮询立即成功并经 Set-Cookie 下发会话。
-	mux.HandleFunc("/accounts/qrlogin/init", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.Header.Get("X-App-Id") != "1" {
-			t.Errorf("unexpected QR init request: %s x-app-id=%q", r.Method, r.Header.Get("X-App-Id"))
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("X-Flow-Key", "fake-flow")
-		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
-			"next_step": "qr_login_polling", "step_info": map[string]any{"token": "fake-qr-token"},
-		}})
-	})
-	mux.HandleFunc("/accounts/qrlogin/polling", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Flow-Key") != "fake-flow" {
-			t.Errorf("QR polling without flow key: %q", r.Header.Get("X-Flow-Key"))
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		w.Header().Add("Set-Cookie", "session=fake-session; Domain=.feishu.cn; Path=/; Secure; HttpOnly")
-		w.Header().Add("Set-Cookie", "passport_web_did=fake-device; Domain=.feishu.cn; Path=/; Secure")
-		w.Header().Add("Set-Cookie", "swp_csrf_token=fake-csrf; Domain=.feishu.cn; Path=/; Secure")
-		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
-			"next_step": "enter_app", "step_info": map[string]any{"status": 0, "mode": "redirect", "cross_login_uri": "https://open-dev.feishu.cn/next/messenger"},
-		}})
-	})
-	mux.HandleFunc("/next/messenger", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("/suite/passport/frontier_ticket/", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("local_device_id"); got != "fake-device" {
-			t.Errorf("ticket device ID = %q", got)
-		}
-		writeJSON(w, map[string]any{"code": 0, "ticket": "fake-ticket"})
-	})
-	mux.HandleFunc("/accounts/web/user", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user": map[string]string{"id": "ou_self", "name": "Test User"}}})
-	})
-	mux.HandleFunc("/settings/v3/", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"meta": map[string]any{"complete": true}, "data": map[string]any{"client_frontier_config": map[string]any{"lark_frontier_app_key": "fake-app"}}})
-	})
-	mux.HandleFunc("/im/gateway/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("unexpected gateway request: %s command=%q", r.Method, r.Header.Get("X-Command"))
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		switch r.Header.Get("X-Command") {
-		case "5":
-			if cfg.putMessage != nil {
-				w.Header().Set("Content-Type", "application/x-protobuf")
-				_, _ = w.Write(cfg.putMessage(body))
-				return
-			}
-			if cfg.sendHTTPStatus != 0 {
-				http.Error(w, "send rejected", cfg.sendHTTPStatus)
-				return
-			}
-			packet, err := proto.ParsePacket(body)
-			if err != nil {
-				t.Errorf("invalid outgoing packet: %v", err)
-			} else if packet.Command != proto.CommandPutMessage {
-				t.Errorf("unexpected command %d", packet.Command)
-			} else {
-				// 断言改为生成类型解码：富文本必须在官方 schema 的字段 14。
-				var req pbmessages.PutMessageRequest
-				if uerr := goproto.Unmarshal(packet.Payload, &req); uerr != nil {
-					t.Errorf("decode PutMessageRequest: %v", uerr)
-				} else {
-					rich := req.GetContent().GetRichText()
-					if rich == nil {
-						t.Errorf("PutMessageRequest 缺少 content.rich_text")
-					} else if rich.GetInnerText() != "fake-reply" {
-						t.Errorf("rich_text.inner_text = %q", rich.GetInnerText())
-					}
-					if req.GetContent().GetTitle() != "" {
-						t.Errorf("title 槽位应留空，实际 %q", req.GetContent().GetTitle())
-					}
-					if req.GetChatId() != "oc_chat" {
-						t.Errorf("chat_id = %q", req.GetChatId())
-					}
-				}
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(putMessageResponse("om_confirmed"))
-		case "24":
-			if cfg.pullReactions == nil {
-				t.Errorf("场景未配置 24 拉取回应响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.pullReactions(body))
-		case "25":
-			if cfg.putReaction == nil {
-				t.Errorf("场景未配置 25 新增回应响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.putReaction(body))
-		case "26":
-			if cfg.deleteReaction == nil {
-				t.Errorf("场景未配置 26 撤销回应响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.deleteReaction(body))
-		case "51":
-			if cfg.transmitMessage == nil {
-				t.Errorf("场景未配置 51 转发响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.transmitMessage(body))
-		case "60":
-			if cfg.patchChatSetting == nil {
-				t.Errorf("场景未配置 60 会话设置响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.patchChatSetting(body))
-		case "12001":
-			if cfg.pullBySids == nil {
-				t.Errorf("场景未配置 12001 补拉响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.pullBySids(body))
-		case "8":
-			if cfg.pullByIds == nil {
-				t.Errorf("场景未配置 cmd 8 补拉响应")
-				http.Error(w, "bad request", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.pullByIds(body))
-		case "1000":
-			if cfg.catchupFeed != nil {
-				_, _ = w.Write(cfg.catchupFeed(body))
-			} else {
-				_, _ = w.Write(actionTestResponse(1000, &pbfeed.PullFeedCardsResponse{}))
-			}
-		case "40":
-			if cfg.markRead != nil {
-				_, _ = w.Write(cfg.markRead(body))
-			} else {
-				_, _ = w.Write(actionTestResponse(40, &pbmessages.PutReadMessagesResponse{}))
-			}
-		case "43":
-			if cfg.pullHistory != nil {
-				_, _ = w.Write(cfg.pullHistory(body))
-			} else {
-				_, _ = w.Write(actionTestResponse(43, &pbmessages.PullMessagesByPositionsResponse{}))
-			}
-		case "64":
-			if cfg.pullChats == nil {
-				// 默认返回空会话集：控制器解析不到名称时回退显示 id。
-				empty, err := goproto.Marshal(&pbchats.PullChatsByIdsResponse{})
-				if err != nil {
-					t.Errorf("marshal 空 PullChatsByIdsResponse: %v", err)
-					http.Error(w, "bad request", http.StatusBadRequest)
-					return
-				}
-				w.Header().Set("Content-Type", "application/x-protobuf")
-				_, _ = w.Write(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
-					Command: proto.CommandPullChatsByIds, Payload: empty}))
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.pullChats(body))
-		case "46":
-			if cfg.pullChatters == nil {
-				// 默认返回空资料集：控制器解析不到发送者名时回退显示 id。
-				empty, err := goproto.Marshal(&pbchatters.PullChattersByIdsResponse{})
-				if err != nil {
-					t.Errorf("marshal 空 PullChattersByIdsResponse: %v", err)
-					http.Error(w, "bad request", http.StatusBadRequest)
-					return
-				}
-				w.Header().Set("Content-Type", "application/x-protobuf")
-				// cmd 46 成员资料（proto 层未命名常量，用字面量）。
-				_, _ = w.Write(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB,
-					Command: 46, Payload: empty}))
-				return
-			}
-			w.Header().Set("Content-Type", "application/x-protobuf")
-			_, _ = w.Write(cfg.pullChatters(body))
-		default:
-			t.Errorf("unexpected gateway command %q", r.Header.Get("X-Command"))
-			http.Error(w, "bad request", http.StatusBadRequest)
-		}
-	})
-	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		if got := r.URL.Query().Get("ticket"); got != "fake-ticket" {
-			t.Errorf("websocket ticket = %q query=%q", got, r.URL.RawQuery)
-		}
-		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upgrade websocket: %v", err)
-			return
-		}
-		g.http.sendMu.Lock()
-		g.http.upgrades++
-		g.http.sendMu.Unlock()
-		g.once.Do(func() { close(g.connected) })
-		defer conn.Close()
-		defer g.closeOnce.Do(func() { close(g.closed) })
-		for _, extra := range cfg.extraPushes {
-			if err := conn.WriteMessage(websocket.BinaryMessage, extra); err != nil {
-				return
-			}
-		}
-		if !cfg.skipDefaultPush {
-			if err := conn.WriteMessage(websocket.BinaryMessage, incomingMessage()); err != nil {
-				return
-			}
-		}
-		if cfg.dropAfterPush && g.http.upgrades <= 1 {
-			// 仅首次连接在推送后异常关闭，触发一次自动重连；后续连接保持
-			// 打开，避免持续断连刷屏导致渲染不确定。
-			return
-		}
-		if cfg.pushSink != nil {
-			// 触发式推送写出协程：与下方读循环并发（gorilla/websocket 允许
-			// 一读一写并发）；此前的既有推送已在同一 goroutine 内顺序完成，
-			// 无并发写冲突。写出失败或通道关闭即退出。
-			go func() {
-				for frame := range cfg.pushSink {
-					if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
-						return
-					}
-				}
-			}()
-		}
-		for {
-			if _, _, err := conn.ReadMessage(); err != nil {
-				return
-			}
-		}
-	})
-	g.server = httptest.NewServer(mux)
-	g.http = &routeHTTP{base: g.server}
-	t.Cleanup(g.server.Close)
-	return g
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
@@ -525,7 +157,7 @@ func TestRestoreStateWithFakeVaultAndHTTPGateway(t *testing.T) {
 	controller := uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: service,
 		NewClient: func(session model.SessionData) (uimodel.Client, error) {
-			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"})
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: g.dialer(auth.DefaultRegion())})
 		},
 	})
 	defer controller.Close()
@@ -546,7 +178,7 @@ func TestLoginReceiveSendDisconnectAndCloseE2E(t *testing.T) {
 	controller := uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: service,
 		NewClient: func(session model.SessionData) (uimodel.Client, error) {
-			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"})
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: g.dialer(auth.DefaultRegion())})
 		},
 	})
 	defer controller.Close()
@@ -759,8 +391,8 @@ func loginAndConnect(t *testing.T, cfg gatewayConfig) (*fakeGateway, *uimodel.Co
 		Authenticator: service,
 		NewClient: func(session model.SessionData) (uimodel.Client, error) {
 			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http,
-				Dial:       localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"},
-				GatewayURL: g.server.URL + "/im/gateway/"})
+				Dial: g.dialer(auth.DefaultRegion()),
+			})
 		},
 	})
 	t.Cleanup(func() { _ = controller.Close() })
@@ -1218,7 +850,7 @@ func buildStoredController(t *testing.T, g *fakeGateway, events chan<- model.Mes
 		OnNewMessage: func(message model.Message) { events <- message },
 		NewClient: func(session model.SessionData) (uimodel.Client, error) {
 			options := feishu.Options{Session: session, Tickets: service, HTTP: g.http,
-				Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"}
+				Dial: g.dialer(auth.DefaultRegion())}
 			var client *feishu.Client
 			var err error
 			options.OnConnected = func() { controller.ConnectionReady(client) }
@@ -1755,7 +1387,7 @@ func TestMessageActionsFakeGatewayE2E(t *testing.T) {
 	controller := uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: service,
 		NewClient: func(session model.SessionData) (uimodel.Client, error) {
-			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}, GatewayURL: g.server.URL + "/im/gateway/"})
+			return feishu.New(feishu.Options{Session: session, Tickets: service, HTTP: g.http, Dial: g.dialer(auth.DefaultRegion())})
 		},
 	})
 	defer controller.Close()

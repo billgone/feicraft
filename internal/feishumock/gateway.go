@@ -38,28 +38,50 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "feishumock: 非法 Packet", http.StatusBadRequest)
 		return
 	}
+	s.mu.Lock()
+	hook := s.commandHooks[packet.Command]
+	capture := s.commandCapture
+	s.mu.Unlock()
+	if capture != nil {
+		// 捕获在故障注入之前：故障也是"请求已到达"的证据。
+		capture(packet.Command, packet.Payload)
+	}
 	if status := s.faultStatus(packet.Command); status != 0 {
 		http.Error(w, fmt.Sprintf("feishumock: 命令 %d 故障注入 HTTP %d", packet.Command, status), status)
 		return
 	}
 	handler, ok := gatewayCommands[packet.Command]
-	if !ok {
+	if !ok && hook == nil {
 		s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
 			Command: fmt.Sprint(packet.Command), Unmatched: "未注册命令"})
 		http.Error(w, fmt.Sprintf("feishumock: 未注册网关命令 %d", packet.Command), http.StatusBadRequest)
 		return
 	}
-	respMessage, err := handler(s, &packet)
-	if err != nil {
-		s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
-			Command: fmt.Sprint(packet.Command), Unmatched: err.Error()})
-		http.Error(w, fmt.Sprintf("feishumock: 命令 %d 处理失败: %v", packet.Command, err), http.StatusBadRequest)
-		return
-	}
-	payload, err := goproto.Marshal(respMessage)
-	if err != nil {
-		http.Error(w, "feishumock: 编码响应失败", http.StatusInternalServerError)
-		return
+	var payload []byte
+	if hook != nil {
+		// 场景钩子沿用旧假网关语义：入参是完整请求信封（裸 Packet）字节。
+		custom, err := hook(body)
+		if err != nil {
+			s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+				Command: fmt.Sprint(packet.Command), Unmatched: err.Error()})
+			http.Error(w, fmt.Sprintf("feishumock: 命令 %d 场景钩子失败: %v", packet.Command, err), http.StatusBadRequest)
+			return
+		}
+		payload = custom
+	} else {
+		respMessage, err := handler(s, &packet)
+		if err != nil {
+			s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
+				Command: fmt.Sprint(packet.Command), Unmatched: err.Error()})
+			http.Error(w, fmt.Sprintf("feishumock: 命令 %d 处理失败: %v", packet.Command, err), http.StatusBadRequest)
+			return
+		}
+		encoded, err := goproto.Marshal(respMessage)
+		if err != nil {
+			http.Error(w, "feishumock: 编码响应失败", http.StatusInternalServerError)
+			return
+		}
+		payload = encoded
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
 	_, _ = w.Write(proto.MarshalPacket(proto.Packet{
@@ -68,6 +90,7 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		Status:      0,
 		Payload:     payload,
 	}))
+	return
 }
 
 // faultStatus 返回命令的故障注入 HTTP 状态（0=正常）。

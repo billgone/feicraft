@@ -77,7 +77,7 @@ func TestMockServesProductionQRLogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Mock 登录失败: %v", err)
 	}
-	if session.User.ID != "ou_mock_self" || session.User.Name != "Mock 用户" {
+	if session.User.ID != "ou_self" || session.User.Name != "Test User" {
 		t.Fatalf("用户身份错误: %+v", session.User)
 	}
 	if session.DeviceID == "" || session.AppKey == "" || session.WebAppID == "" {

@@ -43,9 +43,8 @@ func buildScenarioController(t *testing.T, cfg gatewayConfig, quickReconnect boo
 			options.Session = session
 			options.Tickets = service
 			options.HTTP = g.http
-			options.Dial = localDialer{url: "ws" + strings.TrimPrefix(g.server.URL, "http") + "/ws"}
-			options.GatewayURL = g.server.URL + "/im/gateway/"
-			return feishu.New(options)
+			options.Dial = g.dialer(options.Region)
+						return feishu.New(options)
 		},
 	})
 	t.Cleanup(func() { _ = controller.Close() })

@@ -28,6 +28,12 @@ type wsHub struct {
 	mu    sync.Mutex
 	conns map[*websocket.Conn]chan []byte
 	sid   int64
+	// M3d 测试支撑：连接即推送队列、首连断开、触发式 sink、升级计数。
+	queuedFrames       [][]byte
+	closeAfterFirstPush bool
+	firstPushDone      bool
+	pushSink           chan []byte
+	upgrades           int
 }
 
 func newWSHub() *wsHub { return &wsHub{conns: map[*websocket.Conn]chan []byte{}} }
@@ -61,8 +67,21 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 	outbound := make(chan []byte, 64)
 	s.ws.mu.Lock()
 	s.ws.conns[conn] = outbound
+	s.ws.upgrades++
+	queued := append([][]byte(nil), s.ws.queuedFrames...)
+	closeAfter := s.ws.closeAfterFirstPush && !s.ws.firstPushDone
+	if closeAfter {
+		s.ws.firstPushDone = true
+	}
+	sink := s.ws.pushSink
+	s.mu.Lock()
+	onConnect := s.onWSConnect
+	s.mu.Unlock()
 	s.ws.mu.Unlock()
 	s.journ.add(JournalEntry{Kind: KindWS, Dir: "in", Host: requestHost(r), Path: r.URL.Path})
+	if onConnect != nil {
+		onConnect()
+	}
 
 	// 写协程：推送帧由 PushCommand 投递；关闭即排空退出。
 	go func() {
@@ -72,6 +91,35 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	// 连接即推送队列（旧 extraPushes 语义）：注册后按序写出。
+	for _, frame := range queued {
+		if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+			return
+		}
+	}
+	if closeAfter {
+		// 旧 dropAfterPush 语义：首连推送后异常断开，触发一次自动重连。
+		if netConn := conn.UnderlyingConn(); netConn != nil {
+			_ = netConn.Close()
+		}
+		return
+	}
+	if sink != nil {
+		// 触发式推送 sink（旧 pushSink 语义）：与读循环并发（gorilla 一读一写）。
+		go func() {
+			for frame := range sink {
+				s.ws.mu.Lock()
+				_, alive := s.ws.conns[conn]
+				s.ws.mu.Unlock()
+				if !alive {
+					return
+				}
+				if err := conn.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+					return
+				}
+			}
+		}()
+	}
 
 	defer func() {
 		s.ws.mu.Lock()
@@ -80,6 +128,12 @@ func (s *Server) handleWSUpgrade(w http.ResponseWriter, r *http.Request) {
 		s.ws.mu.Unlock()
 		_ = conn.Close()
 		s.journ.add(JournalEntry{Kind: KindWS, Dir: "out", Host: requestHost(r), Path: r.URL.Path, Unmatched: "closed"})
+		s.mu.Lock()
+		onClose := s.onWSClose
+		s.mu.Unlock()
+		if onClose != nil {
+			onClose()
+		}
 	}()
 	for {
 		messageType, data, err := conn.ReadMessage()

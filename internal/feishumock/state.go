@@ -90,7 +90,7 @@ func newScenario(now func() time.Time) *scenario {
 		now: now,
 		self: user{
 			ID:   selfUserID,
-			Name: "Mock 用户",
+			Name: "Test User",
 		},
 		sessionCookie: "mock-session-cookie",
 		deviceCookie:  "mock-device-id",

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	selfUserID = "ou_mock_self"
+	selfUserID = "ou_self"
 	peerUserID = "ou_mock_peer"
 	botUserID  = "ou_mock_bot"
 )
