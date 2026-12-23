@@ -5,7 +5,8 @@ import (
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendar_entities"
+	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -20,14 +21,30 @@ func TestCalendarEventProtoRoundTripWithRemindersAndAttendees(t *testing.T) {
 		Attendees:  []calendar.Attendee{{ID: "ou_1", Name: "张三", Required: true, RSVP: "ACCEPT", Organizer: true}},
 		Permission: calendar.Permission{CanEdit: true, CanDelete: true},
 	}
-	message, err := calendarEventToProto(event)
+	message, err := calendarWebEventToProto(event)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if message.GetRrule() != "FREQ=WEEKLY" || len(message.GetReminders()) != 1 || message.GetReminders()[0].GetMinutes() != 5 || len(message.GetAttendees()) != 1 || message.GetAttendees()[0].GetUser().GetUserId() != "ou_1" {
+	if message.GetRrule() != "FREQ=WEEKLY" || len(message.GetReminders()) != 1 || message.GetReminders()[0].GetMinutes() != 5 || len(message.GetAttendees()) != 1 || message.GetAttendees()[0].GetAttendeeCalendarId() != "ou_1" {
 		t.Fatalf("event protobuf mapping incomplete: %+v", message)
 	}
-	roundTrip, err := calendarEventFromProto(message)
+	if len(message.GetLocations()) != 1 || message.GetLocations()[0].GetName() != "会议室 A" {
+		t.Fatalf("location mapping incomplete: %+v", message.GetLocations())
+	}
+	server := &pbentities.CalendarEvent{
+		Id: message.Id, UniqueKey: message.Key, CalendarId: message.CalendarId, OriginalTime: message.OriginalTime,
+		CreatorCalendarId: message.CreatorCalendarId, OrganizerCalendarId: message.OrganizerCalendarId,
+		Start: message.StartTime, StartTimezone: message.StartTimezone, End: message.EndTime, EndTimezone: message.EndTimezone,
+		IsAllDay: message.IsAllDay, Color: message.Color, Summary: message.Summary, Description: message.Description,
+		Rrule: message.Rrule,
+	}
+	server.Locations = message.Locations
+	server.Reminders = message.Reminders
+	server.Attendees = []*pbentities.CalendarEventAttendee{{
+		AttendeeCalendarId: message.Attendees[0].AttendeeCalendarId, DisplayName: message.Attendees[0].DisplayName,
+		IsOrganizer: message.Attendees[0].IsOrganizer, IsOptional: message.Attendees[0].IsOptional, Status: message.Attendees[0].Status,
+	}}
+	roundTrip, err := serverEventFromProto(server)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +72,7 @@ func TestCalendarEventToProtoRejectsInvalidValues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			event := base
 			tc.mutate(&event)
-			if _, err := calendarEventToProto(event); err == nil {
+			if _, err := calendarWebEventToProto(event); err == nil {
 				t.Fatal("expected error")
 			}
 		})
@@ -64,38 +81,13 @@ func TestCalendarEventToProtoRejectsInvalidValues(t *testing.T) {
 
 func TestCalendarEventFromProtoRejectsInvalidTimestamp(t *testing.T) {
 	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	message := calendarEventProtoFixture(fixed)
+	message := serverEventFixture(fixed)
 	message.StartTimezone = goproto.String("Bad/Zone")
-	if _, err := calendarEventFromProto(message); err == nil {
+	if _, err := serverEventFromProto(message); err == nil {
 		t.Fatal("expected timezone error")
 	}
-	if _, err := calendarEventFromProto(nil); err == nil {
+	if _, err := serverEventFromProto(nil); err == nil {
 		t.Fatal("expected nil event error")
-	}
-}
-
-func TestCalendarInstanceToProtoValidation(t *testing.T) {
-	fixed := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	instance := calendar.EventInstance{ID: "i", EventID: "e", CalendarID: "c", OrganizerID: "o", Key: "k", EventServerID: "s", Start: fixed, End: fixed.Add(time.Hour), Timezone: "UTC"}
-	if _, err := calendarInstanceToProto(instance); err != nil {
-		t.Fatal(err)
-	}
-	for _, mutate := range []func(*calendar.EventInstance){
-		func(i *calendar.EventInstance) { i.ID = "" },
-		func(i *calendar.EventInstance) { i.EventID = "" },
-		func(i *calendar.EventInstance) { i.CalendarID = "" },
-		func(i *calendar.EventInstance) { i.OrganizerID = "" },
-		func(i *calendar.EventInstance) { i.Key = "" },
-		func(i *calendar.EventInstance) { i.EventServerID = "" },
-		func(i *calendar.EventInstance) { i.Timezone = "" },
-		func(i *calendar.EventInstance) { i.End = i.Start },
-		func(i *calendar.EventInstance) { i.Color = "bad" },
-	} {
-		copy := instance
-		mutate(&copy)
-		if _, err := calendarInstanceToProto(copy); err == nil {
-			t.Fatalf("expected error for %+v", copy)
-		}
 	}
 }
 
@@ -103,7 +95,7 @@ func TestCalendarHelpersValidation(t *testing.T) {
 	if _, err := calendarSpan("BAD"); err == nil {
 		t.Fatal("expected span error")
 	}
-	if got, err := calendarSpan(""); err != nil || got != pbentities.CalendarEvent_NONE_SPAN {
+	if got, err := calendarSpan(""); err != nil || got != pbcalendarweb.SaveSpan_NONE_SPAN {
 		t.Fatalf("empty span = %v, %v", got, err)
 	}
 	if _, err := calendarColorToProto("bad"); err == nil {
@@ -115,12 +107,7 @@ func TestCalendarHelpersValidation(t *testing.T) {
 	if _, err := calendarFromProto(nil); err == nil {
 		t.Fatal("expected nil calendar error")
 	}
-	if _, err := calendarColorIndexForHex("bad"); err == nil {
-		t.Fatal("expected color index error")
-	}
-	if got, err := calendarColorIndexForHex(""); err != nil || got != pbentities.ColorIndex_NONE_COLOR {
-		t.Fatalf("empty color index = %v, %v", got, err)
-	}
+	var _ *pbentities.Calendar = nil
 }
 
 func TestCalendarLocationVariants(t *testing.T) {

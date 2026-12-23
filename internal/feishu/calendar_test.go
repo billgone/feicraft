@@ -6,49 +6,61 @@ import (
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendar_entities"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendars"
-	pbinstances "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/event_instances"
+	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
+	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 
+// 日历命令使用网关 improto.Command 枚举 1000001+/1010006（服务端 schema，
+// 非 renderer calendar.v1）。取证：docs/research/iter-018-calendar-gateway.md。
 func TestCalendarCommandsUseEvidenceIDsAndMapReadModels(t *testing.T) {
 	loc := time.FixedZone("GMT+8", 8*60*60)
 	start := time.Date(2026, 12, 22, 1, 0, 0, 0, loc)
 	end := start.Add(time.Hour)
 	client := actionGateway(t, []actionExchange{
-		{command: 3013, validate: func(t *testing.T, payload []byte) {
-			var request pbcalendars.GetCalendarsRequest
+		{command: 1000001, validate: func(t *testing.T, payload []byte) {
+			var request pbcalendars.SyncCalendarsRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
 				t.Fatal(err)
 			}
-			if len(request.GetIds()) != 0 {
-				t.Fatalf("日历列表 ids = %v, want empty", request.GetIds())
+			if request.GetLastUpdateTime() != 0 {
+				t.Fatalf("首次同步 last_update_time = %d, want 0", request.GetLastUpdateTime())
 			}
 		}},
-		{command: 3102, validate: func(t *testing.T, payload []byte) {
-			var request pbinstances.GetInstancesRequest
+		{command: 1010006, validate: func(t *testing.T, payload []byte) {
+			var request pbcalendarevents.QueryInstanceRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
 				t.Fatal(err)
 			}
-			if request.GetStartTime() != start.Unix() || request.GetEndTime() != end.Unix() || request.GetTimezone() != "GMT+8" {
-				t.Fatalf("范围实例请求不符: %+v", &request)
+			if len(request.GetCalendarIds()) != 1 || request.GetCalendarIds()[0] != "cal_1" {
+				t.Fatalf("范围实例 calendar_ids = %v, want [cal_1]", request.GetCalendarIds())
+			}
+			if request.GetStartTime() != start.Unix() || request.GetEndTime() != end.Unix() {
+				t.Fatalf("范围实例时间不符: %d..%d", request.GetStartTime(), request.GetEndTime())
+			}
+			if request.GetNeedsBriefEvents() {
+				t.Fatal("范围实例需要完整事件详情")
 			}
 		}},
 	}, []actionReply{
-		{command: 3013, message: &pbcalendars.GetCalendarsResponse{Calendars: []*pbentities.Calendar{{
-			Id: goproto.String("cal_1"), ServerId: goproto.String("server_1"), UserId: goproto.String("ou_1"),
-			Summary: goproto.String("工作"), DefaultTimezone: goproto.String("GMT+8"),
+		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{{
+			Id: goproto.String("cal_1"), Summary: goproto.String("工作"), Timezone: goproto.String("GMT+8"),
 			BackgroundColor: goproto.Int32(0x3370FF), IsVisible: goproto.Bool(true), IsPrimary: goproto.Bool(true),
-			SelfAccessRole: pbentities.Calendar_OWNER.Enum(),
+			AccessRole: pbentities.Calendar_WRITER.Enum(),
 		}}}},
-		{command: 3102, message: &pbinstances.GetInstancesResponse{Instances: []*pbentities.CalendarEventInstance{{
-			Id: goproto.String("inst_1"), EventId: goproto.String("event_1"), CalendarId: goproto.String("cal_1"),
-			OrganizerId: goproto.String("ou_1"), StartTime: goproto.Int64(start.Unix()), StartTimezone: goproto.String("GMT+8"),
-			EndTime: goproto.Int64(end.Unix()), EndTimezone: goproto.String("GMT+8"), Key: goproto.String("key_1"),
-			OriginalTime: goproto.Int64(start.Unix()), EventServerId: goproto.String("event_server_1"),
-			Summary: goproto.String("周例会"), IsAllDay: goproto.Bool(false), Color: goproto.Int32(0x3370FF),
-		}}}},
+		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
+			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
+				Id: goproto.String("inst_1"), EventRefId: goproto.String("event_1"), CalendarId: goproto.String("cal_1"),
+				BeginTime: goproto.Int64(start.Unix()), EndTime: goproto.Int64(end.Unix()),
+			}},
+			Events: map[string]*pbentities.CalendarEvent{"event_1": {
+				Id: goproto.String("event_1"), UniqueKey: goproto.String("key_1"), CalendarId: goproto.String("cal_1"),
+				OrganizerCalendarId: goproto.String("cal_1"), OriginalTime: goproto.Int64(start.Unix()),
+				Summary: goproto.String("周例会"), Start: goproto.Int64(start.Unix()), StartTimezone: goproto.String("GMT+8"),
+				End: goproto.Int64(end.Unix()), EndTimezone: goproto.String("GMT+8"), Color: goproto.Int32(0x3370FF),
+			}},
+		}},
 	})
 
 	calendars, err := client.Calendars(context.Background())
@@ -57,6 +69,9 @@ func TestCalendarCommandsUseEvidenceIDsAndMapReadModels(t *testing.T) {
 	}
 	if len(calendars) != 1 || calendars[0].ID != "cal_1" || calendars[0].Title != "工作" || !calendars[0].Primary || !calendars[0].CanEdit {
 		t.Fatalf("日历 DTO 不符: %+v", calendars)
+	}
+	if calendars[0].Timezone != "GMT+8" {
+		t.Fatalf("日历时区 = %q, want GMT+8", calendars[0].Timezone)
 	}
 	instances, err := client.CalendarInstances(context.Background(), calendar.InstanceQuery{
 		Range: calendar.TimeRange{Start: start, End: end}, Timezone: "GMT+8",
@@ -69,6 +84,70 @@ func TestCalendarCommandsUseEvidenceIDsAndMapReadModels(t *testing.T) {
 	}
 	if instances[0].Color != "#3370FF" {
 		t.Fatalf("实例颜色 = %q, want #3370FF", instances[0].Color)
+	}
+	if !instances[0].Editable {
+		t.Fatal("WRITER 角色日历上的实例应可编辑")
+	}
+}
+
+func TestCalendarInstancesAutoFetchesCalendarList(t *testing.T) {
+	loc := time.FixedZone("GMT+8", 8*60*60)
+	start := time.Date(2026, 12, 22, 1, 0, 0, 0, loc)
+	end := start.Add(time.Hour)
+	client := actionGateway(t, []actionExchange{
+		calendarAnyExchange(1000001),
+		calendarAnyExchange(1010006),
+	}, []actionReply{
+		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{{
+			Id: goproto.String("cal_1"), Summary: goproto.String("工作"), IsVisible: goproto.Bool(true),
+			AccessRole: pbentities.Calendar_OWNER.Enum(),
+		}}}},
+		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
+			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
+				Id: goproto.String("inst_1"), EventRefId: goproto.String("event_1"), CalendarId: goproto.String("cal_1"),
+				BeginTime: goproto.Int64(start.Unix()), EndTime: goproto.Int64(end.Unix()),
+			}},
+			Events: map[string]*pbentities.CalendarEvent{"event_1": {
+				Id: goproto.String("event_1"), UniqueKey: goproto.String("key_1"), CalendarId: goproto.String("cal_1"),
+				OriginalTime: goproto.Int64(start.Unix()),
+				Summary: goproto.String("周例会"), Start: goproto.Int64(start.Unix()), StartTimezone: goproto.String("GMT+8"),
+				End: goproto.Int64(end.Unix()), EndTimezone: goproto.String("GMT+8"),
+			}},
+		}},
+	})
+	instances, err := client.CalendarInstances(context.Background(), calendar.InstanceQuery{
+		Range: calendar.TimeRange{Start: start, End: end}, Timezone: "GMT+8",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(instances) != 1 || instances[0].Summary != "周例会" {
+		t.Fatalf("实例 DTO 不符: %+v", instances)
+	}
+}
+
+func TestCalendarInstanceMissingEventFails(t *testing.T) {
+	loc := time.FixedZone("GMT+8", 8*60*60)
+	start := time.Date(2026, 12, 22, 1, 0, 0, 0, loc)
+	end := start.Add(time.Hour)
+	client := actionGateway(t, []actionExchange{
+		calendarAnyExchange(1000001),
+		calendarAnyExchange(1010006),
+	}, []actionReply{
+		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{{
+			Id: goproto.String("cal_1"), IsVisible: goproto.Bool(true), AccessRole: pbentities.Calendar_OWNER.Enum(),
+		}}}},
+		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
+			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
+				Id: goproto.String("inst_1"), EventRefId: goproto.String("missing"), CalendarId: goproto.String("cal_1"),
+				BeginTime: goproto.Int64(start.Unix()), EndTime: goproto.Int64(end.Unix()),
+			}},
+		}},
+	})
+	if _, err := client.CalendarInstances(context.Background(), calendar.InstanceQuery{
+		Range: calendar.TimeRange{Start: start, End: end}, Timezone: "GMT+8",
+	}); err == nil {
+		t.Fatal("实例缺少事件详情必须报错，不能静默")
 	}
 }
 

@@ -3,50 +3,54 @@ package feishu
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendar_entities"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendars"
-	pbevents "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/events"
+	pbwebentities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
+	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
+	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
+	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 
 const (
-	gatewayGetEvent       int32 = 3103
-	gatewaySaveEvent      int32 = 3101
-	gatewayDeleteEvent    int32 = 3105
-	gatewayRSVP           int32 = 3173
-	gatewayRSVPSpan       int32 = 3195
-	gatewayCreateCalendar int32 = 3066
-	gatewayPatchCalendar  int32 = 3063
-	gatewayDeleteCalendar int32 = 3022
+	// 写路径命令与载荷同样是 pb_server.desc 服务端 schema：
+	// GET_CALENDAR_EVENT_INFO / WEB_CREATE_EVENT / WEB_UPDATE_EVENT /
+	// WEB_DELETE_EVENT / REPLY_CALENDAR_EVENT_INVITATION /
+	// CREATE_CALENDAR / PATCH_CALENDAR / WEB_DELETE_CALENDAR。
+	gatewayGetCalendarEventInfo int32 = 1010017
+	gatewayWebCreateEvent       int32 = 1002003
+	gatewayWebUpdateEvent       int32 = 1002004
+	gatewayWebDeleteEvent       int32 = 1002005
+	gatewayReplyInvitation      int32 = 1020002
+	gatewayCreateCalendar       int32 = 1000067
+	gatewayPatchCalendar        int32 = 1000065
+	gatewayWebDeleteCalendar    int32 = 1001005
 )
 
-// Event 使用 cmd 3103 按日历、key 与原时间查询日程详情。
+// Event 使用 cmd 1010017 按日历、uid 与原时间查询日程详情。
 func (c *Client) Event(ctx context.Context, ref calendar.EventRef) (calendar.Event, error) {
 	if strings.TrimSpace(ref.CalendarID) == "" || strings.TrimSpace(ref.Key) == "" {
 		return calendar.Event{}, errors.New("日历 ID 与日程 key 不能为空")
 	}
-	response := &pbevents.GetEventResponse{}
-	request := &pbevents.GetEventRequest{
-		CalendarId: goproto.String(ref.CalendarID), Key: goproto.String(ref.Key), OriginalTime: goproto.Int64(ref.OriginalTime.Unix()),
+	response := &pbcalendarevents.GetCalendarEventInfoResponse{}
+	request := &pbcalendarevents.GetCalendarEventInfoRequest{
+		CalendarId: goproto.String(ref.CalendarID), Uid: goproto.String(ref.Key), OriginalTime: goproto.Int64(ref.OriginalTime.Unix()),
 	}
-	if _, err := c.gatewayProto(ctx, gatewayGetEvent, request, response); err != nil {
+	if _, err := c.gatewayProto(ctx, gatewayGetCalendarEventInfo, request, response); err != nil {
 		return calendar.Event{}, err
 	}
-	if response.GetEvent() == nil {
-		return calendar.Event{}, errors.New("日程详情响应缺少 event")
-	}
-	return calendarEventFromProto(response.GetEvent())
+	return serverEventFromProto(response.GetCalendarEvent())
 }
 
-// SaveEvent 使用 cmd 3101 创建或更新日程，并保留重复系列修改范围。
+// SaveEvent 创建（cmd 1002003）或更新（cmd 1002004）日程，并保留重复
+// 系列修改范围。两个响应均为空 ack（desc 定义无载荷），因此返回经过
+// 校验的输入事件；服务端分配的 ID 由下一次列表/实例查询带回。
 func (c *Client) SaveEvent(ctx context.Context, event calendar.Event, options calendar.SaveOptions) (calendar.Event, error) {
-	message, err := calendarEventToProto(event)
+	message, err := calendarWebEventToProto(event)
 	if err != nil {
 		return calendar.Event{}, err
 	}
@@ -54,117 +58,103 @@ func (c *Client) SaveEvent(ctx context.Context, event calendar.Event, options ca
 	if err != nil {
 		return calendar.Event{}, err
 	}
-	request := &pbevents.SaveEventRequest{Event: message, Span: span.Enum()}
-	if options.OriginalEvent != nil {
-		request.OriginalEvent, err = calendarEventToProto(*options.OriginalEvent)
-		if err != nil {
+	if options.Instance != nil && options.Instance.Start.IsZero() {
+		return calendar.Event{}, errors.New("日程实例缺少开始时间")
+	}
+	if event.ID == "" {
+		if _, err := c.gatewayProto(ctx, gatewayWebCreateEvent, &pbcalendarweb.CreateEventRequest{Event: message}, &pbcalendarweb.CreateEventResponse{}); err != nil {
 			return calendar.Event{}, err
 		}
+		return event, nil
+	}
+	request := &pbcalendarweb.UpdateEventRequest{Event: message, Span: span.Enum()}
+	if options.Instance != nil {
+		request.InstanceStartTime = goproto.Int64(options.Instance.Start.Unix())
+		if options.Span == "" {
+			request.Span = pbcalendarweb.SaveSpan_THIS_EVENT.Enum()
+		}
+	}
+	if _, err := c.gatewayProto(ctx, gatewayWebUpdateEvent, request, &pbcalendarweb.UpdateEventResponse{}); err != nil {
+		return calendar.Event{}, err
+	}
+	return event, nil
+}
+
+// DeleteEvent 使用 cmd 1002005 删除单个实例或整个系列。
+func (c *Client) DeleteEvent(ctx context.Context, options calendar.DeleteOptions) error {
+	if options.Event == nil {
+		return errors.New("删除日程必须提供 event")
+	}
+	event := options.Event
+	if strings.TrimSpace(event.CalendarID) == "" || strings.TrimSpace(event.Key) == "" {
+		return errors.New("删除日程必须提供日历 ID 与 key")
+	}
+	if options.Instance != nil && options.Instance.Start.IsZero() {
+		return errors.New("日程实例缺少开始时间")
+	}
+	span, err := calendarSpan(options.Span)
+	if err != nil {
+		return err
+	}
+	request := &pbcalendarweb.DeleteEventRequest{
+		CalendarId: goproto.String(event.CalendarID), Key: goproto.String(event.Key),
+		OriginalTime: goproto.Int64(event.OriginalTime.Unix()), Span: span.Enum(),
 	}
 	if options.Instance != nil {
-		request.Instance, err = calendarInstanceToProto(*options.Instance)
-		if err != nil {
-			return calendar.Event{}, err
+		request.InstanceStartTime = goproto.Int64(options.Instance.Start.Unix())
+		if options.Span == "" {
+			request.Span = pbcalendarweb.SaveSpan_THIS_EVENT.Enum()
 		}
 	}
-	response := &pbevents.SaveEventResponse{}
-	if _, err := c.gatewayProto(ctx, gatewaySaveEvent, request, response); err != nil {
-		return calendar.Event{}, err
-	}
-	if response.GetEvent() == nil {
-		return calendar.Event{}, errors.New("日程保存响应缺少 event")
-	}
-	return calendarEventFromProto(response.GetEvent())
-}
-
-// DeleteEvent 使用 cmd 3105 删除单个实例或整个系列。
-func (c *Client) DeleteEvent(ctx context.Context, options calendar.DeleteOptions) error {
-	if options.Event == nil || options.Instance == nil {
-		return errors.New("删除日程必须提供 event 与 instance")
-	}
-	event, err := calendarEventToProto(*options.Event)
-	if err != nil {
-		return err
-	}
-	instance, err := calendarInstanceToProto(*options.Instance)
-	if err != nil {
-		return err
-	}
-	span, err := calendarSpan(options.Span)
-	if err != nil {
-		return err
-	}
-	_, err = c.gatewayProto(ctx, gatewayDeleteEvent, &pbevents.DeleteEventRequest{
-		Event: event, Instance: instance, Span: span.Enum(),
-	}, &pbevents.DeleteEventResponse{})
+	_, err = c.gatewayProto(ctx, gatewayWebDeleteEvent, request, &pbcalendarweb.DeleteEventResponse{})
 	return err
 }
 
-// SetRSVP 使用 cmd 3173/3195 回复日程邀请。
+// SetRSVP 使用 cmd 1020002 回复日程邀请；实例范围由 OriginalTime 表达。
 func (c *Client) SetRSVP(ctx context.Context, request calendar.RSVPRequest) error {
 	if strings.TrimSpace(request.CalendarID) == "" || strings.TrimSpace(request.Key) == "" {
 		return errors.New("日历 ID 与日程 key 不能为空")
 	}
-	status, ok := pbentities.CalendarEventAttendee_Status_value[request.Status]
+	replyType, ok := pbcalendarevents.ReplyCalendarEventInvitationRequest_ReplyType_value[request.Status]
 	if !ok {
 		return errors.New("日程回复状态无效")
 	}
-	if request.Span == "" {
-		_, err := c.gatewayProto(ctx, gatewayRSVP, &pbevents.OptimisticReplyCalendarEventInvitationRequest{
-			CalendarId: goproto.String(request.CalendarID), Key: goproto.String(request.Key),
-			OriginalTime: goproto.Int64(request.OriginalTime.Unix()), ReplyStatus: pbentities.CalendarEventAttendee_Status(status).Enum(),
-		}, &pbevents.OptimisticReplyCalendarEventInvitationResponse{})
-		return err
-	}
-	span, err := calendarSpan(request.Span)
-	if err != nil {
-		return err
-	}
-	_, err = c.gatewayProto(ctx, gatewayRSVPSpan, &pbevents.OptimisticReplyCalendarEventInvitationWithSpanRequest{
-		CalendarId: goproto.String(request.CalendarID), Key: goproto.String(request.Key),
-		OriginalTime: goproto.Int64(request.OriginalTime.Unix()), Span: span.Enum(),
-		ReplyStatus: pbentities.CalendarEventAttendee_Status(status).Enum(),
-	}, &pbevents.OptimisticReplyCalendarEventInvitationWithSpanResponse{})
+	_, err := c.gatewayProto(ctx, gatewayReplyInvitation, &pbcalendarevents.ReplyCalendarEventInvitationRequest{
+		CalendarEventKey: &pbentities.CalendarEventKey{
+			UniqueKey: goproto.String(request.Key), CalendarId: goproto.String(request.CalendarID),
+			OriginalTime: goproto.Int64(request.OriginalTime.Unix()),
+		},
+		ReplyType: pbcalendarevents.ReplyCalendarEventInvitationRequest_ReplyType(replyType).Enum(),
+	}, &pbcalendarevents.ReplyCalendarEventInvitationResponse{})
 	return err
 }
 
-// SaveCalendar 使用 cmd 3066/3063 创建或更新日历。
+// SaveCalendar 使用 cmd 1000067/1000065 创建或更新日历。
 func (c *Client) SaveCalendar(ctx context.Context, item calendar.Calendar) (calendar.Calendar, error) {
 	if strings.TrimSpace(item.Title) == "" || strings.TrimSpace(item.Timezone) == "" {
 		return calendar.Calendar{}, errors.New("日历名称与时区不能为空")
 	}
-	if _, err := calendarColorToProto(item.Color); err != nil {
-		return calendar.Calendar{}, err
-	}
-	colorIndex, err := calendarColorIndexForHex(item.Color)
+	color, err := calendarColorToProto(item.Color)
 	if err != nil {
 		return calendar.Calendar{}, err
 	}
-	id := strings.TrimSpace(item.ID)
-	if id == "" {
-		id = "0"
-	}
 	info := &pbentities.CalendarSaveInfo{
-		Id: goproto.String(id), Summary: goproto.String(item.Title), Description: goproto.String(item.Description),
+		Summary: goproto.String(item.Title), Description: goproto.String(item.Description),
 		DefaultTimezone:        goproto.String(item.Timezone),
-		IndividualCalendarInfo: &pbentities.UserCalendarInfo{ColorIndex: colorIndex.Enum()},
+		IndividualCalendarInfo: &pbentities.UserCalendarInfo{BackgroundColor: goproto.Int32(color)},
 	}
-	request := &pbcalendars.CreateCalendarRequest{CalendarSaveInfos: []*pbentities.CalendarSaveInfo{info}}
-	command := gatewayCreateCalendar
-	response := &pbcalendars.CreateCalendarResponse{}
 	if item.ID != "" {
-		command = gatewayPatchCalendar
-		patch := &pbcalendars.PatchCalendarRequest{CalendarSaveInfos: []*pbentities.CalendarSaveInfo{info}}
-		patchResponse := &pbcalendars.PatchCalendarResponse{}
-		if _, err := c.gatewayProto(ctx, command, patch, patchResponse); err != nil {
+		response := &pbcalendars.PatchCalendarResponse{}
+		if _, err := c.gatewayProto(ctx, gatewayPatchCalendar, &pbcalendars.PatchCalendarRequest{CalendarSaveInfos: []*pbentities.CalendarSaveInfo{info}}, response); err != nil {
 			return calendar.Calendar{}, err
 		}
-		if len(patchResponse.GetCalendars()) != 1 {
+		if len(response.GetCalendars()) != 1 {
 			return calendar.Calendar{}, errors.New("日历更新响应数量不唯一")
 		}
-		return calendarFromProto(patchResponse.GetCalendars()[0])
+		return calendarFromProto(response.GetCalendars()[0])
 	}
-	if _, err := c.gatewayProto(ctx, command, request, response); err != nil {
+	response := &pbcalendars.CreateCalendarResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayCreateCalendar, &pbcalendars.CreateCalendarRequest{CalendarSaveInfos: []*pbentities.CalendarSaveInfo{info}}, response); err != nil {
 		return calendar.Calendar{}, err
 	}
 	if len(response.GetCalendars()) != 1 {
@@ -173,30 +163,37 @@ func (c *Client) SaveCalendar(ctx context.Context, item calendar.Calendar) (cale
 	return calendarFromProto(response.GetCalendars()[0])
 }
 
-// DeleteCalendar 使用 cmd 3022 删除日历。
+// DeleteCalendar 使用 cmd 1001005（WEB_DELETE_CALENDAR）删除日历。
 func (c *Client) DeleteCalendar(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("日历 ID 不能为空")
 	}
-	_, err := c.gatewayProto(ctx, gatewayDeleteCalendar, &pbcalendars.DeleteCalendarRequest{Id: goproto.String(id)}, &pbcalendars.DeleteCalendarResponse{})
+	_, err := c.gatewayProto(ctx, gatewayWebDeleteCalendar, &pbcalendarweb.DeleteCalendarRequest{CalendarId: goproto.String(id)}, &pbcalendarweb.DeleteCalendarResponse{})
 	return err
 }
 
+// calendarFromProto 映射服务端 entities.Calendar；权限按访问角色推导。
 func calendarFromProto(item *pbentities.Calendar) (calendar.Calendar, error) {
 	if item == nil || strings.TrimSpace(item.GetId()) == "" {
 		return calendar.Calendar{}, errors.New("日历响应缺少 ID")
 	}
-	role := item.GetSelfAccessRole()
+	role := item.GetAccessRole()
+	timezone := item.GetTimezone()
+	if timezone == "" {
+		timezone = item.GetDefaultTimezone()
+	}
 	return calendar.Calendar{
 		ID: item.GetId(), Title: item.GetSummary(), Color: calendarProtoColor(item.GetBackgroundColor()),
-		Visible: item.GetIsVisible(), Primary: item.GetIsPrimary(), Role: role.String(),
-		Timezone: item.GetDefaultTimezone(), Description: item.GetDescription(),
-		CanView: role >= pbentities.Calendar_FREE_BUSY_READER, CanCreate: role >= pbentities.Calendar_WRITER,
+		Visible: item.GetIsVisible(), Primary: item.GetIsPrimary() || item.GetType() == pbentities.Calendar_PRIMARY,
+		Role:     role.String(),
+		Timezone: timezone, Description: item.GetDescription(),
+		CanView: role >= pbentities.Calendar_READER, CanCreate: role >= pbentities.Calendar_WRITER,
 		CanEdit: role >= pbentities.Calendar_WRITER, CanDelete: role >= pbentities.Calendar_OWNER, CanShare: role >= pbentities.Calendar_WRITER,
 	}, nil
 }
 
-func calendarEventToProto(event calendar.Event) (*pbentities.CalendarEvent, error) {
+// calendarWebEventToProto 把领域日程映射为服务端 WebCalendarEvent。
+func calendarWebEventToProto(event calendar.Event) (*pbwebentities.WebCalendarEvent, error) {
 	if strings.TrimSpace(event.CalendarID) == "" || strings.TrimSpace(event.Summary) == "" || strings.TrimSpace(event.Timezone) == "" {
 		return nil, errors.New("日程日历、主题与时区不能为空")
 	}
@@ -207,35 +204,30 @@ func calendarEventToProto(event calendar.Event) (*pbentities.CalendarEvent, erro
 	if err != nil {
 		return nil, err
 	}
-	creator := event.CreatorCalendarID
-	if creator == "" {
-		creator = event.CalendarID
-	}
 	organizer := event.OrganizerCalendarID
 	if organizer == "" {
 		organizer = event.CalendarID
 	}
-	message := &pbentities.CalendarEvent{
-		Id: goproto.String(event.ID), CreatorCalendarId: goproto.String(creator), CalendarId: goproto.String(event.CalendarID),
-		OrganizerCalendarId: goproto.String(organizer), Key: goproto.String(event.Key), OriginalTime: goproto.Int64(event.OriginalTime.Unix()),
+	message := &pbwebentities.WebCalendarEvent{
+		Id: goproto.String(event.ID), Key: goproto.String(event.Key), OriginalTime: goproto.Int64(event.OriginalTime.Unix()),
+		CalendarId: goproto.String(event.CalendarID), OrganizerCalendarId: goproto.String(organizer),
 		Summary: goproto.String(event.Summary), Description: goproto.String(event.Description), IsAllDay: goproto.Bool(event.AllDay),
 		StartTime: goproto.Int64(event.Start.Unix()), StartTimezone: goproto.String(event.Timezone),
 		EndTime: goproto.Int64(event.End.Unix()), EndTimezone: goproto.String(event.Timezone), Color: goproto.Int32(color),
-		IsEditable: goproto.Bool(event.Permission.CanEdit),
 	}
 	if event.Location != "" {
-		message.Location = &pbentities.CalendarLocation{Location: goproto.String(event.Location)}
+		message.Locations = append(message.Locations, &pbentities.CalendarEventLocation{Name: goproto.String(event.Location)})
 	}
 	if event.Recurrence != nil && event.Recurrence.Raw != "" {
 		message.Rrule = goproto.String(event.Recurrence.Raw)
 	}
 	for _, reminder := range event.Reminders {
-		method, ok := pbentities.CalendarEventReminder_Method_value[reminder.Kind]
+		method, ok := pbentities.Reminder_Method_value[reminder.Kind]
 		if !ok {
 			return nil, errors.New("日程提醒渠道无效")
 		}
-		message.Reminders = append(message.Reminders, &pbentities.CalendarEventReminder{
-			CalendarEventId: goproto.String(event.ID), Minutes: goproto.Int32(int32(reminder.Offset / time.Minute)), Method: pbentities.CalendarEventReminder_Method(method).Enum(),
+		message.Reminders = append(message.Reminders, &pbentities.Reminder{
+			CalendarEventId: goproto.String(event.ID), Minutes: goproto.Int32(int32(reminder.Offset / time.Minute)), Method: pbentities.Reminder_Method(method).Enum(),
 		})
 	}
 	for _, attendee := range event.Attendees {
@@ -246,36 +238,41 @@ func calendarEventToProto(event calendar.Event) (*pbentities.CalendarEvent, erro
 		if !ok {
 			status = int32(pbentities.CalendarEventAttendee_NEEDS_ACTION)
 		}
-		message.Attendees = append(message.Attendees, &pbentities.CalendarEventAttendee{
+		message.Attendees = append(message.Attendees, &pbwebentities.WebCalendarEventAttendee{
 			Id: goproto.String(attendee.ID), AttendeeCalendarId: goproto.String(attendee.ID), DisplayName: goproto.String(attendee.Name),
 			IsOrganizer: goproto.Bool(attendee.Organizer), IsOptional: goproto.Bool(attendee.Optional || !attendee.Required),
-			Status:     pbentities.CalendarEventAttendee_Status(status).Enum(),
-			Dependency: &pbentities.CalendarEventAttendee_User_{User: &pbentities.CalendarEventAttendee_User{UserId: goproto.String(attendee.ID)}},
+			Status: pbentities.CalendarEventAttendee_Status(status).Enum(),
 		})
 	}
 	return message, nil
 }
 
-func calendarEventFromProto(message *pbentities.CalendarEvent) (calendar.Event, error) {
+// serverEventFromProto 映射服务端 entities.CalendarEvent 到领域日程。
+func serverEventFromProto(message *pbentities.CalendarEvent) (calendar.Event, error) {
 	if message == nil {
 		return calendar.Event{}, errors.New("日程响应缺少 event")
 	}
-	start, err := calendarTimestamp(message.GetStartTime(), message.GetStartTimezone())
+	start, err := calendarTimestamp(message.GetStart(), message.GetStartTimezone())
 	if err != nil {
 		return calendar.Event{}, err
 	}
-	end, err := calendarTimestamp(message.GetEndTime(), message.GetEndTimezone())
+	end, err := calendarTimestamp(message.GetEnd(), message.GetEndTimezone())
 	if err != nil {
 		return calendar.Event{}, err
+	}
+	location := ""
+	for _, item := range message.GetLocations() {
+		if item != nil && strings.TrimSpace(item.GetName()) != "" {
+			location = item.GetName()
+			break
+		}
 	}
 	event := calendar.Event{
 		ID: message.GetId(), CalendarID: message.GetCalendarId(), CreatorCalendarID: message.GetCreatorCalendarId(),
-		OrganizerCalendarID: message.GetOrganizerCalendarId(), Key: message.GetKey(), OriginalTime: time.Unix(message.GetOriginalTime(), 0),
-		ServerID: message.GetServerId(), Summary: message.GetSummary(), Description: message.GetDescription(),
-		Location: message.GetLocation().GetLocation(), Start: start, End: end, Timezone: message.GetStartTimezone(),
-		AllDay: message.GetIsAllDay(), Color: calendarProtoColor(message.GetColor()),
-		Permission:  calendar.Permission{CanView: true, CanEdit: message.GetIsEditable(), CanDelete: message.GetIsDeletable() != pbentities.CalendarEvent_NOT},
-		MeetingInfo: message.GetMeetingId(),
+		OrganizerCalendarID: message.GetOrganizerCalendarId(), Key: message.GetUniqueKey(), OriginalTime: time.Unix(message.GetOriginalTime(), 0),
+		Summary: message.GetSummary(), Description: message.GetDescription(), Location: location,
+		Start: start, End: end, Timezone: message.GetStartTimezone(), AllDay: message.GetIsAllDay(),
+		Color: calendarProtoColor(message.GetColor()),
 	}
 	if message.GetRrule() != "" {
 		event.Recurrence = &calendar.Recurrence{Raw: message.GetRrule()}
@@ -285,42 +282,23 @@ func calendarEventFromProto(message *pbentities.CalendarEvent) (calendar.Event, 
 	}
 	for _, attendee := range message.GetAttendees() {
 		event.Attendees = append(event.Attendees, calendar.Attendee{
-			ID: attendee.GetId(), Name: attendee.GetDisplayName(), Organizer: attendee.GetIsOrganizer(),
+			ID: attendee.GetAttendeeCalendarId(), Name: attendee.GetDisplayName(), Organizer: attendee.GetIsOrganizer(),
 			Optional: attendee.GetIsOptional(), RSVP: attendee.GetStatus().String(),
 		})
 	}
 	return event, nil
 }
 
-func calendarInstanceToProto(instance calendar.EventInstance) (*pbentities.CalendarEventInstance, error) {
-	if instance.ID == "" || instance.EventID == "" || instance.CalendarID == "" || instance.OrganizerID == "" || instance.Key == "" || instance.EventServerID == "" || instance.Timezone == "" {
-		return nil, errors.New("日程实例定位字段不完整")
-	}
-	if instance.Start.IsZero() || instance.End.IsZero() || !instance.End.After(instance.Start) {
-		return nil, errors.New("日程实例时间范围无效")
-	}
-	color, err := calendarColorToProto(instance.Color)
-	if err != nil {
-		return nil, err
-	}
-	return &pbentities.CalendarEventInstance{
-		Id: goproto.String(instance.ID), EventId: goproto.String(instance.EventID), CalendarId: goproto.String(instance.CalendarID),
-		OrganizerId: goproto.String(instance.OrganizerID), StartTime: goproto.Int64(instance.Start.Unix()), StartTimezone: goproto.String(instance.Timezone),
-		EndTime: goproto.Int64(instance.End.Unix()), EndTimezone: goproto.String(instance.Timezone), Key: goproto.String(instance.Key),
-		OriginalTime: goproto.Int64(instance.OriginalTime.Unix()), EventServerId: goproto.String(instance.EventServerID),
-		Summary: goproto.String(instance.Summary), IsAllDay: goproto.Bool(instance.AllDay), Color: goproto.Int32(color),
-	}, nil
-}
-
-func calendarSpan(value string) (pbentities.CalendarEvent_Span, error) {
+// calendarSpan 解析重复系列修改范围为服务端 SaveSpan。
+func calendarSpan(value string) (pbcalendarweb.SaveSpan, error) {
 	if value == "" {
-		return pbentities.CalendarEvent_NONE_SPAN, nil
+		return pbcalendarweb.SaveSpan_NONE_SPAN, nil
 	}
-	raw, ok := pbentities.CalendarEvent_Span_value[value]
+	raw, ok := pbcalendarweb.SaveSpan_value[value]
 	if !ok {
-		return pbentities.CalendarEvent_NONE_SPAN, fmt.Errorf("日程修改范围无效: %s", value)
+		return pbcalendarweb.SaveSpan_NONE_SPAN, errors.New("日程修改范围无效")
 	}
-	return pbentities.CalendarEvent_Span(raw), nil
+	return pbcalendarweb.SaveSpan(raw), nil
 }
 
 func calendarColorToProto(value string) (int32, error) {

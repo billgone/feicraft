@@ -156,8 +156,8 @@ func TestPullHistorySkipsNilEntriesAndTieBreaksByID(t *testing.T) {
 	}})
 	replies = append(replies, actionReply{command: 43, message: &pbmessages.PullMessagesByPositionsResponse{
 		Messages: map[int32]*pbentities.Message{
-			1: {Id: goproto.String("om_b")}, // 与第二批同 position，应按 ID 排序兜底。
-			60: {},                          // 空消息实体（wire 无法表达 nil）应保留 position 占位。
+			1:  {Id: goproto.String("om_b")}, // 与第二批同 position，应按 ID 排序兜底。
+			60: {},                           // 空消息实体（wire 无法表达 nil）应保留 position 占位。
 		},
 		HasMore: goproto.Bool(true),
 	}})
@@ -517,13 +517,13 @@ func TestUploadPostSendsScopedCookieAndFiltersOthers(t *testing.T) {
 // 上传 key 边界：空、超长、非法字符拒绝；合法字符集通过。
 func TestValidUploadKeyBoundaries(t *testing.T) {
 	for input, want := range map[string]bool{
-		"":                          false,
-		strings.Repeat("a", 201):    false,
-		strings.Repeat("a", 200):    true,
-		"img_key-1.2":               true,
-		"bad key":                   false,
-		"../escape":                 false,
-		"unicode键":                  false,
+		"":                       false,
+		strings.Repeat("a", 201): false,
+		strings.Repeat("a", 200): true,
+		"img_key-1.2":            true,
+		"bad key":                false,
+		"../escape":              false,
+		"unicode键":               false,
 	} {
 		if got := validUploadKey(input); got != want {
 			t.Errorf("validUploadKey(%q)=%v, 期望 %v", input, got, want)
