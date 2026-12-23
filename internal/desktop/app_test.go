@@ -188,7 +188,7 @@ func TestFeishuOptionsForCarriesRegion(t *testing.T) {
 		t.Fatal(err)
 	}
 	doer := gatewayHTTP{}
-	options := feishuOptionsFor(lark, doer, nil)
+	options := feishuOptionsFor(lark, doer, nil, nil)
 	if options.Region.Name != "lark" {
 		t.Fatalf("区域未传入协议选项: %+v", options.Region)
 	}
@@ -197,7 +197,7 @@ func TestFeishuOptionsForCarriesRegion(t *testing.T) {
 	}
 
 	// 零值区域原样传入（由协议层回退默认区域）。
-	options = feishuOptionsFor(auth.Region{}, doer, nil)
+	options = feishuOptionsFor(auth.Region{}, doer, nil, nil)
 	if options.Region.Name != "" {
 		t.Fatalf("零值区域应原样传入: %+v", options.Region)
 	}

@@ -165,15 +165,34 @@ func (l *avatarLoader) Close() {
 
 // httpsAvatarDownloader 只从飞书/Lark CDN 下载公开头像，不携带 Cookie 或
 // 授权头；限制体积、重定向与并发，避免把资料 URL 变成任意网络访问入口。
+// resolve 是主机校验函数（生产默认真实 DNS 公网校验）；Mock Profile 经
+// NewAvatarDownloader 注入共享 Transport 与受控校验（迭代 021）。
 type httpsAvatarDownloader struct {
-	client *http.Client
+	client  *http.Client
+	resolve func(ctx context.Context, host string) error
 }
 
 func newHTTPSAvatarDownloader(client *http.Client) *httpsAvatarDownloader {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &httpsAvatarDownloader{client: client}
+	return &httpsAvatarDownloader{client: client, resolve: resolvePublicAvatarHost}
+}
+
+// AvatarHostResolver 在下载前校验主机是否允许；nil 使用生产默认。
+type AvatarHostResolver func(ctx context.Context, host string) error
+
+// NewAvatarDownloader 用显式客户端与主机校验函数构造头像下载器；两者为 nil
+// 时等价生产默认（http.DefaultClient + 真实 DNS 公网校验）。URL 白名单、
+// HTTPS 与端口校验始终保留，不受注入影响。
+func NewAvatarDownloader(client *http.Client, resolve AvatarHostResolver) AvatarDownloader {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if resolve == nil {
+		resolve = resolvePublicAvatarHost
+	}
+	return &httpsAvatarDownloader{client: client, resolve: resolve}
 }
 
 func (d *httpsAvatarDownloader) DownloadAvatar(ctx context.Context, rawURL string) ([]byte, error) {
@@ -181,7 +200,7 @@ func (d *httpsAvatarDownloader) DownloadAvatar(ctx context.Context, rawURL strin
 		return nil, err
 	}
 	u, _ := url.Parse(rawURL)
-	if err := resolvePublicAvatarHost(ctx, u.Hostname()); err != nil {
+	if err := d.resolve(ctx, u.Hostname()); err != nil {
 		return nil, err
 	}
 	client := *d.client
@@ -192,7 +211,7 @@ func (d *httpsAvatarDownloader) DownloadAvatar(ctx context.Context, rawURL strin
 		if err := validateAvatarURL(req.URL.String()); err != nil {
 			return err
 		}
-		return resolvePublicAvatarHost(req.Context(), req.URL.Hostname())
+		return d.resolve(req.Context(), req.URL.Hostname())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {

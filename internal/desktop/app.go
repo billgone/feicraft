@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,8 +18,10 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	"github.com/qiangyt/FeiCraft/internal/feishu"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/netenv"
 	"github.com/qiangyt/FeiCraft/internal/notify"
 	"github.com/qiangyt/FeiCraft/internal/search"
+	"github.com/qiangyt/FeiCraft/internal/serverprofile"
 	"github.com/qiangyt/FeiCraft/internal/store"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 	"github.com/qiangyt/FeiCraft/internal/webview"
@@ -45,6 +48,9 @@ type Options struct {
 	NewNotifier func() (notify.Notifier, error)
 	// MediaDir 限定测试缓存目录；nil 使用 MyGo 应用缓存目录。
 	MediaDir string
+	// Profile 显式指定飞书 Mock Profile（迭代 021）；nil 时读取
+	// FEICRAFT_FEISHU_PROFILE 环境变量，两者都未设置则走真实网络。
+	Profile *serverprofile.Profile
 }
 
 // LoginWindow 是登录窗口的受控边界：展示状态变化时刷新，收尾时关闭。
@@ -56,9 +62,10 @@ type LoginWindow interface {
 }
 
 // feishuOptionsFor 组装协议客户端选项：区域决定网关/WS/网页来源域名，
-// HTTP 与凭据票据复用认证服务的注入实现（测试可替换）。
-func feishuOptionsFor(region auth.Region, httpDoer auth.HTTPDoer, tickets auth.TicketProvider) feishu.Options {
-	options := feishu.Options{Region: region, Tickets: tickets}
+// HTTP 与凭据票据复用认证服务的注入实现（测试可替换）；dial 非 nil 时为
+// Mock 拨号器（迭代 021）。
+func feishuOptionsFor(region auth.Region, httpDoer auth.HTTPDoer, tickets auth.TicketProvider, dial feishu.Dialer) feishu.Options {
+	options := feishu.Options{Region: region, Tickets: tickets, Dial: dial}
 	if httpDoer != nil {
 		options.HTTP = httpDoer
 	}
@@ -80,16 +87,44 @@ func New(opts Options) (*App, error) {
 	if opts.Region.Name == "" {
 		opts.Region = auth.DefaultRegion()
 	}
+	// 飞书 Mock Profile（迭代 021）：显式注入优先于环境变量；未设置时保持
+	// 真实网络行为不变。激活时同时切换传输并隔离全部运行状态。
+	profile := serverprofile.Profile{}
+	if opts.Profile != nil {
+		profile = *opts.Profile
+	} else {
+		var err error
+		profile, err = serverprofile.FromEnv(os.Getenv)
+		if err != nil {
+			return nil, fmt.Errorf("加载飞书 Mock Profile 失败: %w", err)
+		}
+	}
+	var redirection netenv.Redirection
+	if profile.Active() {
+		var err error
+		redirection, err = netenv.NewRedirection(profile)
+		if err != nil {
+			return nil, fmt.Errorf("初始化 Mock 传输失败: %w", err)
+		}
+	}
 	mygo.App.SetName(app.AppName)
 	mygo.App.SetVersion(app.Version)
 	messageStore := opts.Store
 	ownsStore := false
 	if messageStore == nil {
-		userDataDir, err := mygo.App.Path(mygo.PathUserData)
-		if err != nil {
-			return nil, fmt.Errorf("locate user data directory: %w", err)
+		var dataDir string
+		if profile.Active() {
+			// Profile 状态隔离：合成消息写入 Mock 状态目录，不碰真实消息库。
+			dataDir = profile.StateDir
+		} else {
+			var err error
+			dataDir, err = mygo.App.Path(mygo.PathUserData)
+			if err != nil {
+				return nil, fmt.Errorf("locate user data directory: %w", err)
+			}
 		}
-		messageStore, err = store.OpenSQLite(store.DefaultDatabasePath(userDataDir))
+		var err error
+		messageStore, err = store.OpenSQLite(store.DefaultDatabasePath(dataDir))
 		if err != nil {
 			return nil, fmt.Errorf("initialize message store: %w", err)
 		}
@@ -99,6 +134,18 @@ func New(opts Options) (*App, error) {
 	if authOptions.Vault == nil {
 		authOptions.Vault = newSecretVault()
 	}
+	if profile.Active() {
+		// 凭据隔离：Mock 登录永不覆盖真实飞书凭据。
+		authOptions.Vault = serverprofile.KeyedVault{Inner: authOptions.Vault, Suffix: profile.VaultKeySuffix()}
+	}
+	var wsDialer feishu.Dialer
+	if profile.Active() {
+		if authOptions.HTTP == nil {
+			// auth 保持逐跳不跟随重定向（QR 最终化语义与 auth.New 默认一致）。
+			authOptions.HTTP = redirection.AuthHTTPClient()
+		}
+		wsDialer = redirection.WSDialer(opts.Region.WebOrigin())
+	}
 	service, err := auth.New(authOptions)
 	if err != nil {
 		if ownsStore {
@@ -106,7 +153,12 @@ func New(opts Options) (*App, error) {
 		}
 		return nil, fmt.Errorf("initialize authentication service: %w", err)
 	}
-	clientOptions := feishuOptionsFor(opts.Region, authOptions.HTTP, service)
+	gatewayHTTP := authOptions.HTTP
+	if profile.Active() && opts.HTTP == nil {
+		// 网关/媒体客户端保持跟随重定向语义（与 feishu.New 默认一致）。
+		gatewayHTTP = redirection.GatewayHTTPClient()
+	}
+	clientOptions := feishuOptionsFor(opts.Region, gatewayHTTP, service, wsDialer)
 	gateway := &desktopContactsGateway{}
 	sessions := &desktopSessions{}
 	var shell *app.App
@@ -141,6 +193,10 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 	a := &App{window: shell, service: service, manualPacing: opts.LoginManualPacing, newLoginWindow: opts.NewLoginWindow, store: messageStore, ownsStore: ownsStore}
+	if profile.Active() {
+		// 持久化设置（外观/缩放）隔离：Run 不再读取 MyGo 用户数据目录。
+		shell.SetPersistenceDir(profile.StateDir)
+	}
 	shell.SetLoginHandler(a.login)
 	newNotifier := opts.NewNotifier
 	if newNotifier == nil {
@@ -180,13 +236,18 @@ func New(opts Options) (*App, error) {
 	}
 	mediaDir := opts.MediaDir
 	if mediaDir == "" {
-		mediaDir, err = mygo.App.Path(mygo.PathCache)
-		if err != nil {
-			_ = controller.Close()
-			if ownsStore {
-				_ = messageStore.Close()
+		if profile.Active() {
+			// Profile 状态隔离：媒体缓存写入 Mock 状态目录。
+			mediaDir = filepath.Join(profile.StateDir, "media")
+		} else {
+			mediaDir, err = mygo.App.Path(mygo.PathCache)
+			if err != nil {
+				_ = controller.Close()
+				if ownsStore {
+					_ = messageStore.Close()
+				}
+				return nil, fmt.Errorf("locate media cache directory: %w", err)
 			}
-			return nil, fmt.Errorf("locate media cache directory: %w", err)
 		}
 		mediaDir = filepath.Join(mediaDir, "media")
 	}
@@ -230,6 +291,15 @@ func New(opts Options) (*App, error) {
 
 // Controller exposes the headless integration boundary for tests and diagnostics.
 func (a *App) Controller() *uimodel.Controller { return a.window.Controller() }
+
+// Close 释放无画面装配持有的控制器与消息存储；生产生命周期仍由 Run 的
+// shutdown 路径管理，测试用它确保临时目录可清理（迭代 021）。
+func (a *App) Close() {
+	_ = a.window.Controller().Close()
+	if a.ownsStore && a.store != nil {
+		_ = a.store.Close()
+	}
+}
 
 // Run starts the native UI and must be called by the application's main goroutine.
 func (a *App) Run() error {

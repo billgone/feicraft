@@ -18,6 +18,8 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/auth"
 	"github.com/qiangyt/FeiCraft/internal/desktop"
 	"github.com/qiangyt/FeiCraft/internal/logging"
+	"github.com/qiangyt/FeiCraft/internal/netenv"
+	"github.com/qiangyt/FeiCraft/internal/serverprofile"
 
 	"github.com/skip2/go-qrcode"
 )
@@ -39,6 +41,44 @@ type loginDeps struct {
 	pace func(context.Context)
 	// ctx 为 nil 时使用生产信号上下文（终端 Ctrl+C 取消轮询）。
 	ctx context.Context
+	// profile 显式指定飞书 Mock Profile（迭代 021）；nil 时读取
+	// FEICRAFT_FEISHU_PROFILE 环境变量。
+	profile *serverprofile.Profile
+}
+
+// loginProfile 解析 login 子命令的 Mock Profile：显式注入优先于环境变量；
+// 都未设置时返回未激活零值（走真实网络）。
+func loginProfile(deps loginDeps) (serverprofile.Profile, error) {
+	if deps.profile != nil {
+		return *deps.profile, nil
+	}
+	return serverprofile.FromEnv(os.Getenv)
+}
+
+// loginAuthDeps 按 Profile 返回带隔离的凭据库与 HTTP 客户端：激活时凭据键
+// 追加 Profile 后缀，HTTP 为本地 Mock 的不跟随重定向客户端；未激活时保持
+// 生产原样。
+func loginAuthDeps(deps loginDeps) (auth.Vault, auth.HTTPDoer, serverprofile.Profile, error) {
+	profile, err := loginProfile(deps)
+	if err != nil {
+		return nil, nil, profile, err
+	}
+	vault := deps.vault
+	if vault == nil {
+		vault = desktop.NewSecretVault()
+	}
+	httpDoer := deps.http
+	if profile.Active() {
+		vault = serverprofile.KeyedVault{Inner: vault, Suffix: profile.VaultKeySuffix()}
+		if httpDoer == nil {
+			redirection, err := netenv.NewRedirection(profile)
+			if err != nil {
+				return nil, nil, profile, err
+			}
+			httpDoer = redirection.AuthHTTPClient()
+		}
+	}
+	return vault, httpDoer, profile, nil
 }
 
 // runLogin 执行 `feicraft login [--qr-png=<路径>] [--help]`。
@@ -61,13 +101,18 @@ func runLogin(args []string, stdout, stderr io.Writer, region auth.Region, deps 
 			return 2
 		}
 	}
-	vault := deps.vault
-	if vault == nil {
-		vault = desktop.NewSecretVault()
+	vault, httpDoer, profile, err := loginAuthDeps(deps)
+	if err != nil {
+		logging.Component("login").Error("初始化 Mock 登录环境失败", "error", logging.RedactText(err.Error()))
+		fmt.Fprintf(stderr, "feicraft login: 初始化 Mock 登录环境失败：%v\n", err)
+		return 1
+	}
+	if profile.Active() {
+		logging.Component("login").Info("使用飞书 Mock Profile", "profile", profile.Name)
 	}
 	service, err := auth.New(auth.Options{
 		Vault:      vault,
-		HTTP:       deps.http,
+		HTTP:       httpDoer,
 		Now:        deps.now,
 		Region:     region,
 		LoginPacer: deps.pace,

@@ -246,6 +246,11 @@ type App struct {
 	appearanceDir string
 	settingsOpen  bool
 
+	// persistMu 保护 persistenceOverride（Mock Profile 的持久化目录隔离，
+	// 迭代 021）：仅在 Run 前由 SetPersistenceDir 写入，Run 内读取。
+	persistMu           sync.Mutex
+	persistenceOverride string
+
 	stateMu          sync.RWMutex
 	section          nativeSection
 	notifications    NotificationService
@@ -858,7 +863,14 @@ func (a *App) Run() error {
 	mygo.App.SetName(AppName)
 	// T-B：先从用户数据目录恢复外观设置与整体缩放，再以恢复后的设置向系
 	// 统声明生效外观（原生标题栏随设置/系统渲染；窗口几何仍由 StateKey 记忆）。
-	if dir, err := mygo.App.Path(mygo.PathUserData); err == nil {
+	// Mock Profile 注入的持久化目录（迭代 021）优先于 MyGo 用户数据目录。
+	dir := a.PersistenceDir()
+	if dir == "" {
+		if loaded, err := mygo.App.Path(mygo.PathUserData); err == nil {
+			dir = loaded
+		}
+	}
+	if dir != "" {
 		a.loadAppearanceState(dir)
 		a.loadZoomState(dir)
 	}
@@ -1159,6 +1171,21 @@ func (a *App) setAppearanceDir(dir string) {
 	a.appearanceMu.Lock()
 	a.appearanceDir = dir
 	a.appearanceMu.Unlock()
+}
+
+// SetPersistenceDir 预设外观/缩放持久化目录；非空时 Run 不再读取 MyGo 用户
+// 数据目录（Mock Profile 状态隔离，迭代 021）。
+func (a *App) SetPersistenceDir(dir string) {
+	a.persistMu.Lock()
+	a.persistenceOverride = dir
+	a.persistMu.Unlock()
+}
+
+// PersistenceDir 返回预设持久化目录；未设置为空串。
+func (a *App) PersistenceDir() string {
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	return a.persistenceOverride
 }
 
 // loadAppearanceState 从目录恢复外观设置；缺失、损坏或非法值回退跟随系

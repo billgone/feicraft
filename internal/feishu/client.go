@@ -123,9 +123,6 @@ func New(opts Options) (*Client, error) {
 	if opts.HTTP == nil {
 		opts.HTTP = &http.Client{Timeout: 15 * time.Second}
 	}
-	if opts.Dial == nil {
-		opts.Dial = defaultDialer{}
-	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
@@ -145,6 +142,8 @@ func New(opts Options) (*Client, error) {
 	if err := validateGatewayURL(opts.GatewayURL); err != nil {
 		return nil, err
 	}
+	// 默认 dialer 必须携带区域网页来源（迭代 021 修复：原先先赋 defaultDialer{}
+	// 再补 origin，后者不可达，生产握手 Origin 为空）。
 	if opts.Dial == nil {
 		opts.Dial = defaultDialer{origin: webOrigin}
 	}
