@@ -8,6 +8,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/calendar"
 	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
 	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -28,6 +29,7 @@ func TestCalendarCommandsUseEvidenceIDsAndMapReadModels(t *testing.T) {
 				t.Fatalf("首次同步 last_update_time = %d, want 0", request.GetLastUpdateTime())
 			}
 		}},
+		calendarAnyExchange(71),
 		{command: 1010006, validate: func(t *testing.T, payload []byte) {
 			var request pbcalendarevents.QueryInstanceRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
@@ -49,6 +51,7 @@ func TestCalendarCommandsUseEvidenceIDsAndMapReadModels(t *testing.T) {
 			BackgroundColor: goproto.Int32(0x3370FF), IsVisible: goproto.Bool(true), IsPrimary: goproto.Bool(true),
 			AccessRole: pbentities.Calendar_WRITER.Enum(),
 		}}}},
+		{command: 71, message: &pbchatters.PullChattersResignStatusResponse{}},
 		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
 			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
 				Id: goproto.String("inst_1"), EventRefId: goproto.String("event_1"), CalendarId: goproto.String("cal_1"),
@@ -96,12 +99,14 @@ func TestCalendarInstancesAutoFetchesCalendarList(t *testing.T) {
 	end := start.Add(time.Hour)
 	client := actionGateway(t, []actionExchange{
 		calendarAnyExchange(1000001),
+		calendarAnyExchange(71),
 		calendarAnyExchange(1010006),
 	}, []actionReply{
 		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{{
 			Id: goproto.String("cal_1"), Summary: goproto.String("工作"), IsVisible: goproto.Bool(true),
 			AccessRole: pbentities.Calendar_OWNER.Enum(),
 		}}}},
+		{command: 71, message: &pbchatters.PullChattersResignStatusResponse{}},
 		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
 			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
 				Id: goproto.String("inst_1"), EventRefId: goproto.String("event_1"), CalendarId: goproto.String("cal_1"),
@@ -132,11 +137,13 @@ func TestCalendarInstanceMissingEventFails(t *testing.T) {
 	end := start.Add(time.Hour)
 	client := actionGateway(t, []actionExchange{
 		calendarAnyExchange(1000001),
+		calendarAnyExchange(71),
 		calendarAnyExchange(1010006),
 	}, []actionReply{
 		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{{
 			Id: goproto.String("cal_1"), IsVisible: goproto.Bool(true), AccessRole: pbentities.Calendar_OWNER.Enum(),
 		}}}},
+		{command: 71, message: &pbchatters.PullChattersResignStatusResponse{}},
 		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
 			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
 				Id: goproto.String("inst_1"), EventRefId: goproto.String("missing"), CalendarId: goproto.String("cal_1"),
@@ -169,11 +176,13 @@ func TestCalendarInstanceNumericTimezoneFallsBackToQueryTimezone(t *testing.T) {
 	end := start.Add(time.Hour)
 	client := actionGateway(t, []actionExchange{
 		calendarAnyExchange(1000001),
+		calendarAnyExchange(71),
 		calendarAnyExchange(1010006),
 	}, []actionReply{
 		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{{
 			Id: goproto.String("cal_1"), IsVisible: goproto.Bool(true), AccessRole: pbentities.Calendar_OWNER.Enum(),
 		}}}},
+		{command: 71, message: &pbchatters.PullChattersResignStatusResponse{}},
 		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
 			CalendarEventInstance: []*pbentities.CalendarEventInstance{{
 				Id: goproto.String("inst_1"), EventRefId: goproto.String("event_1"), CalendarId: goproto.String("cal_1"),
@@ -220,9 +229,11 @@ func TestCalendarInstancesDeduplicatesSharedEventsByKey(t *testing.T) {
 	}
 	client := actionGateway(t, []actionExchange{
 		calendarAnyExchange(1000001),
+		calendarAnyExchange(71),
 		calendarAnyExchange(1010006),
 	}, []actionReply{
 		{command: 1000001, message: calendars},
+		{command: 71, message: &pbchatters.PullChattersResignStatusResponse{}},
 		{command: 1010006, message: &pbcalendarevents.QueryInstanceResponse{
 			CalendarEventInstance: []*pbentities.CalendarEventInstance{
 				{Id: goproto.String("i_a"), EventRefId: goproto.String("event_1"), CalendarId: goproto.String("cal_a"), BeginTime: goproto.Int64(start.Unix()), EndTime: goproto.Int64(end.Unix())},

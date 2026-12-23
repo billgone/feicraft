@@ -879,12 +879,54 @@ func TestCalendarGroupsSplitManagedAndSubscribed(t *testing.T) {
 	if len(managed) != 2 || managed[0].ID != "mine" || managed[1].ID != "task" {
 		t.Fatalf("我管理的分组不符: %+v", managed)
 	}
-	if len(subscribed) != 2 || subscribed[0].ID != "a" || subscribed[1].ID != "b" {
+	// 拼音/脚本序与官方一致：拉丁名（work）排在中文之前。
+	if len(subscribed) != 2 || subscribed[0].ID != "b" || subscribed[1].ID != "a" {
 		t.Fatalf("我订阅的分组不符: %+v", subscribed)
 	}
 	// 搜索过滤
 	managed, subscribed = calendarGroups(calendars, "羌")
 	if len(managed) != 1 || len(subscribed) != 0 {
 		t.Fatalf("搜索过滤不符: %+v, %+v", managed, subscribed)
+	}
+}
+
+func TestCalendarGroupsSortsByPinyin(t *testing.T) {
+	// 官方基准：我订阅的按拼音升序（陈斌、陈金强、陈思吟、成季超…）。
+	calendars := []calendar.Calendar{
+		{ID: "1", Title: "刘超", Managed: true},
+		{ID: "2", Title: "陈斌"},
+		{ID: "3", Title: "王璐"},
+		{ID: "4", Title: "陈金强"},
+		{ID: "5", Title: "李乐乐"},
+		{ID: "6", Title: "尧冀亭", Managed: true, Primary: true},
+		{ID: "7", Title: "王雨睿"},
+		{ID: "8", Title: "work"},
+		{ID: "9", Title: "成季超"},
+	}
+	managed, subscribed := calendarGroups(calendars, "")
+	// 我管理的：主日历置顶，其余按拼音（尧冀亭 yao > 我的… 不涉及）。
+	if len(managed) != 2 || managed[0].Title != "尧冀亭" || managed[1].Title != "刘超" {
+		t.Fatalf("我管理的排序不符: %+v", managed)
+	}
+	// 我订阅的：逐字拼音升序（陈<成，官方基准）；拉丁名在前。
+	want := []string{"work", "陈斌", "陈金强", "成季超", "李乐乐", "王璐", "王雨睿"}
+	if len(subscribed) != len(want) {
+		t.Fatalf("我订阅的数量不符: %+v", subscribed)
+	}
+	for i, item := range subscribed {
+		if item.Title != want[i] {
+			t.Fatalf("我订阅的排序不符: [%d] %s, want %s", i, item.Title, want[i])
+		}
+	}
+}
+
+func TestCalendarDisplayNameMarksResigned(t *testing.T) {
+	resigned := calendar.Calendar{Title: "姜琳", OwnerResigned: true}
+	active := calendar.Calendar{Title: "刘超"}
+	if got := calendarDisplayName(resigned); got != "姜琳（已离职）" {
+		t.Fatalf("离职显示名 = %q", got)
+	}
+	if got := calendarDisplayName(active); got != "刘超" {
+		t.Fatalf("在职显示名 = %q", got)
 	}
 }

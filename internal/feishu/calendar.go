@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/calendar"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
 	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -19,8 +21,9 @@ const (
 	// 日历命令在网关 improto.Command 枚举 1000001+ 段；载荷为 pb_server.desc
 	// 服务端 schema（calendars.* / calendarevents.* / entities.*），不是
 	// renderer 的 calendar.v1。取证见 docs/research/iter-018-calendar-gateway.md。
-	gatewaySyncCalendars  int32 = 1000001
-	gatewayQueryInstances int32 = 1010006
+	gatewaySyncCalendars    int32 = 1000001
+	gatewayQueryInstances   int32 = 1010006
+	gatewayPullResignStatus int32 = 71 // chatters.PullChattersResignStatus
 )
 
 // Calendars 使用网关 cmd 1000001（SYNC_CALENDARS）拉取当前账号可见日历，
@@ -50,7 +53,34 @@ func (c *Client) Calendars(ctx context.Context) ([]calendar.Calendar, error) {
 		}
 	}
 	c.setCalendarIndex(ids, roles, primary)
+	c.applyOwnerResignStatus(ctx, out)
 	return out, nil
+}
+
+// applyOwnerResignStatus 批量查询日历创建者离职状态（cmd 71）。
+// 查询失败只记日志并保持未标记：离职状态是修饰性信息，不应让整份
+// 日历列表失败；默认"未标记"不隐藏任何数据。
+func (c *Client) applyOwnerResignStatus(ctx context.Context, calendars []calendar.Calendar) {
+	ids := make([]string, 0, len(calendars))
+	seen := make(map[string]bool, len(calendars))
+	for _, item := range calendars {
+		if item.OwnerUserID == "" || seen[item.OwnerUserID] {
+			continue
+		}
+		seen[item.OwnerUserID] = true
+		ids = append(ids, item.OwnerUserID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	response := &pbchatters.PullChattersResignStatusResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullResignStatus, &pbchatters.PullChattersResignStatusRequest{ChatterIds: ids}, response); err != nil {
+		c.logger.Warn("日历创建者离职状态查询失败", "error", logging.RedactText(err.Error()))
+		return
+	}
+	for i := range calendars {
+		calendars[i].OwnerResigned = response.GetChatterResignStatus()[calendars[i].OwnerUserID]
+	}
 }
 
 // Instances 是日历领域 Reader 接口使用的范围实例入口。

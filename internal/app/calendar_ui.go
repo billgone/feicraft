@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/mozillazg/go-pinyin"
 	"github.com/qiangyt/FeiCraft/internal/calendar"
 )
 
@@ -520,7 +522,11 @@ func (p *CalendarPane) viewCalendarGroup(c *ui.Context, title string, calendars 
 				if box.Clicked() {
 					p.ToggleCalendar(item.ID, !visible)
 				}
-				ui.Text(c, item.Title).FontSize(12).TextColor(pal(c).TextPrimary).SingleLine().Ellipsis("…")
+				titleColor := pal(c).TextPrimary
+				if item.OwnerResigned {
+					titleColor = pal(c).TextMuted
+				}
+				ui.Text(c, calendarDisplayName(item)).FontSize(12).TextColor(titleColor).SingleLine().Ellipsis("…")
 			})
 		}
 	})
@@ -538,7 +544,57 @@ func calendarGroups(calendars []calendar.Calendar, query string) (managed, subsc
 			subscribed = append(subscribed, item)
 		}
 	}
+	// 官方基准：主日历置顶，其余按标题拼音升序。
+	sort.SliceStable(managed, func(i, j int) bool {
+		if managed[i].Primary != managed[j].Primary {
+			return managed[i].Primary
+		}
+		return calendarTitleLess(managed[i].Title, managed[j].Title)
+	})
+	sort.SliceStable(subscribed, func(i, j int) bool {
+		return calendarTitleLess(subscribed[i].Title, subscribed[j].Title)
+	})
 	return managed, subscribed
+}
+
+var (
+	calendarPinyinOnce sync.Once
+	calendarPinyinArgs pinyin.Args
+)
+
+// calendarTitleLess 按中文拼音逐字升序比较标题（官方侧栏顺序）。
+// 逐字比较而非整串拼接：拼接会让 "chengjichao" 排到 "chenjinqiang"
+// 之前（'g' < 'j'），而官方按字比较时 陈(chen) 组整体在 成(cheng) 前。
+// x/text collate 的 CLDR 表对简体字缺拼音权重（退回部首序），故用
+// go-pinyin 显式转拼音；非汉字标题产生空段，排在汉字之前（官方把
+// 拉丁名排在我订阅的最前）。
+func calendarTitleLess(a, b string) bool {
+	calendarPinyinOnce.Do(func() {
+		calendarPinyinArgs = pinyin.NewArgs()
+	})
+	as := pinyin.Pinyin(a, calendarPinyinArgs)
+	bs := pinyin.Pinyin(b, calendarPinyinArgs)
+	for i := 0; i < len(as) && i < len(bs); i++ {
+		sa, sb := "", ""
+		if len(as[i]) > 0 {
+			sa = as[i][0]
+		}
+		if len(bs[i]) > 0 {
+			sb = bs[i][0]
+		}
+		if sa != sb {
+			return sa < sb
+		}
+	}
+	return len(as) < len(bs)
+}
+
+// calendarDisplayName 侧栏显示名：已离职创建者追加（已离职）标记。
+func calendarDisplayName(item calendar.Calendar) string {
+	if item.OwnerResigned {
+		return item.Title + "（已离职）"
+	}
+	return item.Title
 }
 
 func (p *CalendarPane) viewMonth(c *ui.Context, anchor time.Time, instances []calendar.EventInstance, weekStart time.Weekday, loc *time.Location) {

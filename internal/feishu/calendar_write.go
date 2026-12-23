@@ -189,8 +189,9 @@ func calendarFromProto(item *pbentities.Calendar, userID string) (calendar.Calen
 		Visible: item.GetIsVisible(), Primary: item.GetIsPrimary(),
 		Managed: strings.TrimSpace(item.GetCreatorUserId()) == strings.TrimSpace(userID) ||
 			role == pbentities.Calendar_OWNER,
-		Role:     role.String(),
-		Timezone: timezone, Description: item.GetDescription(),
+		OwnerUserID: item.GetCreatorUserId(),
+		Role:        role.String(),
+		Timezone:    timezone, Description: item.GetDescription(),
 		CanView: role >= pbentities.Calendar_READER, CanCreate: role >= pbentities.Calendar_WRITER,
 		CanEdit: role >= pbentities.Calendar_WRITER, CanDelete: role >= pbentities.Calendar_OWNER, CanShare: role >= pbentities.Calendar_WRITER,
 	}, nil

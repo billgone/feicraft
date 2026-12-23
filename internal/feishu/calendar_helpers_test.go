@@ -1,11 +1,14 @@
 package feishu
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/calendar"
+	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
 	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -188,5 +191,45 @@ func TestCalendarManagedMapsCreatorAndOwnerRole(t *testing.T) {
 	item.Type = pbentities.Calendar_PRIMARY.Enum()
 	if got, err := calendarFromProto(item, "ou_other"); err != nil || got.Primary {
 		t.Fatalf("type=PRIMARY 不应置 Primary: %+v, %v", got, err)
+	}
+}
+
+func TestCalendarsCarriesOwnerResignStatus(t *testing.T) {
+	// 官方侧栏对已离职创建者的日历灰显（姜琳（已离职））；
+	// 离职状态走 cmd 71 批量查询（chatters.PullChattersResignStatus）。
+	client := actionGateway(t, []actionExchange{
+		{command: 1000001, validate: func(t *testing.T, payload []byte) {}},
+		{command: 71, validate: func(t *testing.T, payload []byte) {
+			var request pbchatters.PullChattersResignStatusRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if len(request.GetChatterIds()) != 2 {
+				t.Fatalf("离职查询 chatter_ids = %v", request.GetChatterIds())
+			}
+		}},
+	}, []actionReply{
+		{command: 1000001, message: &pbcalendars.SyncCalendarsResponse{Calendars: []*pbentities.Calendar{
+			{Id: goproto.String("cal_a"), CreatorUserId: goproto.String("ou_jiang"), IsVisible: goproto.Bool(true), AccessRole: pbentities.Calendar_READER.Enum()},
+			{Id: goproto.String("cal_b"), CreatorUserId: goproto.String("ou_liu"), IsVisible: goproto.Bool(true), AccessRole: pbentities.Calendar_READER.Enum()},
+		}}},
+		{command: 71, message: &pbchatters.PullChattersResignStatusResponse{ChatterResignStatus: map[string]bool{"ou_jiang": true, "ou_liu": false}}},
+	})
+	calendars, err := client.Calendars(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calendars) != 2 {
+		t.Fatalf("calendars = %d", len(calendars))
+	}
+	byID := map[string]calendar.Calendar{}
+	for _, item := range calendars {
+		byID[item.ID] = item
+	}
+	if !byID["cal_a"].OwnerResigned || byID["cal_a"].OwnerUserID != "ou_jiang" {
+		t.Fatalf("姜琳日历应标记已离职: %+v", byID["cal_a"])
+	}
+	if byID["cal_b"].OwnerResigned {
+		t.Fatalf("在职日历不应标记已离职: %+v", byID["cal_b"])
 	}
 }

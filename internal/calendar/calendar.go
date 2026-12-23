@@ -50,22 +50,26 @@ func (r TimeRange) Overlaps(other TimeRange) bool {
 
 // Calendar 是日历侧栏与权限守卫共用的领域 DTO。
 type Calendar struct {
-	ID          string
-	Title       string
-	Color       string
-	Visible     bool
-	Primary     bool
+	ID      string
+	Title   string
+	Color   string
+	Visible bool
+	Primary bool
 	// Managed 表示本账号有管理权的日历（官方侧栏"我管理的"分组）。
 	Managed bool
-	Role    string
-	Timezone    string
-	Workday     []time.Weekday
-	CanView     bool
-	CanCreate   bool
-	CanEdit     bool
-	CanDelete   bool
-	CanShare    bool
-	Description string
+	// OwnerUserID 是日历创建者的用户 ID；OwnerResigned 标记其已离职
+	// （官方侧栏"XX（已离职）"灰显）。
+	OwnerUserID   string
+	OwnerResigned bool
+	Role          string
+	Timezone      string
+	Workday       []time.Weekday
+	CanView       bool
+	CanCreate     bool
+	CanEdit       bool
+	CanDelete     bool
+	CanShare      bool
+	Description   string
 }
 
 // Reminder 保留官方渠道与触发偏移，未知渠道不得静默丢弃。
