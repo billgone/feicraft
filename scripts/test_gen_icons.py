@@ -275,11 +275,11 @@ def is_brand_blue(r, g, b, a):
 
 
 def is_sky_blue(r, g, b, a):
-    return b >= 220 and 130 <= g <= 190 and r <= 130 and a >= 180
+    return b >= 235 and 170 <= g <= 240 and r >= 110 and r <= 200 and a >= 180
 
 
 def is_grass_green(r, g, b, a):
-    return g >= 180 and b >= 150 and r <= 50 and a >= 180
+    return g >= 200 and 170 <= b <= 235 and r <= 150 and a >= 180
 
 
 def is_bird_dark(r, g, b, a):
@@ -525,22 +525,22 @@ class GenIconsTest(unittest.TestCase):
                 self.assertTrue(has_pixel(image, is_bird_dark, step=step), "缺少燕子深色像素")
                 if size >= 64:
                     r, g, b, a = image.pixel(size // 10, size // 10)
-                    self.assertLessEqual(abs(r - 94), 16)
-                    self.assertLessEqual(abs(g - 156), 20)
+                    self.assertLessEqual(abs(r - 155), 16)
+                    self.assertLessEqual(abs(g - 208), 20)
                     self.assertLessEqual(abs(b - 255), 16)
                     self.assertEqual(a, 255)
 
     def test_png_1024_key_brand_colors(self):
         plain = self.load_png(self.icons / "png" / "feicraft-1024.png")
         r, g, b, a = plain.pixel(10, 10)
-        self.assertLessEqual(abs(r - 94), 8)
-        self.assertLessEqual(abs(g - 156), 8)
+        self.assertLessEqual(abs(r - 155), 8)
+        self.assertLessEqual(abs(g - 208), 8)
         self.assertLessEqual(abs(b - 255), 8)
         self.assertEqual(a, 255)
         r, g, b, a = plain.pixel(10, 1000)
-        self.assertLessEqual(abs(r - 0), 8)
-        self.assertLessEqual(abs(g - 214), 8)
-        self.assertLessEqual(abs(b - 185), 8)
+        self.assertLessEqual(abs(r - 99), 8)
+        self.assertLessEqual(abs(g - 230), 8)
+        self.assertLessEqual(abs(b - 207), 8)
         self.assertEqual(a, 255)
         r, g, b, a = plain.pixel(500, 600)
         self.assertLessEqual(abs(r - 31), 12)
@@ -555,8 +555,8 @@ class GenIconsTest(unittest.TestCase):
         self.assertEqual(rounded.pixel(1023, 0)[3], 0)
         self.assertEqual(rounded.pixel(512, 512)[3], 255)
         r, g, b, a = rounded.pixel(100, 100)
-        self.assertLessEqual(abs(r - 94), 12)
-        self.assertLessEqual(abs(g - 156), 12)
+        self.assertLessEqual(abs(r - 155), 12)
+        self.assertLessEqual(abs(g - 208), 12)
         self.assertLessEqual(abs(b - 255), 12)
         self.assertEqual(a, 255)
 
@@ -617,13 +617,13 @@ class GenIconsTest(unittest.TestCase):
         self.assertEqual((wide.width, wide.height), (310, 150))
         self.assertEqual(min(wide.rgba[3::4]), 255, "wide 应完全不透明")
         r, g, b, a = wide.pixel(2, 2)
-        self.assertLessEqual(abs(r - 94), 12)
-        self.assertLessEqual(abs(g - 156), 12)
+        self.assertLessEqual(abs(r - 155), 12)
+        self.assertLessEqual(abs(g - 208), 12)
         self.assertLessEqual(abs(b - 255), 12)
         r, g, b, a = wide.pixel(307, 147)
-        self.assertLessEqual(abs(r - 0), 12)
-        self.assertLessEqual(abs(g - 214), 12)
-        self.assertLessEqual(abs(b - 185), 12)
+        self.assertLessEqual(abs(r - 99), 12)
+        self.assertLessEqual(abs(g - 230), 12)
+        self.assertLessEqual(abs(b - 207), 12)
         self.assertTrue(has_pixel(wide, is_sky_blue, step=2), "wide 缺少蓝天背景")
         self.assertTrue(has_pixel(wide, is_grass_green, step=2), "wide 缺少草原背景")
         self.assertTrue(has_pixel(wide, is_bird_dark, step=2), "wide 缺少燕子标记")
@@ -682,14 +682,14 @@ class GenIconsTest(unittest.TestCase):
         self.assertTrue(has_pixel(large, is_bird_dark, step=2))
         self.assertTrue(has_pixel(large, is_white, step=2))
         r, g, b, a = large.pixel(120, 512)
-        self.assertLessEqual(abs(r - 94), 12)
-        self.assertLessEqual(abs(g - 156), 12)
+        self.assertLessEqual(abs(r - 155), 12)
+        self.assertLessEqual(abs(g - 208), 12)
         self.assertLessEqual(abs(b - 255), 12)
         self.assertEqual(a, 255, "macOS 内容网格应覆盖 (120,512) 且为蓝天")
         r, g, b, a = large.pixel(512, 850)
-        self.assertLessEqual(abs(r - 0), 12)
-        self.assertLessEqual(abs(g - 214), 12)
-        self.assertLessEqual(abs(b - 185), 12)
+        self.assertLessEqual(abs(r - 99), 12)
+        self.assertLessEqual(abs(g - 230), 12)
+        self.assertLessEqual(abs(b - 207), 12)
         self.assertEqual(a, 255, "macOS 内容网格下部应为草原绿")
 
     def test_ios_appiconset_and_contents(self):
@@ -771,13 +771,13 @@ class GenIconsTest(unittest.TestCase):
                 self.assertEqual((image.width, image.height), (adaptive, adaptive))
                 self.assertEqual(min(image.rgba[3::4]), 255)
                 r, g, b, a = image.pixel(2, 2)
-                self.assertLessEqual(abs(r - 94), 10)
-                self.assertLessEqual(abs(g - 156), 10)
+                self.assertLessEqual(abs(r - 155), 10)
+                self.assertLessEqual(abs(g - 208), 10)
                 self.assertLessEqual(abs(b - 255), 10)
                 r, g, b, a = image.pixel(2, adaptive - 3)
-                self.assertLessEqual(abs(r - 0), 10)
-                self.assertLessEqual(abs(g - 214), 10)
-                self.assertLessEqual(abs(b - 185), 10)
+                self.assertLessEqual(abs(r - 99), 10)
+                self.assertLessEqual(abs(g - 230), 10)
+                self.assertLessEqual(abs(b - 207), 10)
                 self.assertEqual(a, 255)
             with self.subTest(density=density, drawable="foreground"):
                 image = self.load_png(directory / "ic_launcher_foreground.png")
@@ -883,7 +883,7 @@ class GenIconsTest(unittest.TestCase):
         self.assertEqual(manifest.get("short_name"), "FeiCraft")
         self.assertEqual(manifest.get("display"), "standalone")
         self.assertEqual(manifest.get("theme_color"), "#3370FF")
-        self.assertEqual(manifest.get("background_color"), "#5E9CFF")
+        self.assertEqual(manifest.get("background_color"), "#9BD0FF")
         icons = manifest.get("icons")
         self.assertIsInstance(icons, list)
         icon_sizes = set()
