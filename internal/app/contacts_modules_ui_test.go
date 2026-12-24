@@ -146,6 +146,49 @@ func TestContactsModulesPaginationAndErrors(t *testing.T) {
 	waitContactsPane(t, tester, func() bool { return tester.HasText("处理失败：申请处理失败") })
 }
 
+func TestContactsExternalFailureEndsLoadingAndRetryRecovers(t *testing.T) {
+	service := &contactsPaneService{
+		entries: contacts.EntryPage{Entries: []contacts.ContactEntry{{Kind: contacts.EntryExternalContacts, Visible: true}}},
+		root:    &contacts.Department{ID: "0", Name: "示例公司"},
+	}
+	service.mu.Lock()
+	service.externalErr = errors.New("command: 110306 not found")
+	service.mu.Unlock()
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(pane.View, 1280, 800, ui.TesterOptions{Now: time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	pane.LoadEntries()
+	waitContactsPane(t, tester, func() bool { return paneSnapshot(pane).entriesLoaded })
+	if err := tester.Click("外部联系人"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool { return tester.HasText("加载失败：command: 110306 not found") })
+	if tester.HasText("加载中…") {
+		t.Fatalf("失败后仍显示加载态: %v", tester.Texts())
+	}
+	if !tester.HasText("重试") {
+		t.Fatalf("失败态缺少重试入口: %v", tester.Texts())
+	}
+	if tester.HasText("暂无联系人申请") {
+		t.Fatalf("协议失败不得伪装成合法空态: %v", tester.Texts())
+	}
+
+	service.mu.Lock()
+	service.externalErr = nil
+	service.externalPage = contacts.ExternalContactPage{People: []contacts.Person{{ID: "ou_ext", Name: "外部同事"}}}
+	service.mu.Unlock()
+	if err := tester.Click("重试"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool { return tester.HasText("外部同事") })
+	if tester.HasText("重试") || tester.HasText("加载失败：command: 110306 not found") {
+		t.Fatalf("重试成功后错误态未清理: %v", tester.Texts())
+	}
+}
+
 func TestContactsModulesLoadMoreAcrossEntries(t *testing.T) {
 	service := &contactsPaneService{
 		applicationPage: contacts.ContactApplicationPage{Items: []contacts.ContactApplication{{ID: "app_1"}}},

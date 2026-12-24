@@ -116,18 +116,24 @@ func (p *ContactsPane) loadModule(kind contacts.EntryKind) {
 		}
 
 		p.mu.Lock()
-		defer p.mu.Unlock()
 		if p.generation != generation || p.moduleRequest != requestID {
+			p.mu.Unlock()
 			return
 		}
 		p.modules.busy = false
 		if err != nil {
 			p.modules.status = "加载失败：" + err.Error()
-			return
+		} else {
+			p.modules.loadedKinds[kind] = true
+			p.modules.loaded = true
+			p.modules.status = ""
 		}
-		p.modules.loadedKinds[kind] = true
-		p.modules.loaded = true
-		p.modules.status = ""
+		p.mu.Unlock()
+		// 与 loadMoreModule 一致：完成/失败都主动请求重绘，避免真机停留在
+		// 进入模块时的“加载中…”帧（失败态必须可见，AGENTS.md #19）。
+		if p.invalidate != nil {
+			p.invalidate()
+		}
 	}()
 }
 
@@ -266,8 +272,19 @@ func (p *ContactsPane) viewModuleBody(c *ui.Context, kind contacts.EntryKind) {
 		if state.status != "" {
 			ui.Text(c, state.status).FontSize(12).TextColor(theme.DangerText).Role(ui.RoleStatus)
 		}
-		if !state.loaded {
+		if state.busy {
 			ui.Text(c, "加载中…").FontSize(14).TextColor(theme.TextMuted).Padding(24)
+			return
+		}
+		if !state.loaded {
+			// loaded=false 且 busy=false 表示失败，不是合法空集；提供显式重试，
+			// 不再渲染“加载中…”或“暂无联系人申请”掩盖协议错误。
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Padding(24).Children(func() {
+				ui.Text(c, "内容加载失败").FontSize(14).TextColor(theme.TextMuted)
+				if ui.Button(c, "重试").Clicked() {
+					p.loadModule(kind)
+				}
+			})
 			return
 		}
 		switch kind {
