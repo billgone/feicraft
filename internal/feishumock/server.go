@@ -72,7 +72,7 @@ type Server struct {
 	controlSrv *http.Server
 	started    bool
 	ws         *wsHub
-	faults     map[int32]int
+	faults     map[int32]faultResponse
 
 	// M4：record/passthrough/replay 运行态。
 	upstream      *http.Transport

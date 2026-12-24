@@ -83,6 +83,16 @@ type scenario struct {
 	calendar *calendarState
 	// media 是媒体/上传状态（M3c）。
 	media *mediaState
+	// tenant 是租户身份（迭代 019 反馈 #4 提升为场景级单一事实源）：自账号
+	// 所属租户 ID/名称，供 cmd 46 Chatter.TenantId、cmd 300 租户名、2152 系
+	// 资料卡等各命令面统一投影，避免跨模块字段漂移。
+	tenant tenantIdentity
+}
+
+// tenantIdentity 是场景租户身份。
+type tenantIdentity struct {
+	ID   string
+	Name string
 }
 
 func newScenario(now func() time.Time) *scenario {
@@ -98,7 +108,15 @@ func newScenario(now func() time.Time) *scenario {
 		im:            newIMState(),
 		calendar:      newCalendarState(),
 		media:         newMediaState(),
+		tenant:        tenantIdentity{ID: "7000000000000001", Name: "Mock 企业"},
 	}
+}
+
+// Tenant 返回场景租户身份（命令面投影统一取自这里）。
+func (s *scenario) Tenant() tenantIdentity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tenant
 }
 
 func (s *scenario) reset() {

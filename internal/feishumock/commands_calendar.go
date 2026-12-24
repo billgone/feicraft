@@ -1,7 +1,9 @@
 package feishumock
 
 // 日历面（M3c）：网关命令 1000001+ 段（服务端 schema，非 renderer 的
-// calendar.v1；证据 docs/research/iter-018-calendar-gateway.md）。
+// calendar.v1；协议来源 docs/research/iter-018-calendar-gateway.md，
+// 1002003-5 写命令与 1010006 查询经 iter-018 真机只读复核；生产未接的
+// 研究探测命令 1000040/1000041/1000050/1010047 已移除，接线时按录制补齐）。
 // 写命令（建/改/删日程）返回空 ack，改动进入状态，下次查询可见——与真机
 // "保存返回空 ack、服务端 ID 由下次查询带回"语义一致。
 
@@ -20,23 +22,19 @@ import (
 )
 
 const (
-	cmdSyncCalendars    int32 = 1000001
-	cmdGetUserCalIDs    int32 = 1000040
-	cmdPrimaryCalendar  int32 = 1000041
-	cmdListCalendarList int32 = 1000050
-	cmdCreateCalendar   int32 = 1000067
-	cmdPatchCalendar    int32 = 1000065
-	cmdGetShareInfo     int32 = 1000081
-	cmdShareCalendarV2  int32 = 1000082
-	cmdDeleteCalendar   int32 = 1001005
-	cmdWebCreateEvent   int32 = 1002003
-	cmdWebUpdateEvent   int32 = 1002004
-	cmdWebDeleteEvent   int32 = 1002005
-	cmdQueryInstance    int32 = 1010006
-	cmdGetEventInfo     int32 = 1010017
-	cmdSearchEvent      int32 = 1010036
-	cmdPullInstances    int32 = 1010047
-	cmdReplyInvitation  int32 = 1020002
+	cmdSyncCalendars   int32 = 1000001
+	cmdCreateCalendar  int32 = 1000067
+	cmdPatchCalendar   int32 = 1000065
+	cmdGetShareInfo    int32 = 1000081
+	cmdShareCalendarV2 int32 = 1000082
+	cmdDeleteCalendar  int32 = 1001005
+	cmdWebCreateEvent  int32 = 1002003
+	cmdWebUpdateEvent  int32 = 1002004
+	cmdWebDeleteEvent  int32 = 1002005
+	cmdQueryInstance   int32 = 1010006
+	cmdGetEventInfo    int32 = 1010017
+	cmdSearchEvent     int32 = 1010036
+	cmdReplyInvitation int32 = 1020002
 )
 
 const mockCalendarID = "cal_mock_primary"
@@ -68,9 +66,6 @@ func (c *calendarState) reset() {
 
 func (s *Server) installCalendarCommands() {
 	gatewayCommands[cmdSyncCalendars] = (*Server).cmdSyncCalendars
-	gatewayCommands[cmdGetUserCalIDs] = (*Server).cmdGetUserCalendarIDs
-	gatewayCommands[cmdPrimaryCalendar] = (*Server).cmdPrimaryCalendar
-	gatewayCommands[cmdListCalendarList] = (*Server).cmdSyncCalendars
 	gatewayCommands[cmdCreateCalendar] = cmdEmptyAck
 	gatewayCommands[cmdPatchCalendar] = cmdEmptyAck
 	gatewayCommands[cmdGetShareInfo] = cmdEmptyAck
@@ -83,7 +78,6 @@ func (s *Server) installCalendarCommands() {
 	gatewayCommands[cmdQueryInstance] = (*Server).cmdQueryInstance
 	gatewayCommands[cmdGetEventInfo] = (*Server).cmdGetEventInfo
 	gatewayCommands[cmdSearchEvent] = (*Server).cmdSearchEvent
-	gatewayCommands[cmdPullInstances] = (*Server).cmdPullInstances
 }
 
 // mockCalendars 构造场景日历：一份本人主日历。
@@ -102,14 +96,6 @@ func mockCalendars() []*pbentities.Calendar {
 // cmdSyncCalendars 处理 cmd 1000001/1000050（两命令响应同为日历列表形状）。
 func (s *Server) cmdSyncCalendars(*proto.Packet) (goproto.Message, error) {
 	return &pbcalendars.SyncCalendarsResponse{Calendars: mockCalendars()}, nil
-}
-
-func (s *Server) cmdGetUserCalendarIDs(*proto.Packet) (goproto.Message, error) {
-	return &pbcalendars.GetUserCalendarIdsResponse{}, nil
-}
-
-func (s *Server) cmdPrimaryCalendar(*proto.Packet) (goproto.Message, error) {
-	return &pbcalendars.GetUserPrimaryCalendarResponse{Calendar: mockCalendars()[0]}, nil
 }
 
 // cmdEmptyAck 处理管理类命令的空 ack：0 字节（proto 解码为全默认）。
@@ -283,32 +269,6 @@ func (s *Server) cmdSearchEvent(req *proto.Packet) (goproto.Message, error) {
 			EndTime:    goproto.Int64(record.End),
 		})
 		resp.Contents[record.RefID] = &pbcalendarentities.SearchEventContent{}
-	}
-	return resp, nil
-}
-
-// cmdPullInstances 处理 cmd 1010047（按日历翻页：一次性返回全部实例）。
-func (s *Server) cmdPullInstances(req *proto.Packet) (goproto.Message, error) {
-	var request pbcalendarevents.PullCalendarInstancesRequest
-	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
-		return nil, err
-	}
-	cal := s.state.calendar
-	cal.mu.Lock()
-	defer cal.mu.Unlock()
-	resp := &pbcalendarevents.PullCalendarInstancesResponse{}
-	for _, record := range cal.events {
-		if record.CalID != request.GetCalendarId() {
-			continue
-		}
-		resp.CalendarInstances = append(resp.CalendarInstances, &pbentities.EventInfoInstances{
-			EventId:      goproto.String(record.RefID),
-			Uid:          goproto.String(record.UniqueKey),
-			Summary:      goproto.String(record.Summary),
-			OriginalTime: goproto.Int64(record.Start),
-			StartTime:    goproto.Int64(record.Start),
-			IsAllDay:     goproto.Bool(record.AllDay),
-		})
 	}
 	return resp, nil
 }

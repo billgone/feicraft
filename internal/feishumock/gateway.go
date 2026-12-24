@@ -46,8 +46,16 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		// 捕获在故障注入之前：故障也是"请求已到达"的证据。
 		capture(packet.Command, packet.Payload)
 	}
-	if status := s.faultStatus(packet.Command); status != 0 {
-		http.Error(w, fmt.Sprintf("feishumock: 命令 %d 故障注入 HTTP %d", packet.Command, status), status)
+	if fault, ok := s.faultOf(packet.Command); ok {
+		if fault.Body == "" && fault.ContentType == "" {
+			http.Error(w, fmt.Sprintf("feishumock: 命令 %d 故障注入 HTTP %d", packet.Command, fault.Status), fault.Status)
+			return
+		}
+		if fault.ContentType != "" {
+			w.Header().Set("Content-Type", fault.ContentType)
+		}
+		w.WriteHeader(fault.Status)
+		_, _ = w.Write([]byte(fault.Body))
 		return
 	}
 	handler, ok := gatewayCommands[packet.Command]
@@ -93,25 +101,47 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 	return
 }
 
-// faultStatus 返回命令的故障注入 HTTP 状态（0=正常）。
-func (s *Server) faultStatus(command int32) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.faults[command]
+// faultResponse 是按命令注入的 HTTP 错误响应（迭代 019 反馈 #3）：
+// 显式错误 UI 的 e2e 可直接注入 status/body，不再依赖测试内 fake。
+type faultResponse struct {
+	Status      int
+	ContentType string
+	Body        string
 }
 
-// SetFault 注入/清除网关命令的 HTTP 状态故障（控制面）。
+func (s *Server) faultOf(command int32) (faultResponse, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fault, ok := s.faults[command]
+	return fault, ok
+}
+
+// faultStatus 返回命令的故障注入 HTTP 状态（0=正常）。
+func (s *Server) faultStatus(command int32) int {
+	fault, ok := s.faultOf(command)
+	if !ok {
+		return 0
+	}
+	return fault.Status
+}
+
+// SetFault 注入/清除网关命令的 HTTP 状态故障（控制面；默认脱敏 body）。
 func (s *Server) SetFault(command int32, httpStatus int) {
+	s.SetFaultResponse(command, httpStatus, "", "")
+}
+
+// SetFaultResponse 注入/清除按命令的完整错误响应；status=0 清除。
+func (s *Server) SetFaultResponse(command int32, httpStatus int, contentType, body string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.faults == nil {
-		s.faults = map[int32]int{}
+		s.faults = map[int32]faultResponse{}
 	}
 	if httpStatus == 0 {
 		delete(s.faults, command)
 		return
 	}
-	s.faults[command] = httpStatus
+	s.faults[command] = faultResponse{Status: httpStatus, ContentType: contentType, Body: body}
 }
 
 // 网关命令号（proto 包未命名的沿用生产常量字面量；依据
@@ -142,6 +172,7 @@ var gatewayCommands = map[int32]commandHandler{
 	cmdPullPositions:               (*Server).cmdPullByPositions,
 	cmdPullChatters:                (*Server).cmdPullChatters,
 	cmdPutTransmit:                 (*Server).cmdPutTransmit,
+	cmdPutMergeForward:             (*Server).cmdPutMergeForward,
 	cmdPatchChatSetting:            (*Server).cmdPatchChatSetting,
 	proto.CommandPullChatsByIds:    (*Server).cmdPullChats,
 	cmdPullChattersResign:          (*Server).cmdPullChattersResignStatus,

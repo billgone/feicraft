@@ -383,3 +383,31 @@ func TestSingleListenerBranches(t *testing.T) {
 		t.Fatal("重复 Close 必须幂等")
 	}
 }
+
+// 反馈#3：按命令注入完整错误响应（status+content_type+body），e2e 直接覆盖
+// 显式错误路径；清除后恢复。
+func TestSetFaultResponseInjection(t *testing.T) {
+	s := newTestServer(t)
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	s.SetFaultResponse(1000, 403, "text/plain", "部门权限不足")
+	req := httptest.NewRequest("POST", "https://internal-api-lark-api.feishu.cn/im/gateway/",
+		bytes.NewReader(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: 1000})))
+	req.Header.Set("X-Command", "1000")
+	rec := httptest.NewRecorder()
+	s.handleGateway(rec, req)
+	if rec.Code != 403 || rec.Body.String() != "部门权限不足" || rec.Header().Get("Content-Type") != "text/plain" {
+		t.Fatalf("故障响应注入失败: %d %q %q", rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
+	}
+	s.SetFault(1000, 0)
+	req = httptest.NewRequest("POST", "https://internal-api-lark-api.feishu.cn/im/gateway/",
+		bytes.NewReader(proto.MarshalPacket(proto.Packet{PayloadType: proto.PayloadPB, Command: 1000})))
+	req.Header.Set("X-Command", "1000")
+	rec = httptest.NewRecorder()
+	s.handleGateway(rec, req)
+	if rec.Code == 403 {
+		t.Fatal("清除故障后仍被注入")
+	}
+}

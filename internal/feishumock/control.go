@@ -99,14 +99,16 @@ func (s *Server) controlMux() http.Handler {
 	// 网关命令故障注入（HTTP 状态）。
 	mux.HandleFunc("POST /control/fault", func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Command    int32 `json:"command"`
-			HTTPStatus int   `json:"http_status"` // 0 清除
+			Command     int32  `json:"command"`
+			HTTPStatus  int    `json:"http_status"` // 0 清除
+			ContentType string `json:"content_type"`
+			Body        string `json:"body"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "feishumock: 非法 JSON: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		s.SetFault(body.Command, body.HTTPStatus)
+		s.SetFaultResponse(body.Command, body.HTTPStatus, body.ContentType, body.Body)
 		writeJSON(w, map[string]any{"code": 0})
 	})
 	return mux

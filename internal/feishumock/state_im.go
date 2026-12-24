@@ -11,12 +11,8 @@ import (
 
 const (
 	selfUserID = "ou_self"
-	// mockTenantID/mockTenantName 是 Mock 租户标识（cmd 46 Chatter.TenantId 与
-	// cmd 300 PullTenantsByIDs 回填），供通讯录公司栏解析。
-	mockTenantID   = "7000000000000001"
-	mockTenantName = "Mock 企业"
-	peerUserID     = "ou_mock_peer"
-	botUserID      = "ou_mock_bot"
+	peerUserID = "ou_mock_peer"
+	botUserID  = "ou_mock_bot"
 )
 
 const (

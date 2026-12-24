@@ -1,21 +1,28 @@
 package feishumock
 
-// 联系人面（M3c）：通讯录相关网关命令。默认场景提供同事与群的搜索/资料；
-// 组织结构等空场景按真实 schema 回空集（空通讯录是合法服务端语义，不属
-// 静默兜底）。
+// 联系人面（M3c；迭代 019 复核定版）：通讯录相关网关命令。默认场景提供
+// 同事与群的搜索/资料；组织结构等空场景按真实 schema 回空集（空通讯录是
+// 合法服务端语义，不属静默兜底）。
+//
+// 协议来源标注（AGENTS.md #20 大原则：能录制的以录制为准）：
+//   - 37/80/2037/11021/1060006/1104013/46/300：生产 contacts.go/modules 实际
+//     调用，字段按 pb_server.desc 服务端 schema（iter-019 真机复核）。
+//   - 2008 建群、1280/11104 星标、40102 搜索 V2、2262 应用处理：生产客户端已接线。
+//   - 2152/2260/110306：真机网关拒绝（HTTP 400 "command not found"，iter-019
+//     录制复核；与日历 cmd 71 同类）——Mock 必须模拟拒绝（不注册，见
+//     gatewayRejectedCommands），禁止回空成功造成假绿。
+//   - 2173/2962/50201：contacts-main.js 零命中（生产 UI 不调，客户端方法为
+//     死代码）——不注册，待真实接线时按录制补齐。
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
-	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
-	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
@@ -32,20 +39,14 @@ const (
 	cmdMyGroupChats         int32 = 2037
 	cmdUniversalSearch      int32 = 11021
 	cmdContactEntries       int32 = 1060006
-	cmdExternalContacts     int32 = 110306
 	cmdVisibleDeptStructure int32 = 1104013
-	cmdChatApplications     int32 = 2260
 	cmdProcessChatApp       int32 = 2262
-	cmdSetAdminInvitation   int32 = 2962
-	cmdSendUserInvitation   int32 = 2173
 	cmdGetOncalls           int32 = 2077
 	cmdCreateGroupChat      int32 = 2008
 	cmdFocusChatterList     int32 = 1280
 	cmdUpdateFocusChatter   int32 = 11104
-	cmdGetUserProfile       int32 = 2152
 	cmdPullTenantsByIDs     int32 = 300
 	cmdUniversalSearchV2    int32 = 40102
-	cmdNamecardList         int32 = 50201
 )
 
 // installContactCommands 注册联系人命令；随 M3b 注册表一并初始化。
@@ -55,20 +56,14 @@ func (s *Server) installContactCommands() {
 	gatewayCommands[cmdMyGroupChats] = (*Server).cmdMyGroupChats
 	gatewayCommands[cmdUniversalSearch] = (*Server).cmdUniversalSearch
 	gatewayCommands[cmdContactEntries] = cmdEmptyAnswer(func() goproto.Message { return &pbcontacts.PullContactEntriesResponse{} })
-	gatewayCommands[cmdExternalContacts] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv2.GetExternalContactListResponse{} })
 	gatewayCommands[cmdVisibleDeptStructure] = cmdEmptyAnswer(func() goproto.Message { return &pbcontact.PullVisibleDepartmentStructureResponse{} })
-	gatewayCommands[cmdChatApplications] = cmdEmptyAnswer(func() goproto.Message { return &pbimchats.GetChatApplicationsResponse{} })
 	gatewayCommands[cmdProcessChatApp] = cmdEmptyAnswer(func() goproto.Message { return &pbimchats.ProcessChatApplicationResponse{} })
-	gatewayCommands[cmdSetAdminInvitation] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.SetAdminInvitationResponse{} })
-	gatewayCommands[cmdSendUserInvitation] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.SendUserInvitationResponse{} })
 	gatewayCommands[cmdGetOncalls] = cmdEmptyAnswer(func() goproto.Message { return &pbhelpdesk.GetOncallsResponse{} })
 	gatewayCommands[cmdCreateGroupChat] = (*Server).cmdCreateGroupChat
 	gatewayCommands[cmdFocusChatterList] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.GetFocusChatterListResponse{} })
 	gatewayCommands[cmdUpdateFocusChatter] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.UpdateFocusChatterResponse{} })
-	gatewayCommands[cmdGetUserProfile] = (*Server).cmdGetUserProfile
 	gatewayCommands[cmdPullTenantsByIDs] = (*Server).cmdPullTenantsByIDs
 	gatewayCommands[cmdUniversalSearchV2] = cmdEmptyAnswer(func() goproto.Message { return &pbsearchv2.UniversalSearchResponse{} })
-	gatewayCommands[cmdNamecardList] = cmdEmptyAnswer(func() goproto.Message { return &pbemailnamecard.GetNamecardListResponse{} })
 }
 
 // cmdEmptyAnswer 返回合法空响应（空集是合法服务端语义）。
@@ -129,28 +124,6 @@ func (s *Server) cmdCreateGroupChat(req *proto.Packet) (goproto.Message, error) 
 	return &pbimchats.CreateChatResponse{ChatId: goproto.String(newChat.ID)}, nil
 }
 
-// cmdGetUserProfile 处理 cmd 2152（contact.v1.GetUserProfile，官方 contacts
-// 应用 SDK 表实映射，2025-12 生产替换原误读的 50100）：回 Personal 必填段。
-func (s *Server) cmdGetUserProfile(req *proto.Packet) (goproto.Message, error) {
-	var request pbcontactv1.GetUserProfileRequest
-	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
-		return nil, err
-	}
-	im := s.state.im
-	im.mu.Lock()
-	defer im.mu.Unlock()
-	person, ok := im.chatters[request.GetUserId()]
-	if !ok {
-		return nil, fmt.Errorf("资料不存在: %s", request.GetUserId())
-	}
-	personal := &pbcontactv1.GetUserProfileResponse_Personal{
-		Name:     goproto.String(person.Name),
-		UserId:   goproto.String(person.ID),
-		TenantId: goproto.String(mockTenantID),
-	}
-	return &pbcontactv1.GetUserProfileResponse{Personal: personal}, nil
-}
-
 // cmdPullTenantsByIDs 处理 cmd 300（tenant.PullTenantsByIDs）：返回 Mock 租户名，
 // 供通讯录公司栏（cmd 46 取 TenantId 后解析）使用。
 func (s *Server) cmdPullTenantsByIDs(req *proto.Packet) (goproto.Message, error) {
@@ -165,7 +138,7 @@ func (s *Server) cmdPullTenantsByIDs(req *proto.Packet) (goproto.Message, error)
 		}
 		tenants[id] = &pbentities.Tenant{
 			Id:   goproto.String(id),
-			Name: goproto.String(mockTenantName),
+			Name: goproto.String(s.state.Tenant().Name),
 		}
 	}
 	return &pbtenant.PullTenantsByIDsResponse{Tenants: tenants}, nil

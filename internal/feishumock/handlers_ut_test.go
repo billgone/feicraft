@@ -14,11 +14,9 @@ import (
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbcalendarentities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
 	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
 	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
@@ -29,6 +27,7 @@ import (
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
+	pbtenant "github.com/qiangyt/FeiCraft/internal/pb/tenant"
 	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
@@ -237,21 +236,17 @@ func TestCommandHandlersDirect(t *testing.T) {
 		t.Fatal("通讯录建群未返回 chat_id")
 	}
 
-	// 2152 资料卡（存在/缺失）。
-	profile, err := s.cmdGetUserProfile(marshalReq(t, &pbcontactv1.GetUserProfileRequest{
-		UserId: goproto.String(peerUserID),
-	}))
+	// cmd 2152 资料卡：真机网关拒绝（iter-019 复核），Mock 必须不注册以模拟拒绝。
+	if _, registered := gatewayCommands[int32(2152)]; registered {
+		t.Fatal("cmd 2152 已被真机复核为网关拒绝，禁止注册回空成功（假绿）")
+	}
+	// cmd 300 租户名解析（公司栏链路 cmd 46 TenantId → cmd 300 名称）。
+	tenants, err := s.cmdPullTenantsByIDs(marshalReq(t, &pbtenant.PullTenantsByIDsRequest{TenantIds: []string{tenantIDOf(s)}}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := profile.(*pbcontactv1.GetUserProfileResponse).GetPersonal()
-	if got.GetUserId() != peerUserID || got.GetName() == "" || got.GetTenantId() == "" {
-		t.Fatal("资料卡用户错误")
-	}
-	if _, err := s.cmdGetUserProfile(marshalReq(t, &pbcontactv1.GetUserProfileRequest{
-		UserId: goproto.String("nope"),
-	})); err == nil {
-		t.Fatal("缺失资料必须报错")
+	if got := tenants.(*pbtenant.PullTenantsByIDsResponse).GetTenants()[tenantIDOf(s)].GetName(); got == "" {
+		t.Fatal("租户名为空")
 	}
 
 	// 11021 搜索（含 required header 回填）。
@@ -290,15 +285,12 @@ func TestCalendarHandlersDirect(t *testing.T) {
 	if _, err := s.cmdSyncCalendars(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.cmdGetUserCalendarIDs(nil); err != nil {
-		t.Fatal(err)
-	}
-	primary, err := s.cmdPrimaryCalendar(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !primary.(*pbcalendars.GetUserPrimaryCalendarResponse).GetCalendar().GetIsPrimary() {
-		t.Fatal("主日历标记错误")
+	// 1000040/1000041/1000050/1010047 为生产未接的研究探测命令，已按防漂移
+	// 反馈移除注册；接线时按录制补齐。
+	for _, command := range []int32{1000040, 1000041, 1000050, 1010047} {
+		if _, registered := gatewayCommands[command]; registered {
+			t.Fatalf("cmd %d 为研究探测命令，生产未接，禁止注册", command)
+		}
 	}
 	if _, err := cmdEmptyAck(s, nil); err != nil {
 		t.Fatal(err)
@@ -340,14 +332,6 @@ func TestCalendarHandlersDirect(t *testing.T) {
 	}
 	if len(found.(*pbcalendarevents.SearchCalendarEventResponse).GetInstances()) != 2 {
 		t.Fatal("搜索结果数量错误")
-	}
-	// 翻页拉取。
-	pulled, err := s.cmdPullInstances(marshalReq(t, &pbcalendarevents.PullCalendarInstancesRequest{CalendarId: goproto.String(mockCalendarID)}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pulled.(*pbcalendarevents.PullCalendarInstancesResponse).GetCalendarInstances()) != 2 {
-		t.Fatal("翻页实例数量错误")
 	}
 	// 更新与删除（按 key）。
 	if _, err := s.cmdWebUpdateEvent(marshalReq(t, &pbcalendarweb.UpdateEventRequest{Event: pbwebentitiesEvent("评审二改期", 1766600000, 1766603600, "web-key-1")})); err != nil {
@@ -478,4 +462,11 @@ func pbwebentitiesEvent(summary string, start, end int64, key string) *pbcalenda
 		Summary: goproto.String(summary), StartTime: goproto.Int64(start), EndTime: goproto.Int64(end),
 		Key: goproto.String(key), CalendarId: goproto.String(mockCalendarID),
 	}
+}
+
+// tenantIDOf 读取场景租户 ID（与生产 cmd 46 TenantId 一致）。
+func tenantIDOf(s *Server) string {
+	s.state.mu.Lock()
+	defer s.state.mu.Unlock()
+	return s.state.tenant.ID
 }

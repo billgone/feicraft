@@ -2,6 +2,10 @@ package feishumock
 
 // IM 网关命令处理器（M3b）：全部操作共享一份会话/消息状态，发送后历史、
 // 补收、feed 与搜索可见；写入后查询可见。
+//
+// 协议来源标注（AGENTS.md #20）：IM 命令族字段号/语义依据
+// docs/research/feishu-gateway-protocol.md §2/§3 与 pb_server.desc 生成类型；
+// 响应不回显命令、status==0 判成功为 iter-006 真机实测语义。
 
 import (
 	"fmt"
@@ -346,7 +350,7 @@ func (s *Server) cmdPullChatters(req *proto.Packet) (goproto.Message, error) {
 		resp.Chatters[id] = &pbentities.Chatter{
 			Id:       goproto.String(person.ID),
 			Name:     goproto.String(person.Name),
-			TenantId: goproto.String(mockTenantID),
+			TenantId: goproto.String(s.state.Tenant().ID),
 			Type:     chatterType.Enum(),
 		}
 	}
@@ -400,6 +404,46 @@ func (s *Server) cmdPutTransmit(req *proto.Packet) (goproto.Message, error) {
 		msg := message{
 			ID: im.nextMessageID(), ChatID: target, SenderID: s.state.self.ID,
 			Text: sourceCopy.Text, Position: position, CreateTimeMs: s.now().UnixMilli(),
+		}
+		im.putMessage(msg)
+		im.mu.Unlock()
+		resp.Messages[target] = mockMessage(msg, tc)
+	}
+	return resp, nil
+}
+
+// cmdPutMergeForward 处理 cmd 1201（合并转发/聊天记录）：每个目标会话生成
+// 一条合并卡片消息并返回 map<chatId, Message>（生产 forwardMessageIDs 按
+// messages 取新 id，无响应命令回显）。协议依据：feishu-gateway-protocol.md §3。
+func (s *Server) cmdPutMergeForward(req *proto.Packet) (goproto.Message, error) {
+	var request pbmessages.PutMergeForwardMessageRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	if len(request.GetMessageIds()) == 0 || len(request.GetToChatIds()) == 0 {
+		return nil, fmt.Errorf("合并转发缺少 message_ids/to_chat_ids")
+	}
+	im := s.state.im
+	im.mu.Lock()
+	source := im.messages[request.GetMessageIds()[0]]
+	im.mu.Unlock()
+	if source == nil {
+		return nil, fmt.Errorf("合并转发的源消息不存在: %s", request.GetMessageIds()[0])
+	}
+	summary := fmt.Sprintf("【聊天记录】共 %d 条消息", len(request.GetMessageIds()))
+	resp := &pbmessages.PutMergeForwardMessageResponse{Messages: map[string]*pbentities.Message{}}
+	for _, target := range request.GetToChatIds() {
+		tc, err := s.requireChat(target)
+		if err != nil {
+			return nil, err
+		}
+		im.mu.Lock()
+		position := tc.LastPosition + 1
+		tc.LastPosition = position
+		tc.LastActiveMs = s.now().UnixMilli()
+		msg := message{
+			ID: im.nextMessageID(), ChatID: target, SenderID: s.state.self.ID,
+			Text: summary, Position: position, CreateTimeMs: s.now().UnixMilli(),
 		}
 		im.putMessage(msg)
 		im.mu.Unlock()
