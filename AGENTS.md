@@ -10,6 +10,7 @@
 - [迭代 001 设计](../docs/design/iter-001-engineering-standardization.md)
 - [工程规范](../docs/spec/engineering.md)
 - [测试规范](../docs/spec/testing.md)
+- [飞书 Mock 专项规范](../docs/spec/feishu-mock.md)
 - [迭代 001 实施计划](../docs/plan/iter-001-engineering-standardization.md)
 - [迭代 002 客户端完整性计划](../docs/plan/iter-002-client-completion.md)
 - 实施报告：`../docs/report/iter-XXX-*.md`
@@ -35,6 +36,7 @@
 17. 禁止并发执行多个重负载操作（如同时跑代码生成与全量构建）。
 18. 恢复中断任务时先盘点磁盘上的既有产物（提交、未提交变更、工具脚本），复用仍有效部分，不推倒重做。
 19. **禁止静默兜底**：兜底会掩盖错误，使真实错误推迟被发现。数据缺失或解析失败时禁止悄悄替换成占位符、猜测值或降级行为（历史教训：空名回退数字 ID 显示"7"、头像缺失回退"友"字、成员解析失败当作"不可点击"）；错误必须快速暴露——测试红灯、显式错误日志或可见错误态。仅当协议明确该字段合法可为空时的既定展示（如无别名只显名字、无邮箱显示"—"）不算兜底，且判断依据必须是对协议的核实而非假设。
+20. **飞书 Mock 大原则（迭代 021，全文见[飞书 Mock 专项规范](../docs/spec/feishu-mock.md)）**：接新协议/开发新功能时，先用 `feishumock --mode record` 录制真实通信探测协议细节（端点、字段、时序），据此实现；测试一律只连本地 Mock（offline 场景或回放 cassette），经统一装配切换（进程内 `newFakeGatewayWith` 适配层 / 进程外 `FEICRAFT_FEISHU_PROFILE`），永不连接真实服务器；默认测试集必须在无外网环境可重复通过。
 
 ## 提交前检查
 
