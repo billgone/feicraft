@@ -313,7 +313,8 @@ func (c *Client) PullProfiles(ctx context.Context, ids []string) ([]contacts.Per
 	for _, profile := range profiles {
 		person := contacts.Person{
 			ID: profile.ID, Name: profile.Name, Alias: profile.Alias, AvatarKey: profile.AvatarKey, AvatarURL: profile.AvatarURL,
-			Type: int32(profile.Type), Description: profile.Description, NamePinyin: profile.NamePinyin,
+			TenantID: profile.TenantID,
+			Type:     int32(profile.Type), Description: profile.Description, NamePinyin: profile.NamePinyin,
 			Email: profile.Email, EnterpriseEmail: profile.EnterpriseEmail, LeaderName: profile.LeaderName,
 			ActiveStatus: profile.ActiveStatus, WorkStatus: profile.WorkStatus, IsSpecialFocus: profile.IsSpecialFocus,
 			IsGuest: profile.IsGuest, IsFrozen: profile.IsFrozen, Departments: contactDepartments(profile.Departments),

@@ -11,12 +11,16 @@ import (
 
 const (
 	selfUserID = "ou_self"
-	peerUserID = "ou_mock_peer"
-	botUserID  = "ou_mock_bot"
+	// mockTenantID/mockTenantName 是 Mock 租户标识（cmd 46 Chatter.TenantId 与
+	// cmd 300 PullTenantsByIDs 回填），供通讯录公司栏解析。
+	mockTenantID   = "7000000000000001"
+	mockTenantName = "Mock 企业"
+	peerUserID     = "ou_mock_peer"
+	botUserID      = "ou_mock_bot"
 )
 
 const (
-	p2pChatID  = "oc_mock_peer"
+	p2pChatID   = "oc_mock_peer"
 	groupChatID = "oc_mock_group"
 )
 
@@ -53,11 +57,11 @@ type message struct {
 }
 
 type chatter struct {
-	ID         string
-	Name       string
-	AvatarURL  string
-	IsBot      bool
-	Resigned   bool
+	ID        string
+	Name      string
+	AvatarURL string
+	IsBot     bool
+	Resigned  bool
 }
 
 func (c *chat) clone() chat { return *c }
@@ -72,9 +76,9 @@ type imState struct {
 	messages map[string]*message
 	chatters map[string]*chatter
 
-	msgSeq     int64
-	sidSeq     int64
-	chatSeq    int64
+	msgSeq  int64
+	sidSeq  int64
+	chatSeq int64
 	// pendingSids: sid → Packet payload（cmd 12001 补拉来源）。
 	pendingSids map[string][]byte
 }

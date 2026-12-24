@@ -16,9 +16,11 @@ import (
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
+	pbtenant "github.com/qiangyt/FeiCraft/internal/pb/tenant"
 	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
@@ -40,7 +42,8 @@ const (
 	cmdCreateGroupChat      int32 = 2008
 	cmdFocusChatterList     int32 = 1280
 	cmdUpdateFocusChatter   int32 = 11104
-	cmdUserProfileV2        int32 = 50100
+	cmdGetUserProfile       int32 = 2152
+	cmdPullTenantsByIDs     int32 = 300
 	cmdUniversalSearchV2    int32 = 40102
 	cmdNamecardList         int32 = 50201
 )
@@ -62,7 +65,8 @@ func (s *Server) installContactCommands() {
 	gatewayCommands[cmdCreateGroupChat] = (*Server).cmdCreateGroupChat
 	gatewayCommands[cmdFocusChatterList] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.GetFocusChatterListResponse{} })
 	gatewayCommands[cmdUpdateFocusChatter] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.UpdateFocusChatterResponse{} })
-	gatewayCommands[cmdUserProfileV2] = (*Server).cmdUserProfileV2
+	gatewayCommands[cmdGetUserProfile] = (*Server).cmdGetUserProfile
+	gatewayCommands[cmdPullTenantsByIDs] = (*Server).cmdPullTenantsByIDs
 	gatewayCommands[cmdUniversalSearchV2] = cmdEmptyAnswer(func() goproto.Message { return &pbsearchv2.UniversalSearchResponse{} })
 	gatewayCommands[cmdNamecardList] = cmdEmptyAnswer(func() goproto.Message { return &pbemailnamecard.GetNamecardListResponse{} })
 }
@@ -125,9 +129,10 @@ func (s *Server) cmdCreateGroupChat(req *proto.Packet) (goproto.Message, error) 
 	return &pbimchats.CreateChatResponse{ChatId: goproto.String(newChat.ID)}, nil
 }
 
-// cmdUserProfileV2 处理 cmd 50100（生产读取 user_info 的 user_id/user_name）。
-func (s *Server) cmdUserProfileV2(req *proto.Packet) (goproto.Message, error) {
-	var request pbcontactv2.GetUserProfileRequest
+// cmdGetUserProfile 处理 cmd 2152（contact.v1.GetUserProfile，官方 contacts
+// 应用 SDK 表实映射，2025-12 生产替换原误读的 50100）：回 Personal 必填段。
+func (s *Server) cmdGetUserProfile(req *proto.Packet) (goproto.Message, error) {
+	var request pbcontactv1.GetUserProfileRequest
 	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
 		return nil, err
 	}
@@ -138,11 +143,32 @@ func (s *Server) cmdUserProfileV2(req *proto.Packet) (goproto.Message, error) {
 	if !ok {
 		return nil, fmt.Errorf("资料不存在: %s", request.GetUserId())
 	}
-	info := &pbcontactv2.GetUserProfileResponse_UserInfo{
+	personal := &pbcontactv1.GetUserProfileResponse_Personal{
+		Name:     goproto.String(person.Name),
 		UserId:   goproto.String(person.ID),
-		UserName: goproto.String(person.Name),
+		TenantId: goproto.String(mockTenantID),
 	}
-	return &pbcontactv2.GetUserProfileResponse{UserInfo: info}, nil
+	return &pbcontactv1.GetUserProfileResponse{Personal: personal}, nil
+}
+
+// cmdPullTenantsByIDs 处理 cmd 300（tenant.PullTenantsByIDs）：返回 Mock 租户名，
+// 供通讯录公司栏（cmd 46 取 TenantId 后解析）使用。
+func (s *Server) cmdPullTenantsByIDs(req *proto.Packet) (goproto.Message, error) {
+	var request pbtenant.PullTenantsByIDsRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	tenants := map[string]*pbentities.Tenant{}
+	for _, id := range request.GetTenantIds() {
+		if id == "" {
+			continue
+		}
+		tenants[id] = &pbentities.Tenant{
+			Id:   goproto.String(id),
+			Name: goproto.String(mockTenantName),
+		}
+	}
+	return &pbtenant.PullTenantsByIDsResponse{Tenants: tenants}, nil
 }
 
 // cmdUniversalSearch 处理 cmd 11021：按 chatters 与群名做子串匹配。

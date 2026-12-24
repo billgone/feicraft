@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -81,6 +82,94 @@ func TestContactsGlobalSearchTargetAndShortcut(t *testing.T) {
 	}
 }
 
+func TestContactsWorkspaceTenantNameCanonicalOrderAndExplicitError(t *testing.T) {
+	service := &contactsPaneService{
+		entries: contacts.EntryPage{Entries: []contacts.ContactEntry{
+			{Kind: contacts.EntryChatGroups, Visible: true},
+			{Kind: contacts.EntryNewContacts, Visible: true},
+			{Kind: contacts.EntryOrganization, Visible: true},
+			{Kind: contacts.EntryEmail, Visible: true},
+			{Kind: contacts.EntryExternalContacts, Visible: true},
+			{Kind: contacts.EntryHelpDesks, Visible: true},
+			{Kind: contacts.EntrySpecialFocus, Visible: true},
+		}},
+		tenantName: "上海示例科技有限公司",
+	}
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(pane.View, 1280, 800, ui.TesterOptions{Now: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	pane.LoadEntries()
+	waitContactsPane(t, tester, func() bool { return paneSnapshot(pane).entriesLoaded })
+
+	want := []string{"组织内联系人", "外部联系人", "新的联系人", "星标联系人", "邮箱联系人", "我的群组", "服务台"}
+	texts := tester.Texts()
+	position := map[string]int{}
+	for i, text := range texts {
+		if _, seen := position[text]; !seen {
+			position[text] = i
+		}
+	}
+	last := -1
+	for _, label := range want {
+		at, ok := position[label]
+		if !ok {
+			t.Fatalf("导航缺少 %q: %v", label, texts)
+		}
+		if at <= last {
+			t.Fatalf("导航顺序不符官方: %v", texts)
+		}
+		last = at
+	}
+	if !tester.HasText("上海示例科技有限公司") {
+		t.Fatalf("公司栏未使用租户名: %v", texts)
+	}
+	if tester.HasText("企业名称加载失败") {
+		t.Fatalf("租户名已知却显示失败态: %v", texts)
+	}
+	if !tester.HasText("重试") {
+		t.Fatalf("组织根不可用时应提供重试: %v", texts)
+	}
+
+	service.mu.Lock()
+	service.tenantErr = errors.New("租户查询失败")
+	service.mu.Unlock()
+	pane.retryOrgRoot()
+	waitContactsPane(t, tester, func() bool { return tester.HasText("企业名称加载失败") && tester.HasText("租户查询失败") })
+}
+
+func TestContactsWorkspaceRetryRecoversOrgRoot(t *testing.T) {
+	service := &contactsPaneService{
+		entries: contacts.EntryPage{Entries: []contacts.ContactEntry{{Kind: contacts.EntryOrganization, Visible: true}}},
+		root:    &contacts.Department{ID: "0", Name: "示例公司", MemberCount: 1},
+	}
+	service.mu.Lock()
+	service.err = errors.New("部门权限不足")
+	service.mu.Unlock()
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTesterWith(pane.View, 1280, 800, ui.TesterOptions{Now: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC), Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	pane.LoadEntries()
+	waitContactsPane(t, tester, func() bool { return tester.HasText("重试") })
+	service.mu.Lock()
+	service.err = nil
+	service.mu.Unlock()
+	if err := tester.Click("重试"); err != nil {
+		t.Fatal(err)
+	}
+	waitContactsPane(t, tester, func() bool { return tester.HasText("示例公司") && !tester.HasText("重试") })
+}
+
+func (s *contactsPaneService) TenantName(context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tenantName, s.tenantErr
+}
 func (s *contactsPaneService) Entries(context.Context) (contacts.EntryPage, error) {
 	s.mu.Lock()
 	s.entriesN++

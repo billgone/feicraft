@@ -69,9 +69,19 @@ func TestContactsPaneDisplaysSafeErrors(t *testing.T) {
 	tester := ui.NewTesterWith(pane.View, 800, 560, ui.TesterOptions{Now: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)})
 	tester.Frame()
 	pane.LoadEntries()
-	waitContactsPane(t, tester, func() bool { return paneSnapshot(pane).status == "企业信息加载失败：联系人权限不足" })
-	if !tester.HasText("企业信息加载失败：联系人权限不足") {
-		t.Fatalf("失败状态未展示: %v", tester.Texts())
+	// 官方对齐的显式失败态：导航显示“企业名称加载失败”，工作区显示具体错误与重试按钮，
+	// 不再渲染“公司/暂无成员”占位（AGENTS.md #19 禁止静默兜底）。
+	waitContactsPane(t, tester, func() bool {
+		return paneSnapshot(pane).entriesLoaded && tester.HasText("重试")
+	})
+	if !tester.HasText("企业名称加载失败") {
+		t.Fatalf("导航失败横幅未展示: %v", tester.Texts())
+	}
+	if !tester.HasText("联系人权限不足") {
+		t.Fatalf("工作区错误详情未展示: %v", tester.Texts())
+	}
+	if tester.HasText("暂无成员") {
+		t.Fatalf("失败态不应渲染占位空态: %v", tester.Texts())
 	}
 }
 
@@ -79,6 +89,8 @@ type contactsPaneService struct {
 	mu                sync.Mutex
 	page              contacts.ContactsPage
 	entries           contacts.EntryPage
+	tenantName        string
+	tenantErr         error
 	root              *contacts.Department
 	rootPage          contacts.DepartmentPage
 	departmentPages   map[string]contacts.DepartmentPage

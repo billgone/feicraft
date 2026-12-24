@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/qiangyt/FeiCraft/internal/contacts"
+	"github.com/qiangyt/FeiCraft/internal/logging"
 )
 
 // ContactsService 是原生联系人窗格依赖的最小服务能力。
@@ -32,6 +34,7 @@ type ContactsService interface {
 	Profile(context.Context, string) (contacts.Profile, error)
 	Detail(context.Context, contacts.Person) (contacts.Person, error)
 	StartP2PChat(context.Context, string) (string, error)
+	TenantName(context.Context) (string, error)
 }
 
 // ContactsPane 是可独立挂载的 MyGo 原生联系人组件；主窗口由集成层决定挂载位置。
@@ -59,6 +62,9 @@ type ContactsPane struct {
 	formBusy          bool
 	profile           contacts.Profile
 	profilePerson     contacts.Person
+	companyName       string
+	companyErr        string
+	orgRootErr        string
 	orgPages          map[string]contacts.DepartmentPage
 	currentDepartment string
 	onOpenChat        func(chatID, name string)
@@ -95,6 +101,9 @@ func (p *ContactsPane) Reset() {
 	p.formBusy = false
 	p.profile = contacts.Profile{}
 	p.profilePerson = contacts.Person{}
+	p.companyName = ""
+	p.companyErr = ""
+	p.orgRootErr = ""
 	p.orgPages = map[string]contacts.DepartmentPage{}
 	p.currentDepartment = "0"
 	p.staleLoads = 0
@@ -115,33 +124,44 @@ func (p *ContactsPane) View(c *ui.Context) {
 	root := p.root
 	active := p.active
 	entriesLoaded := p.entriesLoaded
+	companyName := p.companyName
+	companyErr := p.companyErr
 	p.mu.RUnlock()
 
 	theme := pal(c)
 	ui.Row(c).Fill().Gap(0).Children(func() {
 		ui.Column(c).Width(350).FillHeight().Shrink(0).Background(theme.BgContactsNav).Gap(0).Children(func() {
 			ui.Text(c, "通讯录").FontSize(20).FontWeight(500).TextColor(theme.TextPrimary).Padding(16, 20, 8, 20)
-			if root != nil {
-				company := ui.ButtonBase(c).FillWidth().Height(48).Label("公司："+root.Name).Padding(4, 12).Radius(6)
+			companyDisplayName, companyFailed := p.companyDisplayName(root, companyName)
+			if !companyFailed {
+				company := ui.ButtonBase(c).FillWidth().Height(48).Label("公司："+companyDisplayName).Padding(4, 12).Radius(6)
 				applyHoverBackground(c, company, ui.Transparent, true)
 				company.Children(func() {
 					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Box(c).Size(32, 32).Radius(16).Background(theme.ContactsPrimary).Center().Shrink(0).Children(func() {
-							runes := []rune(root.Name)
+							runes := []rune(companyDisplayName)
 							initial := "企"
 							if len(runes) > 0 {
 								initial = string(runes[0])
 							}
 							ui.Text(c, initial).FontSize(14).FontWeight(600).TextColor(ui.RGB(255, 255, 255))
 						})
-						ui.Text(c, root.Name).FontSize(14).FontWeight(500).TextColor(theme.TextPrimary).SingleLine()
+						ui.Text(c, companyDisplayName).FontSize(14).FontWeight(500).TextColor(theme.TextPrimary).SingleLine()
 					})
 				})
 				if company.Clicked() {
 					p.selectEntry(contacts.EntryOrganization)
 				}
 			} else if entriesLoaded {
-				ui.Text(c, "企业名称加载失败").FontSize(12).TextColor(theme.DangerText).Padding(8, 20)
+				ui.Column(c).FillWidth().Gap(2).Padding(8, 20).Children(func() {
+					ui.Text(c, "企业名称加载失败").FontSize(12).TextColor(theme.DangerText)
+					if companyErr != "" {
+						ui.Text(c, companyErr).FontSize(12).TextColor(theme.DangerText).SingleLine()
+					}
+					if ui.Button(c, "重试").Clicked() {
+						p.retryOrgRoot()
+					}
+				})
 			}
 			ui.Column(c).FillWidth().Gap(2).Padding(8, 8).Children(func() {
 				for _, entry := range entries {
@@ -197,7 +217,9 @@ func (p *ContactsPane) View(c *ui.Context) {
 	p.viewModal(c)
 }
 
-// LoadEntries 拉取官方动态导航与公司根节点；进入通讯录时由主壳调用。
+// LoadEntries 拉取官方动态导航、公司名与组织根；进入通讯录时由主壳调用。
+// 公司名优先 cmd 46+300 租户名，组织根优先 1104013、空结构时回退 cmd 80
+// （多源取数带日志，非静默兜底）；全部失败时进入显式错误态供重试。
 func (p *ContactsPane) LoadEntries() {
 	p.mu.RLock()
 	loaded := p.entriesLoaded
@@ -222,7 +244,22 @@ func (p *ContactsPane) LoadEntries() {
 			}
 			return
 		}
+		companyName, companyErr := p.service.TenantName(context.Background())
 		rootPage, rootErr := p.service.VisibleDepartment(context.Background(), contacts.DepartmentPageRequest{DepartmentID: "0", Count: 20})
+		fallbackErr := error(nil)
+		if rootErr != nil || rootPage.Department == nil {
+			fallbackPage, fallbackErr2 := p.service.Department(context.Background(), contacts.DepartmentPageRequest{DepartmentID: "0", Count: 20, SubDepartmentPaging: true})
+			if fallbackErr2 == nil && fallbackPage.Department != nil {
+				logging.Default().Warn("通讯录组织根 1104013 空结构，已回退 cmd 80", "visible_error", rootErr)
+				rootPage, rootErr = fallbackPage, nil
+			} else {
+				if rootErr == nil {
+					rootErr = fallbackErr2
+				}
+				fallbackErr = fallbackErr2
+			}
+		}
+
 		p.mu.Lock()
 		if p.generation != generation {
 			p.staleLoads++
@@ -230,12 +267,22 @@ func (p *ContactsPane) LoadEntries() {
 			p.mu.Unlock()
 			return
 		}
-		p.entries = append([]contacts.ContactEntry(nil), page.Entries...)
-		p.root = rootPage.Department
-		p.orgPages["0"] = rootPage
+		p.entries = sortEntriesOfficially(page.Entries)
+		p.companyName = ""
+		p.companyErr = ""
+		p.orgRootErr = ""
+		if companyErr == nil {
+			p.companyName = companyName
+		} else {
+			p.companyErr = companyErr.Error()
+		}
+		if rootErr == nil && rootPage.Department != nil {
+			p.root = rootPage.Department
+			p.orgPages["0"] = rootPage
+		}
 		p.currentDepartment = "0"
 		p.active = contacts.EntryUnknown
-		for _, entry := range page.Entries {
+		for _, entry := range p.entries {
 			if entry.Visible && entry.Kind != contacts.EntryUnknown {
 				p.active = entry.Kind
 				if entry.Kind == contacts.EntryOrganization {
@@ -245,13 +292,122 @@ func (p *ContactsPane) LoadEntries() {
 		}
 		p.entriesLoaded = true
 		p.busy = false
-		if rootErr != nil {
-			p.status = "企业信息加载失败：" + rootErr.Error()
-		} else {
-			p.status = ""
+		switch {
+		case rootErr != nil:
+			p.orgRootErr = rootErr.Error()
+		case fallbackErr != nil:
+			p.orgRootErr = fallbackErr.Error()
 		}
+		p.status = ""
 		p.mu.Unlock()
+		if p.invalidate != nil {
+			p.invalidate()
+		}
 	}()
+}
+
+// retryOrgRoot 重试公司名与组织根解析；导航条目已加载时不再重复拉取。
+func (p *ContactsPane) retryOrgRoot() {
+	p.mu.RLock()
+	loaded := p.entriesLoaded
+	p.mu.RUnlock()
+	if !loaded {
+		p.LoadEntries()
+		return
+	}
+	generation, ok := p.beginWork("正在重新加载企业信息…")
+	if !ok {
+		return
+	}
+	go func() {
+		companyName, companyErr := p.service.TenantName(context.Background())
+		rootPage, rootErr := p.service.VisibleDepartment(context.Background(), contacts.DepartmentPageRequest{DepartmentID: "0", Count: 20})
+		var fallbackErr error
+		if rootErr != nil || rootPage.Department == nil {
+			fallbackPage, fallbackErr2 := p.service.Department(context.Background(), contacts.DepartmentPageRequest{DepartmentID: "0", Count: 20, SubDepartmentPaging: true})
+			if fallbackErr2 == nil && fallbackPage.Department != nil {
+				logging.Default().Warn("通讯录组织根 1104013 空结构，重试已回退 cmd 80", "visible_error", rootErr)
+				rootPage, rootErr = fallbackPage, nil
+			} else if rootErr == nil {
+				rootErr = fallbackErr2
+			}
+		}
+
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.generation != generation {
+			p.staleLoads++
+			p.busy = false
+			return
+		}
+		p.busy = false
+		p.companyName = ""
+		p.companyErr = ""
+		p.orgRootErr = ""
+		if companyErr == nil {
+			p.companyName = companyName
+		} else {
+			p.companyErr = companyErr.Error()
+		}
+		switch {
+		case rootErr != nil:
+			p.orgRootErr = rootErr.Error()
+		case fallbackErr != nil:
+			p.orgRootErr = fallbackErr.Error()
+		}
+		if rootErr == nil && fallbackErr == nil && rootPage.Department != nil {
+			p.root = rootPage.Department
+			p.orgPages["0"] = rootPage
+			p.currentDepartment = "0"
+		}
+	}()
+	if p.invalidate != nil {
+		p.invalidate()
+	}
+}
+
+// contactsEntryRank 是官方通讯录一级入口的固定展示顺序（用户官方截图实证：
+// 组织内联系人/外部联系人/新的联系人/星标联系人/邮箱联系人/我的群组/服务台）；
+// 服务端顺序不稳定，展示层按此稳定排序，未知类型排后并保持相对顺序。
+func contactsEntryRank(kind contacts.EntryKind) int {
+	switch kind {
+	case contacts.EntryOrganization:
+		return 0
+	case contacts.EntryExternalContacts:
+		return 1
+	case contacts.EntryNewContacts:
+		return 2
+	case contacts.EntrySpecialFocus:
+		return 3
+	case contacts.EntryEmail:
+		return 4
+	case contacts.EntryChatGroups:
+		return 5
+	case contacts.EntryHelpDesks:
+		return 6
+	default:
+		return 100
+	}
+}
+
+func sortEntriesOfficially(entries []contacts.ContactEntry) []contacts.ContactEntry {
+	sorted := append([]contacts.ContactEntry(nil), entries...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return contactsEntryRank(sorted[i].Kind) < contactsEntryRank(sorted[j].Kind)
+	})
+	return sorted
+}
+
+// companyDisplayName 解析公司栏显示名：优先 cmd 46+300 租户名，其次组织根名称；
+// 两者皆不可用时返回失败标记，调用方必须显式展示错误（AGENTS.md #19）。
+func (p *ContactsPane) companyDisplayName(root *contacts.Department, tenantName string) (string, bool) {
+	if name := strings.TrimSpace(tenantName); name != "" {
+		return name, false
+	}
+	if root != nil && strings.TrimSpace(root.Name) != "" {
+		return root.Name, false
+	}
+	return "", true
 }
 
 func (p *ContactsPane) selectEntry(kind contacts.EntryKind) {

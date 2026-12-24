@@ -8,15 +8,18 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbsearchbasic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
 	pbsearchcommon "github.com/qiangyt/FeiCraft/internal/pb/search/v2/common"
 	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
+	pbtenant "github.com/qiangyt/FeiCraft/internal/pb/tenant"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -223,22 +226,69 @@ func TestCreateGroupCommandAndDTO(t *testing.T) {
 	}
 }
 
-func TestGetUserProfileV2CommandAndDTO(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 50100, validate: func(t *testing.T, payload []byte) {
-		var request pbcontactv2.GetUserProfileRequest
+func TestGetUserProfileUsesV1CommandAndDTO(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: 2152, validate: func(t *testing.T, payload []byte) {
+		var request pbcontactv1.GetUserProfileRequest
 		if err := goproto.Unmarshal(payload, &request); err != nil {
 			t.Fatal(err)
 		}
-		if request.GetScene() != pbcontactv2.GetUserProfileRequest_BY_USER_ID || request.GetUserId() != "ou_1" || request.GetSyncDataStrategy() != pbbasic.SyncDataStrategy_FORCE_SERVER || !request.GetUseNewLayout() || !request.GetIsSupportOneWayRelation() {
-			t.Fatalf("cmd 50100 请求不符: %+v", &request)
+		if request.GetUserId() != "ou_1" {
+			t.Fatalf("cmd 2152 请求不符: %+v", &request)
 		}
-	}}}, []actionReply{{command: 50100, message: &pbcontactv2.GetUserProfileResponse{
-		UserInfo:  &pbcontactv2.GetUserProfileResponse_UserInfo{UserId: goproto.String("ou_1"), UserName: goproto.String("张三"), Alias: goproto.String("zhangsan"), AvatarKey: goproto.String("avatar_1"), TenantId: goproto.String("t_1"), Description: &pbbasicentities.Chatter_Description{Text: goproto.String("研发工程师")}, IsSpecialFocus: goproto.Bool(true)},
-		CtaOrders: []*pbcontactv2.GetUserProfileResponse_CTA{{Key: goproto.String("chat"), I18NNames: &pbcontactv2.GetUserProfileResponse_I18NVal{DefaultVal: goproto.String("消息")}, Enable: goproto.Bool(true), CtaType: pbcontactv2.GetUserProfileResponse_CTA_CHAT.Enum()}},
+	}}}, []actionReply{{command: 2152, message: &pbcontactv1.GetUserProfileResponse{
+		Personal: &pbcontactv1.GetUserProfileResponse_Personal{UserId: goproto.String("ou_1"), Name: goproto.String("张三"), Alias: goproto.String("zhangsan"), Email: goproto.String("zhangsan@example.test"), AvatarKey: goproto.String("avatar_1"), TenantId: goproto.String("t_1")},
+		Company:  &pbcontactv1.GetUserProfileResponse_Company{TenantName: goproto.String("示例公司"), DepartmentName: goproto.String("研发部")},
+		Leader:   &pbcontactv1.GetUserProfileResponse_Leader{Name: goproto.String("李经理")},
 	}}})
 	profile, err := client.GetUserProfile(context.Background(), "ou_1")
-	if err != nil || profile.ID != "ou_1" || profile.Name != "张三" || profile.Alias != "zhangsan" || profile.AvatarKey != "avatar_1" || profile.Description != "研发工程师" || !profile.IsSpecialFocus || len(profile.CTAs) != 1 || profile.CTAs[0].Label != "消息" || !profile.CTAs[0].Enabled {
-		t.Fatalf("cmd 50100 DTO 不符: %+v, %v", profile, err)
+	if err != nil || profile.ID != "ou_1" || profile.Name != "张三" || profile.Alias != "zhangsan" || profile.AvatarKey != "avatar_1" || profile.TenantID != "t_1" {
+		t.Fatalf("cmd 2152 DTO 不符: %+v, %v", profile, err)
+	}
+	if profile.LeaderName != "李经理" || profile.Email != "zhangsan@example.test" || len(profile.Departments) != 1 || profile.Departments[0].Name != "研发部" {
+		t.Fatalf("cmd 2152 公司/上级字段丢失: %+v", profile)
+	}
+}
+
+func TestPullSelfTenantNameUsesCommand300(t *testing.T) {
+	client := actionGateway(t, []actionExchange{
+		{command: 46, validate: func(t *testing.T, payload []byte) {
+			var request pbchatters.PullChattersByIdsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetChatterIds(), []string{"ou_synthetic"}) {
+				t.Fatalf("cmd 46 自身资料请求不符: %+v", &request)
+			}
+		}},
+		{command: 300, validate: func(t *testing.T, payload []byte) {
+			var request pbtenant.PullTenantsByIDsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetTenantIds(), []string{"t_1"}) {
+				t.Fatalf("cmd 300 请求不符: %+v", &request)
+			}
+		}},
+	}, []actionReply{
+		{command: 46, message: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
+			"ou_synthetic": {Id: goproto.String("ou_synthetic"), Name: goproto.String("自己"), TenantId: goproto.String("t_1")},
+		}}},
+		{command: 300, message: &pbtenant.PullTenantsByIDsResponse{Tenants: map[string]*pbentities.Tenant{
+			"t_1": {Id: goproto.String("t_1"), Name: goproto.String("上海示例科技有限公司")},
+		}}},
+	})
+	name, err := client.PullSelfTenantName(context.Background())
+	if err != nil || name != "上海示例科技有限公司" {
+		t.Fatalf("cmd 300 租户名不符: %q, %v", name, err)
+	}
+}
+
+func TestPullSelfTenantNameRejectsMissingTenant(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: 46, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 46, message: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
+		"ou_synthetic": {Id: goproto.String("ou_synthetic"), Name: goproto.String("自己")},
+	}}}})
+	if _, err := client.PullSelfTenantName(context.Background()); err == nil {
+		t.Fatal("cmd 46 未返回租户 ID 应显式报错，禁止跳过 cmd 300")
 	}
 }
 
@@ -338,9 +388,9 @@ func TestContactsModuleResponseGuards(t *testing.T) {
 	if _, err := client.PullChatApplications(context.Background(), "", 40); err == nil {
 		t.Fatal("申请 HasMore 但无游标应报错")
 	}
-	profileClient := actionGateway(t, []actionExchange{{command: 50100, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 50100, message: &pbcontactv2.GetUserProfileResponse{UserInfo: &pbcontactv2.GetUserProfileResponse_UserInfo{}}}})
+	profileClient := actionGateway(t, []actionExchange{{command: 2152, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 2152, message: &pbcontactv1.GetUserProfileResponse{Personal: &pbcontactv1.GetUserProfileResponse_Personal{Name: goproto.String("张三")}}}})
 	if _, err := profileClient.GetUserProfile(context.Background(), "ou_1"); err == nil {
-		t.Fatal("资料响应缺 UserInfo 应报错")
+		t.Fatal("资料响应缺 Personal 应报错")
 	}
 	searchClient := actionGateway(t, []actionExchange{{command: 40102, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 40102, message: &pbsearchv2.UniversalSearchResponse{Header: &pbsearchcommon.SearchCommonResponseHeader{ErrorCode: goproto.Int32(1)}}}})
 	if _, err := searchClient.UniversalSearchV2(context.Background(), contacts.SearchRequest{Query: "张"}); err == nil {

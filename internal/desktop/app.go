@@ -591,6 +591,13 @@ func (g *desktopContactsGateway) GetUserProfile(ctx context.Context, userID stri
 	}
 	return client.GetUserProfile(ctx, userID)
 }
+func (g *desktopContactsGateway) TenantName(ctx context.Context) (string, error) {
+	client, _, err := g.active()
+	if err != nil {
+		return "", err
+	}
+	return client.PullSelfTenantName(ctx)
+}
 func (g *desktopContactsGateway) FocusContacts(ctx context.Context) (contacts.ContactsPage, error) {
 	client, _, err := g.active()
 	if err != nil {
@@ -696,7 +703,6 @@ func (d desktopMediaDownloader) DownloadMedia(ctx context.Context, metadata *fei
 	}
 	return client.DownloadMedia(ctx, metadata, limit)
 }
-
 
 // webviewSessionSuffix 返回 WebView 独立会话名后缀（Profile 状态隔离）。
 func webviewSessionSuffix(profile serverprofile.Profile) string {

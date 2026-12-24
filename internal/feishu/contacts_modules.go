@@ -13,13 +13,13 @@ import (
 	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
-	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbsearchbasic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
 	pbsearchcommon "github.com/qiangyt/FeiCraft/internal/pb/search/v2/common"
 	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
+	pbtenant "github.com/qiangyt/FeiCraft/internal/pb/tenant"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -30,7 +30,8 @@ const (
 	gatewaySendUserInvitation     int32 = 2173
 	gatewayGetOncalls             int32 = 2077
 	gatewayCreateChat             int32 = 2008
-	gatewayGetUserProfileV2       int32 = 50100
+	gatewayGetUserProfileV1       int32 = 2152
+	gatewayPullTenantsByIDs       int32 = 300
 	gatewayUniversalSearchV2      int32 = 40102
 	gatewayGetFocusChatterList    int32 = 1280
 	gatewayUpdateFocusChatter     int32 = 11104
@@ -212,39 +213,6 @@ func (c *Client) CreateGroup(ctx context.Context, request contacts.CreateGroupRe
 	return contacts.CreateGroupResult{ChatID: chatID}, nil
 }
 
-// GetUserProfile 使用 cmd 50100 拉取官方 UserProfileV2 资料与 CTA。
-func (c *Client) GetUserProfile(ctx context.Context, userID string) (contacts.Profile, error) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return contacts.Profile{}, errors.New("联系人 ID 不能为空")
-	}
-	response := &pbcontactv2.GetUserProfileResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetUserProfileV2, &pbcontactv2.GetUserProfileRequest{
-		Scene: pbcontactv2.GetUserProfileRequest_BY_USER_ID.Enum(), SyncDataStrategy: pbbasic.SyncDataStrategy_FORCE_SERVER.Enum(),
-		UserId: goproto.String(userID), IsSupportOneWayRelation: goproto.Bool(true), UseNewLayout: goproto.Bool(true),
-	}, response); err != nil {
-		return contacts.Profile{}, err
-	}
-	info := response.GetUserInfo()
-	if info == nil || strings.TrimSpace(info.GetUserId()) == "" {
-		return contacts.Profile{}, errors.New("飞书未返回目标联系人资料")
-	}
-	profile := contacts.Profile{Person: contacts.Person{
-		ID: info.GetUserId(), Name: info.GetUserName(), Alias: info.GetAlias(), AvatarKey: info.GetAvatarKey(), TenantID: info.GetTenantId(),
-		Description: info.GetDescription().GetText(), WorkStatus: int32(info.GetWorkStatus().GetStatus()), IsSpecialFocus: info.GetIsSpecialFocus(), IsFrozen: info.GetIsFrozen(),
-	}}
-	for _, cta := range response.GetCtaOrders() {
-		if cta == nil {
-			continue
-		}
-		profile.CTAs = append(profile.CTAs, contacts.ProfileCTA{
-			Key: cta.GetKey(), Label: cta.GetI18NNames().GetDefaultVal(), Type: int32(cta.GetCtaType()), Enabled: cta.GetEnable(),
-			Link: cta.GetLink(), Denied: cta.GetDeniedDescription().GetDefaultVal(),
-		})
-	}
-	return profile, nil
-}
-
 // FocusContacts 使用 cmd 1280 拉取星标联系人。
 func (c *Client) FocusContacts(ctx context.Context) (contacts.ContactsPage, error) {
 	response := &pbcontactv1.GetFocusChatterListResponse{}
@@ -303,6 +271,73 @@ func (c *Client) EmailContacts(ctx context.Context, cursor string, limit uint32)
 		page.People = append(page.People, contacts.Person{ID: card.GetNamecardId(), Name: card.GetName(), AvatarKey: card.GetAvatarKey(), Email: card.GetEmail(), Description: card.GetTitle(), TenantID: card.GetCompanyName()})
 	}
 	return page, nil
+}
+
+// GetUserProfile 使用 cmd 2152（contact.v1.GetUserProfile，官方 contacts
+// 应用 SDK 表实映射）拉取资料卡数据；响应含 Company/Personal/Leader 三段。
+func (c *Client) GetUserProfile(ctx context.Context, userID string) (contacts.Profile, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return contacts.Profile{}, errors.New("联系人 ID 不能为空")
+	}
+	response := &pbcontactv1.GetUserProfileResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayGetUserProfileV1, &pbcontactv1.GetUserProfileRequest{
+		UserId: goproto.String(userID),
+	}, response); err != nil {
+		return contacts.Profile{}, err
+	}
+	personal := response.GetPersonal()
+	if personal == nil || strings.TrimSpace(personal.GetUserId()) == "" {
+		return contacts.Profile{}, errors.New("飞书未返回目标联系人资料")
+	}
+	company := response.GetCompany()
+	profile := contacts.Profile{Person: contacts.Person{
+		ID: personal.GetUserId(), Name: personal.GetName(), Alias: personal.GetAlias(),
+		AvatarKey: personal.GetAvatarKey(), TenantID: personal.GetTenantId(), Email: personal.GetEmail(),
+		Description: personal.GetDescription(), WorkStatus: int32(response.GetWorkStatus().GetStatus()),
+	}}
+	if company != nil {
+		profile.Departments = []contacts.Department{{Name: company.GetDepartmentName()}}
+	}
+	if leader := response.GetLeader(); leader != nil {
+		profile.LeaderName = leader.GetName()
+	}
+	return profile, nil
+}
+
+// PullSelfTenantName 解析当前账号的租户名：cmd 46 拉自身资料取 TenantId，
+// 再经 cmd 300（tenant.PullTenantsByIDs，官方 contacts 应用映射）取租户名。
+// 任一步缺失都显式报错，不回退占位名。
+func (c *Client) PullSelfTenantName(ctx context.Context) (string, error) {
+	selfID := strings.TrimSpace(c.session.User.ID)
+	if selfID == "" {
+		return "", errors.New("会话缺少当前用户 ID，无法解析租户名")
+	}
+	profiles, err := c.PullProfiles(ctx, []string{selfID})
+	if err != nil {
+		return "", err
+	}
+	tenantID := ""
+	for _, profile := range profiles {
+		if profile.ID == selfID {
+			tenantID = strings.TrimSpace(profile.TenantID)
+			break
+		}
+	}
+	if tenantID == "" {
+		return "", errors.New("飞书未返回当前账号租户 ID")
+	}
+	response := &pbtenant.PullTenantsByIDsResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullTenantsByIDs, &pbtenant.PullTenantsByIDsRequest{
+		TenantIds: []string{tenantID},
+	}, response); err != nil {
+		return "", err
+	}
+	tenant := response.GetTenants()[tenantID]
+	if tenant == nil || strings.TrimSpace(tenant.GetName()) == "" {
+		return "", errors.New("飞书未返回当前租户名称")
+	}
+	return tenant.GetName(), nil
 }
 
 // UniversalSearchV2 使用 cmd 40102 执行当前 7.65.8 的通用搜索。

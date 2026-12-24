@@ -344,9 +344,10 @@ func (s *Server) cmdPullChatters(req *proto.Packet) (goproto.Message, error) {
 			chatterType = pbentities.ChatterType_BOT
 		}
 		resp.Chatters[id] = &pbentities.Chatter{
-			Id:   goproto.String(person.ID),
-			Name: goproto.String(person.Name),
-			Type: chatterType.Enum(),
+			Id:       goproto.String(person.ID),
+			Name:     goproto.String(person.Name),
+			TenantId: goproto.String(mockTenantID),
+			Type:     chatterType.Enum(),
 		}
 	}
 	return resp, nil
@@ -474,8 +475,8 @@ func (s *Server) cmdPullFeedCards(req *proto.Packet) (goproto.Message, error) {
 	}
 	for _, c := range ordered[:count] {
 		resp.Cards = append(resp.Cards, &pbentities.FeedCard{
-			Id:   goproto.String(c.ID),
-			Type: pbentities.FeedCard_CHAT.Enum(),
+			Id:         goproto.String(c.ID),
+			Type:       pbentities.FeedCard_CHAT.Enum(),
 			UpdateTime: goproto.Int64(c.LastActiveMs / 1000),
 		})
 		resp.Chats[c.ID] = mockChat(*c)

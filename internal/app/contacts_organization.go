@@ -116,6 +116,9 @@ func (p *ContactsPane) viewOrganizationWorkspace(c *ui.Context) {
 	page.Leaders = append([]contacts.Person(nil), page.Leaders...)
 	page.SubDepartments = append([]contacts.Department(nil), page.SubDepartments...)
 	status := p.status
+	root := p.root
+	companyName := p.companyName
+	orgRootErr := p.orgRootErr
 	p.mu.RUnlock()
 	theme := pal(c)
 	ui.Column(c).Fill().Padding(16).Gap(12).Children(func() {
@@ -128,6 +131,8 @@ func (p *ContactsPane) viewOrganizationWorkspace(c *ui.Context) {
 			name := "公司"
 			if page.Department != nil {
 				name = page.Department.Name
+			} else if resolved, ok := p.companyDisplayName(root, companyName); ok {
+				name = resolved
 			}
 			ui.Text(c, name).FontSize(16).FontWeight(600).TextColor(theme.TextPrimary)
 			ui.Spacer(c)
@@ -135,6 +140,19 @@ func (p *ContactsPane) viewOrganizationWorkspace(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("%d 人", page.Department.MemberCount)).FontSize(12).TextColor(theme.TextMuted)
 			}
 		})
+		if orgRootErr != "" || root == nil {
+			message := orgRootErr
+			if message == "" {
+				message = "组织架构暂不可用"
+			}
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, message).FontSize(13).TextColor(theme.DangerText)
+				if ui.Button(c, "重试").Clicked() {
+					p.retryOrgRoot()
+				}
+			})
+			return
+		}
 		if status != "" {
 			ui.Text(c, status).FontSize(12).TextColor(theme.DangerText).Role(ui.RoleStatus)
 		}

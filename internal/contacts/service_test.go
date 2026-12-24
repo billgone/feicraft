@@ -51,6 +51,19 @@ func TestServiceLoadsMyGroupChatsThroughGateway(t *testing.T) {
 	}
 }
 
+func TestServiceTenantNameDelegatesGateway(t *testing.T) {
+	gateway := &serviceGateway{tenantName: "上海示例科技有限公司"}
+	service := NewService(gateway, nil, nil)
+	name, err := service.TenantName(context.Background())
+	if err != nil || name != "上海示例科技有限公司" {
+		t.Fatalf("租户名委托失败: %q, %v", name, err)
+	}
+	gateway.tenantNameErr = errors.New("租户未开放")
+	if _, err = service.TenantName(context.Background()); err == nil || !strings.Contains(err.Error(), "租户未开放") {
+		t.Fatalf("租户名错误未透传: %v", err)
+	}
+}
+
 func TestServiceModulesRejectMissingGateway(t *testing.T) {
 	service := NewService(nil, nil, nil)
 	ctx := context.Background()
@@ -215,6 +228,8 @@ type serviceGateway struct {
 	createGroupErr        error
 	profileResult         Profile
 	profileLookupErr      error
+	tenantName            string
+	tenantNameErr         error
 	focusPage             ContactsPage
 	focusErr              error
 	emailPage             EmailContactPage
@@ -272,6 +287,9 @@ func (g *serviceGateway) PullServiceDesks(_ context.Context, offset, count int32
 func (g *serviceGateway) CreateGroup(_ context.Context, request CreateGroupRequest) (CreateGroupResult, error) {
 	g.createGroupRequest = request
 	return g.createGroupResult, g.createGroupErr
+}
+func (g *serviceGateway) TenantName(context.Context) (string, error) {
+	return g.tenantName, g.tenantNameErr
 }
 func (g *serviceGateway) GetUserProfile(_ context.Context, userID string) (Profile, error) {
 	if g.profileResult.Person.ID == "" {

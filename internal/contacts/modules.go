@@ -171,6 +171,14 @@ func (s *Service) UploadGroupAvatar(ctx context.Context, data []byte, fileName s
 	return s.gateway.UploadImage(ctx, data, fileName)
 }
 
+// TenantName 解析当前账号租户名（cmd 46 自身资料 + cmd 300 租户查询）。
+func (s *Service) TenantName(ctx context.Context) (string, error) {
+	if s.gateway == nil {
+		return "", errors.New("通讯录网关未配置")
+	}
+	return s.gateway.TenantName(ctx)
+}
+
 // UploadImage 上传图片并返回 key，供群头像等通讯录资源使用。
 func (s *Service) UploadImage(ctx context.Context, data []byte, fileName string) (string, error) {
 	if s.gateway == nil {

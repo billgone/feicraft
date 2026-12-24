@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbcalendarentities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
 	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
@@ -19,7 +18,7 @@ import (
 	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
+	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
@@ -238,22 +237,19 @@ func TestCommandHandlersDirect(t *testing.T) {
 		t.Fatal("通讯录建群未返回 chat_id")
 	}
 
-	// 50100 资料卡（存在/缺失）。
-	profile, err := s.cmdUserProfileV2(marshalReq(t, &pbcontactv2.GetUserProfileRequest{
-		Scene:            pbcontactv2.GetUserProfileRequest_BY_USER_ID.Enum(),
-		SyncDataStrategy: pbbasic.SyncDataStrategy_FORCE_SERVER.Enum(),
-		UserId:           goproto.String(peerUserID),
+	// 2152 资料卡（存在/缺失）。
+	profile, err := s.cmdGetUserProfile(marshalReq(t, &pbcontactv1.GetUserProfileRequest{
+		UserId: goproto.String(peerUserID),
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if profile.(*pbcontactv2.GetUserProfileResponse).GetUserInfo().GetUserId() != peerUserID {
+	got := profile.(*pbcontactv1.GetUserProfileResponse).GetPersonal()
+	if got.GetUserId() != peerUserID || got.GetName() == "" || got.GetTenantId() == "" {
 		t.Fatal("资料卡用户错误")
 	}
-	if _, err := s.cmdUserProfileV2(marshalReq(t, &pbcontactv2.GetUserProfileRequest{
-		Scene:            pbcontactv2.GetUserProfileRequest_BY_USER_ID.Enum(),
-		SyncDataStrategy: pbbasic.SyncDataStrategy_FORCE_SERVER.Enum(),
-		UserId:           goproto.String("nope"),
+	if _, err := s.cmdGetUserProfile(marshalReq(t, &pbcontactv1.GetUserProfileRequest{
+		UserId: goproto.String("nope"),
 	})); err == nil {
 		t.Fatal("缺失资料必须报错")
 	}

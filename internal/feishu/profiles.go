@@ -17,6 +17,7 @@ const gatewayPullChattersByIds int32 = 46
 type Profile struct {
 	ID          string
 	Name        string
+	TenantID    string
 	AvatarKey   string
 	AvatarURL   string
 	Type        pbentities.ChatterType
@@ -63,7 +64,7 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 		if chatter == nil {
 			continue // 已注销或不可见的用户由调用方回退为 ID。
 		}
-		profile := Profile{ID: id, Name: chatter.GetName(), AvatarURL: chatter.GetAvatarUrl(), Type: chatter.GetType(), Departments: departmentValues(chatter.GetDepartment()),
+		profile := Profile{ID: id, Name: chatter.GetName(), TenantID: chatter.GetTenantId(), AvatarURL: chatter.GetAvatarUrl(), Type: chatter.GetType(), Departments: departmentValues(chatter.GetDepartment()),
 			Alias:           chatter.GetAlias(),
 			Email:           chatter.GetEmail(),
 			EnterpriseEmail: chatter.GetEnterpriseEmail(),
