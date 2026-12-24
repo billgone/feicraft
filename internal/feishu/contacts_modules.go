@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"sort"
 	"strconv"
@@ -12,8 +13,10 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/logging"
 	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
+	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbsearchbasic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
@@ -24,8 +27,8 @@ import (
 )
 
 const (
-	gatewayGetChatApplications    int32 = 2260
-	gatewayProcessChatApplication int32 = 2262
+	gatewayGetChatApplications    int32 = 5002
+	gatewayProcessChatApplication int32 = 5004
 	gatewaySetAdminInvitation     int32 = 2962
 	gatewaySendUserInvitation     int32 = 2173
 	gatewayGetOncalls             int32 = 2077
@@ -37,30 +40,43 @@ const (
 	gatewayGetNamecardList        int32 = 50201
 )
 
-// PullChatApplications 使用 cmd 2260 拉取新的联系人申请。
+// PullChatApplications 使用原生 SDK 列表命令 5002 拉取新的联系人申请。
+// 2260 是 Web SDK 命令，未注册到 HTTP 网关；原生协议使用 int64 cursor。
 func (c *Client) PullChatApplications(ctx context.Context, cursor string, count int32) (contacts.ContactApplicationPage, error) {
 	if count <= 0 {
 		count = 40
 	}
-	response := &pbimchats.GetChatApplicationsResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetChatApplications, &pbimchats.GetChatApplicationsRequest{
-		Cursor: goproto.String(strings.TrimSpace(cursor)), Count: goproto.Int32(count),
-		Type: pbbasicentities.ChatApplication_FRIEND.Enum(), GetType_: pbimchats.GetChatApplicationsRequest_BEFORE.Enum(),
+	var offset int64
+	if strings.TrimSpace(cursor) != "" {
+		parsed, err := strconv.ParseInt(strings.TrimSpace(cursor), 10, 64)
+		if err != nil || parsed < 0 {
+			return contacts.ContactApplicationPage{}, errors.New("联系人申请游标必须是十进制数字")
+		}
+		offset = parsed
+	}
+	response := &pbchats.PullChatApplicationsResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayGetChatApplications, &pbchats.PullChatApplicationsRequest{
+		Cursor: goproto.Int64(offset), Count: goproto.Int32(count), Type: pbentities.ChatApplication_FRIEND.Enum(),
+		IsDescOrder: goproto.Bool(true), OriginalVersion: goproto.Int64(0),
 	}, response); err != nil {
 		return contacts.ContactApplicationPage{}, err
 	}
 	page := contacts.ContactApplicationPage{HasMore: response.GetHasMore(), Items: make([]contacts.ContactApplication, 0, len(response.GetApplications()))}
 	for _, application := range response.GetApplications() {
-		if application == nil || strings.TrimSpace(application.GetId()) == "" {
+		if application == nil || application.GetId() == 0 {
 			continue
+		}
+		status, ok := contactApplicationStatus(application.GetStatus())
+		if !ok {
+			return contacts.ContactApplicationPage{}, fmt.Errorf("联系人申请返回未知状态 %d", application.GetStatus())
 		}
 		summary := application.GetContactSummary()
 		page.Items = append(page.Items, contacts.ContactApplication{
-			ID: application.GetId(), UserID: summary.GetUserId(), Name: summary.GetUserName(), AvatarKey: summary.GetAvatarKey(),
+			ID: strconv.FormatInt(application.GetId(), 10), UserID: summary.GetUserId(), Name: summary.GetUserName(), AvatarKey: summary.GetAvatarKey(),
 			Tenant: summary.GetTenantName(), Message: application.GetExtraMessage(), ApplyTime: application.GetApplyTime(),
-			Status: contacts.ApplicationStatus(application.GetStatus()), IsRead: application.GetIsRead(),
+			Status: status, IsRead: application.GetIsRead(),
 		})
-		page.NextCursor = application.GetId()
+		page.NextCursor = strconv.FormatInt(application.GetId(), 10)
 	}
 	if page.HasMore && page.NextCursor == "" {
 		return contacts.ContactApplicationPage{}, errors.New("联系人申请分页未返回游标")
@@ -68,25 +84,40 @@ func (c *Client) PullChatApplications(ctx context.Context, cursor string, count 
 	return page, nil
 }
 
-// ProcessChatApplication 使用 cmd 2262 同意或删除联系人申请。
+// ProcessChatApplication 使用原生 SDK 命令 5004 同意或删除联系人申请。
 func (c *Client) ProcessChatApplication(ctx context.Context, request contacts.ProcessApplicationRequest) error {
-	id := strings.TrimSpace(request.ID)
-	if id == "" {
-		return errors.New("联系人申请 ID 不能为空")
+	id, err := strconv.ParseInt(strings.TrimSpace(request.ID), 10, 64)
+	if err != nil || id <= 0 {
+		return errors.New("联系人申请 ID 必须是正整数")
 	}
-	var status pbbasicentities.ChatApplication_Status
+	var status pbentities.ChatApplication_ApplicationStatus
 	switch request.Status {
 	case contacts.ApplicationAgreed:
-		status = pbbasicentities.ChatApplication_AGREED
+		status = pbentities.ChatApplication_AGREED
 	case contacts.ApplicationDeleted:
-		status = pbbasicentities.ChatApplication_DELETED
+		status = pbentities.ChatApplication_DELETED
 	default:
 		return errors.New("联系人申请操作状态无效")
 	}
-	_, err := c.gatewayProto(ctx, gatewayProcessChatApplication, &pbimchats.ProcessChatApplicationRequest{
-		Id: goproto.String(id), UserId: goproto.String(strings.TrimSpace(request.UserID)), Status: status.Enum(), AuthSync: goproto.Bool(request.AuthSync),
-	}, &pbimchats.ProcessChatApplicationResponse{})
+	_, err = c.gatewayProto(ctx, gatewayProcessChatApplication, &pbchats.ProcessChatApplicationRequest{
+		Id: goproto.Int64(id), UserId: goproto.String(strings.TrimSpace(request.UserID)), Status: status.Enum(), AuthSync: goproto.Bool(request.AuthSync),
+	}, &pbchats.ProcessChatApplicationResponse{})
 	return err
+}
+
+func contactApplicationStatus(status pbentities.ChatApplication_ApplicationStatus) (contacts.ApplicationStatus, bool) {
+	switch status {
+	case pbentities.ChatApplication_PENDING:
+		return contacts.ApplicationPending, true
+	case pbentities.ChatApplication_AGREED:
+		return contacts.ApplicationAgreed, true
+	case pbentities.ChatApplication_REFUSED:
+		return contacts.ApplicationRefused, true
+	case pbentities.ChatApplication_DELETED:
+		return contacts.ApplicationDeleted, true
+	default:
+		return 0, false
+	}
 }
 
 // InviteEnterpriseMembers 使用 cmd 2962 发送企业成员邀请。
@@ -274,7 +305,7 @@ func (c *Client) EmailContacts(ctx context.Context, cursor string, limit uint32)
 
 // GetUserProfile 已移除：官方 contacts Web SDK 表中的 cmd 2152
 // （contact.v1.GetUserProfile）网关未对原生会话注册——真机日志 2026-12-24
-// 返回 "command: 2152 not found"（HTTP 400，与 2260/110306 同类）。
+// 返回 "command: 2152 not found"（HTTP 400，与 2260/2262/110306 同类）。
 // 资料卡数据源由 contacts.Service.Profile 走 cmd 46（真机已验证）。
 
 // PullSelfTenantName 解析当前账号的租户名：cmd 46 拉自身资料取 TenantId，

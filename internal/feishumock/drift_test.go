@@ -185,7 +185,8 @@ func packageConsts(t *testing.T, dir string) map[string]int64 {
 // 空成功造成假绿。后续若官方放开，须按录制事实重新接线。
 var gatewayRejectedCommands = map[int32]string{
 	2152:   "contacts 资料卡 GetUserProfileV1（contacts_modules.go 注释）",
-	2260:   "群应用列表 GetChatApplications",
+	2260:   "群应用列表 GetChatApplications（Web SDK，HTTP 未注册）",
+	2262:   "群应用处理 ProcessChatApplication（Web SDK，HTTP 未注册）",
 	110306: "外部联系人本地缓存查询 GetExternalContactList（HTTP 网关未注册）",
 }
 

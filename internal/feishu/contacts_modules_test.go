@@ -9,6 +9,7 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
@@ -170,38 +171,48 @@ func TestPullMyGroupChatsPropagatesGatewayError(t *testing.T) {
 
 func TestContactApplicationsListAndProcessCommands(t *testing.T) {
 	client := actionGateway(t, []actionExchange{
-		{command: 2260, validate: func(t *testing.T, payload []byte) {
-			var request pbimchats.GetChatApplicationsRequest
+		{command: 5002, validate: func(t *testing.T, payload []byte) {
+			var request pbchats.PullChatApplicationsRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
 				t.Fatal(err)
 			}
-			if request.GetCursor() != "cursor_1" || request.GetCount() != 40 || request.GetType() != pbbasicentities.ChatApplication_FRIEND || request.GetGetType_() != pbimchats.GetChatApplicationsRequest_BEFORE {
-				t.Fatalf("cmd 2260 请求不符: %+v", &request)
+			if request.GetCursor() != 101 || request.GetCount() != 40 || request.GetType() != pbentities.ChatApplication_FRIEND || !request.GetIsDescOrder() || request.GetOriginalVersion() != 0 {
+				t.Fatalf("cmd 5002 请求不符: %+v", &request)
 			}
 		}},
-		{command: 2262, validate: func(t *testing.T, payload []byte) {
-			var request pbimchats.ProcessChatApplicationRequest
+		{command: 5004, validate: func(t *testing.T, payload []byte) {
+			var request pbchats.ProcessChatApplicationRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
 				t.Fatal(err)
 			}
-			if request.GetId() != "app_1" || request.GetUserId() != "ou_1" || request.GetStatus() != pbbasicentities.ChatApplication_AGREED || !request.GetAuthSync() {
-				t.Fatalf("cmd 2262 同意请求不符: %+v", &request)
+			if request.GetId() != 101 || request.GetUserId() != "ou_1" || request.GetStatus() != pbentities.ChatApplication_AGREED || !request.GetAuthSync() {
+				t.Fatalf("cmd 5004 同意请求不符: %+v", &request)
 			}
 		}},
 	}, []actionReply{
-		{command: 2260, message: &pbimchats.GetChatApplicationsResponse{HasMore: goproto.Bool(true), Applications: []*pbbasicentities.ChatApplication{{Id: goproto.String("app_1"), Status: pbbasicentities.ChatApplication_PENDING.Enum(), ApplyTime: goproto.Int64(100), ExtraMessage: goproto.String("你好"), ContactSummary: &pbbasicentities.ContactSummary{UserId: goproto.String("ou_1"), UserName: goproto.String("张三"), AvatarKey: goproto.String("avatar_1"), TenantName: goproto.String("示例公司")}}}}},
-		{command: 2262, message: &pbimchats.ProcessChatApplicationResponse{}},
+		{command: 5002, message: &pbchats.PullChatApplicationsResponse{HasMore: goproto.Bool(true), OriginalVersion: goproto.Int64(1), CurrentVersion: goproto.Int64(1), Applications: []*pbentities.ChatApplication{{Id: goproto.Int64(101), Type: pbentities.ChatApplication_FRIEND.Enum(), Status: pbentities.ChatApplication_PENDING.Enum(), ApplyTime: goproto.Int64(100), ExtraMessage: goproto.String("你好"), ContactSummary: &pbentities.ContactSummary{UserId: goproto.String("ou_1"), UserName: goproto.String("张三"), AvatarKey: goproto.String("avatar_1"), TenantName: goproto.String("示例公司")}}}}},
+		{command: 5004, message: &pbchats.ProcessChatApplicationResponse{}},
 	})
-	page, err := client.PullChatApplications(context.Background(), "cursor_1", 40)
-	if err != nil || !page.HasMore || page.NextCursor != "app_1" || len(page.Items) != 1 {
-		t.Fatalf("cmd 2260 DTO 不符: %+v, %v", page, err)
+	page, err := client.PullChatApplications(context.Background(), "101", 40)
+	if err != nil || !page.HasMore || page.NextCursor != "101" || len(page.Items) != 1 {
+		t.Fatalf("cmd 5002 DTO 不符: %+v, %v", page, err)
 	}
 	item := page.Items[0]
-	if item.ID != "app_1" || item.UserID != "ou_1" || item.Name != "张三" || item.AvatarKey != "avatar_1" || item.Tenant != "示例公司" || item.Message != "你好" || item.Status != contacts.ApplicationPending {
-		t.Fatalf("cmd 2260 申请 DTO 不符: %+v", item)
+	if item.ID != "101" || item.UserID != "ou_1" || item.Name != "张三" || item.AvatarKey != "avatar_1" || item.Tenant != "示例公司" || item.Message != "你好" || item.Status != contacts.ApplicationPending {
+		t.Fatalf("cmd 5002 申请 DTO 不符: %+v", item)
 	}
-	if err := client.ProcessChatApplication(context.Background(), contacts.ProcessApplicationRequest{ID: "app_1", UserID: "ou_1", Status: contacts.ApplicationAgreed, AuthSync: true}); err != nil {
+	if err := client.ProcessChatApplication(context.Background(), contacts.ProcessApplicationRequest{ID: "101", UserID: "ou_1", Status: contacts.ApplicationAgreed, AuthSync: true}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestContactApplicationsRejectInvalidCursorAndID(t *testing.T) {
+	client := actionGateway(t, nil, nil)
+	if _, err := client.PullChatApplications(context.Background(), "not-a-number", 40); err == nil {
+		t.Fatal("非数字 cursor 必须显式报错")
+	}
+	if err := client.ProcessChatApplication(context.Background(), contacts.ProcessApplicationRequest{ID: "not-a-number", Status: contacts.ApplicationAgreed}); err == nil {
+		t.Fatal("非数字申请 ID 必须显式报错")
 	}
 }
 
@@ -401,7 +412,7 @@ func TestContactsModuleInputGuards(t *testing.T) {
 }
 
 func TestContactsModuleResponseGuards(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 2260, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 2260, message: &pbimchats.GetChatApplicationsResponse{HasMore: goproto.Bool(true)}}})
+	client := actionGateway(t, []actionExchange{{command: 5002, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 5002, message: &pbchats.PullChatApplicationsResponse{HasMore: goproto.Bool(true)}}})
 	if _, err := client.PullChatApplications(context.Background(), "", 40); err == nil {
 		t.Fatal("申请 HasMore 但无游标应报错")
 	}

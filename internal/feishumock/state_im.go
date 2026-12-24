@@ -61,6 +61,18 @@ type chatter struct {
 	Resigned  bool
 }
 
+type chatApplication struct {
+	ID         int64
+	UserID     string
+	UserName   string
+	AvatarKey  string
+	TenantName string
+	Message    string
+	ApplyTime  int64
+	Status     int32
+	IsRead     bool
+}
+
 func (c *chat) clone() chat { return *c }
 
 func (m *message) clone() message { c := *m; return c }
@@ -69,9 +81,10 @@ func (m *message) clone() message { c := *m; return c }
 type imState struct {
 	mu sync.Mutex
 
-	chats    map[string]*chat
-	messages map[string]*message
-	chatters map[string]*chatter
+	chats        map[string]*chat
+	messages     map[string]*message
+	chatters     map[string]*chatter
+	applications map[int64]*chatApplication
 
 	msgSeq  int64
 	sidSeq  int64
@@ -82,10 +95,11 @@ type imState struct {
 
 func newIMState() *imState {
 	s := &imState{
-		chats:       map[string]*chat{},
-		messages:    map[string]*message{},
-		chatters:    map[string]*chatter{},
-		pendingSids: map[string][]byte{},
+		chats:        map[string]*chat{},
+		messages:     map[string]*message{},
+		chatters:     map[string]*chatter{},
+		applications: map[int64]*chatApplication{},
+		pendingSids:  map[string][]byte{},
 	}
 	s.seed()
 	return s
@@ -98,6 +112,7 @@ func (s *imState) seed() {
 	s.chatters[peerUserID] = &chatter{ID: peerUserID, Name: "Mock 同事"}
 	s.chatters[botUserID] = &chatter{ID: botUserID, Name: "Mock 机器人", IsBot: true}
 	s.chatters["ou_mock_external"] = &chatter{ID: "ou_mock_external", Name: "Mock 外部联系人", External: true}
+	s.applications[1] = &chatApplication{ID: 1, UserID: "ou_mock_external", UserName: "Mock 外部联系人", AvatarKey: "mock_external_avatar", TenantName: "Mock 外部租户", Message: "你好，请通过申请", ApplyTime: now, Status: 1}
 
 	s.chats[p2pChatID] = &chat{
 		ID: p2pChatID, Type: 1, Name: "Mock 同事", PeerID: peerUserID,
@@ -134,6 +149,7 @@ func (s *imState) reset() {
 	s.chats = map[string]*chat{}
 	s.messages = map[string]*message{}
 	s.chatters = map[string]*chatter{}
+	s.applications = map[int64]*chatApplication{}
 	s.pendingSids = map[string][]byte{}
 	s.msgSeq, s.sidSeq, s.chatSeq = 0, 0, 0
 	s.seed()

@@ -7,10 +7,12 @@ package feishumock
 // 协议来源标注（AGENTS.md #20 大原则：能录制的以录制为准）：
 //   - 37/80/2037/11021/1060006/1104013/46/300：生产 contacts.go/modules 实际
 //     调用，字段按 pb_server.desc 服务端 schema（iter-019 真机复核）。
-//   - 2008 建群、1280/11104 星标、40102 搜索 V2、2262 应用处理：生产客户端已接线。
+//   - 2008 建群、1280/11104 星标、40102 搜索 V2、5004 应用处理：生产客户端已接线。
+//   - 5002/5004：原生 SDK 好友申请列表/处理，生产 PullChatApplications/
+//     ProcessChatApplication 实际调用；2260/2262 仅为 Web SDK 命令，HTTP 未注册。
 //   - 1100303 GetChangedCpUserInfo：原生 SDK 外部联系人同步命令，生产
 //     PullExternalContacts 实际调用；110306 仅为本地缓存查询，HTTP 网关未注册。
-//   - 2152/2260/110306：真机网关拒绝（HTTP 400 "command not found"，iter-019
+//   - 2152/2260/2262/110306：真机网关拒绝（HTTP 400 "command not found"，iter-019
 //     录制复核；与日历 cmd 71 同类）——Mock 必须模拟拒绝（不注册，见
 //     gatewayRejectedCommands），禁止回空成功造成假绿。
 //   - 2173/2962/50201：contacts-main.js 零命中（生产 UI 不调，客户端方法为
@@ -21,6 +23,7 @@ import (
 	"strings"
 
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
@@ -42,7 +45,8 @@ const (
 	cmdUniversalSearch      int32 = 11021
 	cmdContactEntries       int32 = 1060006
 	cmdVisibleDeptStructure int32 = 1104013
-	cmdProcessChatApp       int32 = 2262
+	cmdPullChatApplications int32 = 5002
+	cmdProcessChatApp       int32 = 5004
 	cmdGetOncalls           int32 = 2077
 	cmdCreateGroupChat      int32 = 2008
 	cmdFocusChatterList     int32 = 1280
@@ -60,7 +64,8 @@ func (s *Server) installContactCommands() {
 	gatewayCommands[cmdUniversalSearch] = (*Server).cmdUniversalSearch
 	gatewayCommands[cmdContactEntries] = cmdEmptyAnswer(func() goproto.Message { return &pbcontacts.PullContactEntriesResponse{} })
 	gatewayCommands[cmdVisibleDeptStructure] = cmdEmptyAnswer(func() goproto.Message { return &pbcontact.PullVisibleDepartmentStructureResponse{} })
-	gatewayCommands[cmdProcessChatApp] = cmdEmptyAnswer(func() goproto.Message { return &pbimchats.ProcessChatApplicationResponse{} })
+	gatewayCommands[cmdPullChatApplications] = (*Server).cmdPullChatApplications
+	gatewayCommands[cmdProcessChatApp] = (*Server).cmdProcessChatApplication
 	gatewayCommands[cmdGetOncalls] = cmdEmptyAnswer(func() goproto.Message { return &pbhelpdesk.GetOncallsResponse{} })
 	gatewayCommands[cmdCreateGroupChat] = (*Server).cmdCreateGroupChat
 	gatewayCommands[cmdFocusChatterList] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.GetFocusChatterListResponse{} })
@@ -78,6 +83,64 @@ func cmdEmptyAnswer(newMessage func() goproto.Message) commandHandler {
 // cmdPullContacts 处理 cmd 37：返回场景 chatters 的空壳（组织树为空场景）。
 func (s *Server) cmdPullContacts(req *proto.Packet) (goproto.Message, error) {
 	return &pbcontacts.PullContactsResponse{}, nil
+}
+
+// cmdPullChatApplications 处理 cmd 5002：返回 Mock 好友申请分页。
+func (s *Server) cmdPullChatApplications(req *proto.Packet) (goproto.Message, error) {
+	var request pbchats.PullChatApplicationsRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	im := s.state.im
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	ids := make([]int64, 0, len(im.applications))
+	for id := range im.applications {
+		if request.GetCursor() > 0 && id >= request.GetCursor() {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] > ids[j] })
+	total := len(ids)
+	count := int(request.GetCount())
+	if count <= 0 {
+		count = 40
+	}
+	if len(ids) > count {
+		ids = ids[:count]
+	}
+	response := &pbchats.PullChatApplicationsResponse{
+		HasMore: goproto.Bool(len(ids) < total), OriginalVersion: goproto.Int64(1), CurrentVersion: goproto.Int64(1),
+	}
+	for _, id := range ids {
+		application := im.applications[id]
+		response.Applications = append(response.Applications, &pbentities.ChatApplication{
+			Id: goproto.Int64(application.ID), Type: pbentities.ChatApplication_FRIEND.Enum(),
+			Status: pbentities.ChatApplication_ApplicationStatus(application.Status).Enum(), IsRead: goproto.Bool(application.IsRead),
+			ApplyTime: goproto.Int64(application.ApplyTime), ExtraMessage: goproto.String(application.Message),
+			ContactSummary: &pbentities.ContactSummary{
+				UserId: goproto.String(application.UserID), UserName: goproto.String(application.UserName),
+				AvatarKey: goproto.String(application.AvatarKey), TenantName: goproto.String(application.TenantName),
+			},
+		})
+	}
+	return response, nil
+}
+
+// cmdProcessChatApplication 处理 cmd 5004：更新 Mock 好友申请状态。
+func (s *Server) cmdProcessChatApplication(req *proto.Packet) (goproto.Message, error) {
+	var request pbchats.ProcessChatApplicationRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	im := s.state.im
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	if application := im.applications[request.GetId()]; application != nil {
+		application.Status = int32(request.GetStatus())
+	}
+	return &pbchats.ProcessChatApplicationResponse{}, nil
 }
 
 // cmdSyncExternalContacts 处理 cmd 1100303：按 offset 返回原生 SDK 的外部联系人同步页。
