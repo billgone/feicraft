@@ -3,12 +3,12 @@ package feishu
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
-	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -20,7 +20,7 @@ import (
 const (
 	gatewayPullContacts                int32 = 37
 	gatewayPullContactEntries          int32 = 1060006
-	gatewayPullExternalContacts        int32 = 110306
+	gatewaySyncExternalContacts        int32 = 1100303
 	gatewayGetMyGroupChats             int32 = 2037
 	gatewayPullDepartmentStructure     int32 = 80
 	gatewayUniversalSearch             int32 = 11021
@@ -103,34 +103,61 @@ func (c *Client) PullContactEntries(ctx context.Context) (contacts.EntryPage, er
 	return page, nil
 }
 
-// PullExternalContacts 使用 cmd 110306 拉取外部联系人分页。
+// PullExternalContacts 使用原生 SDK 同步命令 1100303 拉取外部联系人。
+// 110306 只是官方本地缓存查询，未注册到 HTTP 网关；原生 SDK 先按
+// start/end time + offset 同步 ContactPointUserInfo，再投影成本地列表。
 func (c *Client) PullExternalContacts(ctx context.Context, request contacts.ExternalContactPageRequest) (contacts.ExternalContactPage, error) {
-	if request.Offset < 0 {
-		return contacts.ExternalContactPage{}, errors.New("外部联系人分页偏移不能为负数")
+	if request.Offset < 0 || request.Offset > math.MaxInt32 {
+		return contacts.ExternalContactPage{}, errors.New("外部联系人分页偏移超出协议范围")
 	}
-	limit := request.Limit
-	if limit <= 0 {
-		limit = defaultContactsPageSize
-	}
-	response := &pbcontactv2.GetExternalContactListResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayPullExternalContacts, &pbcontactv2.GetExternalContactListRequest{
-		Offset: goproto.Int64(request.Offset), Limit: goproto.Int64(limit),
-	}, response); err != nil {
-		return contacts.ExternalContactPage{}, err
-	}
-	page := contacts.ExternalContactPage{HasMore: response.GetHasMore(), NextOffset: request.Offset, People: make([]contacts.Person, 0, len(response.GetContacts()))}
-	for _, contact := range response.GetContacts() {
-		if contact == nil || contact.GetUserInfo() == nil {
-			continue
+	endTime := c.now().UnixMilli()
+	offset := request.Offset
+	people := make(map[string]contacts.Person)
+	order := make([]string, 0)
+	for {
+		if offset > math.MaxInt32 {
+			return contacts.ExternalContactPage{}, errors.New("外部联系人同步分页偏移超出协议范围")
 		}
-		person := contactPersonFromUserInfo(contact.GetUserInfo())
-		if person.ID == "" {
-			continue
+		response := &pbcontacts.GetChangedCpUserInfoResponse{}
+		if _, err := c.gatewayProto(ctx, gatewaySyncExternalContacts, &pbcontacts.GetChangedCpUserInfoRequest{
+			StartTime: goproto.Int64(0), EndTime: goproto.Int64(endTime), Offset: goproto.Int32(int32(offset)),
+		}, response); err != nil {
+			return contacts.ExternalContactPage{}, err
 		}
-		page.People = append(page.People, person)
-		page.NextOffset++
+		raw := response.GetCpUserInfos()
+		nextOffset := offset + int64(len(raw))
+		total := int64(response.GetTotal())
+		if len(raw) == 0 && nextOffset < total {
+			return contacts.ExternalContactPage{}, errors.New("外部联系人同步返回空页但仍有更多数据")
+		}
+		for _, entry := range raw {
+			if entry == nil || entry.GetDeleteFlag() || entry.GetShouldHidden() || entry.GetUserInfo() == nil {
+				continue
+			}
+			person := contactPersonFromSyncUserInfo(entry.GetUserInfo())
+			if person.ID == "" {
+				continue
+			}
+			if previous, exists := people[person.ID]; exists {
+				people[person.ID] = mergeContactPersons(person, previous)
+				continue
+			}
+			people[person.ID] = person
+			order = append(order, person.ID)
+		}
+		hasMore := nextOffset < total
+		if len(order) > 0 || !hasMore {
+			page := contacts.ExternalContactPage{HasMore: hasMore, NextOffset: nextOffset, People: make([]contacts.Person, 0, len(order))}
+			for _, id := range order {
+				page.People = append(page.People, people[id])
+			}
+			return page, nil
+		}
+		if nextOffset <= offset {
+			return contacts.ExternalContactPage{}, errors.New("外部联系人同步分页偏移未前进")
+		}
+		offset = nextOffset
 	}
-	return page, nil
 }
 
 // PullMyGroupChats 使用 cmd 2037 拉取我创建或我加入的群组。
@@ -340,6 +367,17 @@ func contactPersonFromUserInfo(user *pbbasicentities.UserInfo) contacts.Person {
 		ID: user.GetUserId(), Name: user.GetUserName(), Alias: user.GetAlias(), AvatarKey: user.GetAvatarKey(),
 		Description: user.GetDescription(), TenantID: user.GetTenantId(), NamePinyin: user.GetNamePy(),
 		IsSpecialFocus: user.GetIsSpecialFocus(), UpdateTime: user.GetAgreeTime(),
+	}
+}
+
+func contactPersonFromSyncUserInfo(user *pbentities.UserInfo) contacts.Person {
+	if user == nil {
+		return contacts.Person{}
+	}
+	return contacts.Person{
+		ID: user.GetUserId(), Name: user.GetUserName(), Alias: user.GetAlias(), AvatarKey: user.GetAvatarKey(),
+		Description: user.GetDescription(), TenantID: user.GetTenantId(), NamePinyin: user.GetNamePy(),
+		UpdateTime: user.GetAgreeTime(),
 	}
 }
 

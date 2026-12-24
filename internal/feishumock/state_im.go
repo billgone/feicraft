@@ -57,6 +57,7 @@ type chatter struct {
 	Name      string
 	AvatarURL string
 	IsBot     bool
+	External  bool
 	Resigned  bool
 }
 
@@ -96,6 +97,7 @@ func (s *imState) seed() {
 	s.chatters[selfUserID] = &chatter{ID: selfUserID, Name: "Mock 用户"}
 	s.chatters[peerUserID] = &chatter{ID: peerUserID, Name: "Mock 同事"}
 	s.chatters[botUserID] = &chatter{ID: botUserID, Name: "Mock 机器人", IsBot: true}
+	s.chatters["ou_mock_external"] = &chatter{ID: "ou_mock_external", Name: "Mock 外部联系人", External: true}
 
 	s.chats[p2pChatID] = &chat{
 		ID: p2pChatID, Type: 1, Name: "Mock 同事", PeerID: peerUserID,

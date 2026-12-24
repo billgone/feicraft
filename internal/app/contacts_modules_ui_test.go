@@ -152,7 +152,7 @@ func TestContactsExternalFailureEndsLoadingAndRetryRecovers(t *testing.T) {
 		root:    &contacts.Department{ID: "0", Name: "示例公司"},
 	}
 	service.mu.Lock()
-	service.externalErr = errors.New("command: 110306 not found")
+	service.externalErr = errors.New("command: 1100303 not found")
 	service.mu.Unlock()
 	pane, err := NewContactsPane(service)
 	if err != nil {
@@ -165,7 +165,7 @@ func TestContactsExternalFailureEndsLoadingAndRetryRecovers(t *testing.T) {
 	if err := tester.Click("外部联系人"); err != nil {
 		t.Fatal(err)
 	}
-	waitContactsPane(t, tester, func() bool { return tester.HasText("加载失败：command: 110306 not found") })
+	waitContactsPane(t, tester, func() bool { return tester.HasText("加载失败：command: 1100303 not found") })
 	if tester.HasText("加载中…") {
 		t.Fatalf("失败后仍显示加载态: %v", tester.Texts())
 	}
@@ -184,7 +184,7 @@ func TestContactsExternalFailureEndsLoadingAndRetryRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitContactsPane(t, tester, func() bool { return tester.HasText("外部同事") })
-	if tester.HasText("重试") || tester.HasText("加载失败：command: 110306 not found") {
+	if tester.HasText("重试") || tester.HasText("加载失败：command: 1100303 not found") {
 		t.Fatalf("重试成功后错误态未清理: %v", tester.Texts())
 	}
 }

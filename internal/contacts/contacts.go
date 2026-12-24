@@ -108,10 +108,10 @@ type DepartmentPage struct {
 	NextDepartmentOffset int32
 }
 
-// ExternalContactPageRequest 是外部联系人列表的 offset/limit 分页输入。
+// ExternalContactPageRequest 是外部联系人原生同步命令的 offset 分页输入。
+// 服务端通过 GetChangedCpUserInfoResponse.Limit 控制单页大小。
 type ExternalContactPageRequest struct {
 	Offset int64
-	Limit  int64
 }
 
 // ExternalContactPage 保留服务端 HasMore 与下一页 offset。

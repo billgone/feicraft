@@ -48,7 +48,7 @@ func (p *ContactsPane) loadModule(kind contacts.EntryKind) {
 		switch kind {
 		case contacts.EntryExternalContacts:
 			var page contacts.ExternalContactPage
-			page, err = p.service.ExternalContacts(context.Background(), contacts.ExternalContactPageRequest{Limit: 20})
+			page, err = p.service.ExternalContacts(context.Background(), contacts.ExternalContactPageRequest{})
 			if err == nil {
 				p.mu.Lock()
 				if p.generation == generation && p.moduleRequest == requestID {
@@ -158,7 +158,7 @@ func (p *ContactsPane) loadMoreModule(kind contacts.EntryKind) {
 		switch kind {
 		case contacts.EntryExternalContacts:
 			var next contacts.ExternalContactPage
-			next, err = p.service.ExternalContacts(context.Background(), contacts.ExternalContactPageRequest{Offset: external.NextOffset, Limit: 20})
+			next, err = p.service.ExternalContacts(context.Background(), contacts.ExternalContactPageRequest{Offset: external.NextOffset})
 			if err == nil {
 				p.mu.Lock()
 				if p.generation == generation {

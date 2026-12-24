@@ -8,6 +8,8 @@ package feishumock
 //   - 37/80/2037/11021/1060006/1104013/46/300：生产 contacts.go/modules 实际
 //     调用，字段按 pb_server.desc 服务端 schema（iter-019 真机复核）。
 //   - 2008 建群、1280/11104 星标、40102 搜索 V2、2262 应用处理：生产客户端已接线。
+//   - 1100303 GetChangedCpUserInfo：原生 SDK 外部联系人同步命令，生产
+//     PullExternalContacts 实际调用；110306 仅为本地缓存查询，HTTP 网关未注册。
 //   - 2152/2260/110306：真机网关拒绝（HTTP 400 "command not found"，iter-019
 //     录制复核；与日历 cmd 71 同类）——Mock 必须模拟拒绝（不注册，见
 //     gatewayRejectedCommands），禁止回空成功造成假绿。
@@ -46,6 +48,7 @@ const (
 	cmdFocusChatterList     int32 = 1280
 	cmdUpdateFocusChatter   int32 = 11104
 	cmdPullTenantsByIDs     int32 = 300
+	cmdSyncExternalContacts int32 = 1100303
 	cmdUniversalSearchV2    int32 = 40102
 )
 
@@ -63,6 +66,7 @@ func (s *Server) installContactCommands() {
 	gatewayCommands[cmdFocusChatterList] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.GetFocusChatterListResponse{} })
 	gatewayCommands[cmdUpdateFocusChatter] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.UpdateFocusChatterResponse{} })
 	gatewayCommands[cmdPullTenantsByIDs] = (*Server).cmdPullTenantsByIDs
+	gatewayCommands[cmdSyncExternalContacts] = (*Server).cmdSyncExternalContacts
 	gatewayCommands[cmdUniversalSearchV2] = cmdEmptyAnswer(func() goproto.Message { return &pbsearchv2.UniversalSearchResponse{} })
 }
 
@@ -74,6 +78,51 @@ func cmdEmptyAnswer(newMessage func() goproto.Message) commandHandler {
 // cmdPullContacts 处理 cmd 37：返回场景 chatters 的空壳（组织树为空场景）。
 func (s *Server) cmdPullContacts(req *proto.Packet) (goproto.Message, error) {
 	return &pbcontacts.PullContactsResponse{}, nil
+}
+
+// cmdSyncExternalContacts 处理 cmd 1100303：按 offset 返回原生 SDK 的外部联系人同步页。
+func (s *Server) cmdSyncExternalContacts(req *proto.Packet) (goproto.Message, error) {
+	var request pbcontacts.GetChangedCpUserInfoRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	im := s.state.im
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	ids := make([]string, 0, len(im.chatters))
+	for id, person := range im.chatters {
+		if person.External && !person.Resigned {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	total := len(ids)
+	offset := int(request.GetOffset())
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total {
+		offset = total
+	}
+	end := offset + 20
+	if end > total {
+		end = total
+	}
+	response := &pbcontacts.GetChangedCpUserInfoResponse{
+		EndTime: goproto.Int64(request.GetEndTime()), Limit: goproto.Int32(20), Total: goproto.Int32(int32(total)),
+	}
+	for _, id := range ids[offset:end] {
+		person := im.chatters[id]
+		response.CpUserInfos = append(response.CpUserInfos, &pbcontacts.ContactPointUserInfo{
+			ContactPoint: goproto.String("external@example.com"),
+			UserInfo: &pbentities.UserInfo{
+				AvatarKey: goproto.String("mock_external_avatar"), UserName: goproto.String(person.Name),
+				UserId: goproto.String(person.ID), TenantId: goproto.String("t_mock_external"),
+				TenantName: goproto.String("Mock 外部租户"), AgreeTime: goproto.Int64(1766500000),
+			},
+		})
+	}
+	return response, nil
 }
 
 // mockBasicChat 把内部会话投影为 basic.v1 Chat（cmd 2037 用）。

@@ -118,13 +118,19 @@ func TestMockContactsAndCalendar(t *testing.T) {
 		t.Fatalf("资料卡失败: %+v err=%v", profiles, err)
 	}
 
-	// 3) 日历列表：一份主日历。
+	// 3) 外部联系人：官方原生同步命令 1100303（110306 仅为本地缓存查询）。
+	external, err := client.PullExternalContacts(ctx, contacts.ExternalContactPageRequest{})
+	if err != nil || len(external.People) != 1 || external.People[0].Name != "Mock 外部联系人" {
+		t.Fatalf("外部联系人失败: %+v err=%v", external, err)
+	}
+
+	// 4) 日历列表：一份主日历。
 	calendars, err := client.Calendars(ctx)
 	if err != nil || len(calendars) != 1 || !calendars[0].Primary {
 		t.Fatalf("日历列表失败: %+v err=%v", calendars, err)
 	}
 
-	// 4) 日历实例：预置日程后范围查询可见。
+	// 5) 日历实例：预置日程后范围查询可见。
 	base := time.Now().Truncate(time.Hour)
 	key := server.AddCalendarEvent("Mock 周会", base.Unix(), base.Add(time.Hour).Unix())
 	instances, err := client.CalendarInstances(ctx, calendar.InstanceQuery{

@@ -186,7 +186,7 @@ func packageConsts(t *testing.T, dir string) map[string]int64 {
 var gatewayRejectedCommands = map[int32]string{
 	2152:   "contacts 资料卡 GetUserProfileV1（contacts_modules.go 注释）",
 	2260:   "群应用列表 GetChatApplications",
-	110306: "外部联系人 GetExternalContactList",
+	110306: "外部联系人本地缓存查询 GetExternalContactList（HTTP 网关未注册）",
 }
 
 // deadClientMethodCommands 是"生产 UI 零命中"命令集（证据：contacts-main.js

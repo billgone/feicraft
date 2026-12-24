@@ -4,13 +4,13 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
-	pbcontactv2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -57,30 +57,73 @@ func TestPullContactEntriesPropagatesGatewayError(t *testing.T) {
 }
 
 func TestPullExternalContactsCommandPayloadPagingAndDTO(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 110306, validate: func(t *testing.T, payload []byte) {
-		var request pbcontactv2.GetExternalContactListRequest
+	const endTime = int64(1766580000000)
+	client := actionGateway(t, []actionExchange{{command: 1100303, validate: func(t *testing.T, payload []byte) {
+		var request pbcontacts.GetChangedCpUserInfoRequest
 		if err := goproto.Unmarshal(payload, &request); err != nil {
 			t.Fatal(err)
 		}
-		if request.GetOffset() != 40 || request.GetLimit() != 20 {
-			t.Fatalf("cmd 110306 请求不符: %+v", &request)
+		if request.GetOffset() != 40 || request.GetStartTime() != 0 || request.GetEndTime() != endTime {
+			t.Fatalf("cmd 1100303 请求不符: %+v", &request)
 		}
-	}}}, []actionReply{{command: 110306, message: &pbcontactv2.GetExternalContactListResponse{
-		HasMore:  goproto.Bool(true),
-		Contacts: []*pbbasicentities.ContactInfo{{UserInfo: &pbbasicentities.UserInfo{AvatarKey: goproto.String("avatar_ext"), UserId: goproto.String("ou_ext"), UserName: goproto.String("外部联系人"), Alias: goproto.String("ext"), TenantId: goproto.String("t_ext")}}},
+	}}}, []actionReply{{command: 1100303, message: &pbcontacts.GetChangedCpUserInfoResponse{
+		EndTime: goproto.Int64(endTime), Limit: goproto.Int32(20), Total: goproto.Int32(50),
+		CpUserInfos: []*pbcontacts.ContactPointUserInfo{
+			{ContactPoint: goproto.String("ext@example.com"), UserInfo: &pbentities.UserInfo{AvatarKey: goproto.String("avatar_ext"), UserId: goproto.String("ou_ext"), UserName: goproto.String("外部联系人"), Alias: goproto.String("ext"), TenantId: goproto.String("t_ext")}},
+			{ContactPoint: goproto.String("deleted@example.com"), UserInfo: &pbentities.UserInfo{AvatarKey: goproto.String("avatar_deleted"), UserId: goproto.String("ou_deleted"), UserName: goproto.String("已删除")}, DeleteFlag: goproto.Bool(true)},
+			{ContactPoint: goproto.String("hidden@example.com"), UserInfo: &pbentities.UserInfo{AvatarKey: goproto.String("avatar_hidden"), UserId: goproto.String("ou_hidden"), UserName: goproto.String("隐藏")}, ShouldHidden: goproto.Bool(true)},
+			{ContactPoint: goproto.String("ext2@example.com"), UserInfo: &pbentities.UserInfo{AvatarKey: goproto.String("avatar_ext"), UserId: goproto.String("ou_ext"), UserName: goproto.String("外部联系人")}},
+		},
 	}}})
-	page, err := client.PullExternalContacts(context.Background(), contacts.ExternalContactPageRequest{Offset: 40, Limit: 20})
-	if err != nil || !page.HasMore || page.NextOffset != 41 || len(page.People) != 1 {
-		t.Fatalf("cmd 110306 分页 DTO 不符: %+v, %v", page, err)
+	client.now = func() time.Time { return time.UnixMilli(endTime) }
+	page, err := client.PullExternalContacts(context.Background(), contacts.ExternalContactPageRequest{Offset: 40})
+	if err != nil || !page.HasMore || page.NextOffset != 44 || len(page.People) != 1 {
+		t.Fatalf("cmd 1100303 分页 DTO 不符: %+v, %v", page, err)
 	}
 	person := page.People[0]
 	if person.ID != "ou_ext" || person.Name != "外部联系人" || person.Alias != "ext" || person.TenantID != "t_ext" {
-		t.Fatalf("cmd 110306 联系人 DTO 不符: %+v", person)
+		t.Fatalf("cmd 1100303 联系人 DTO 不符: %+v", person)
+	}
+}
+
+func TestPullExternalContactsSkipsFilteredPageUntilVisibleOrExhausted(t *testing.T) {
+	const endTime = int64(1766580000000)
+	client := actionGateway(t, []actionExchange{
+		{command: 1100303, validate: func(t *testing.T, payload []byte) {
+			var request pbcontacts.GetChangedCpUserInfoRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.GetOffset() != 0 {
+				t.Fatalf("第一页 offset = %d", request.GetOffset())
+			}
+		}},
+		{command: 1100303, validate: func(t *testing.T, payload []byte) {
+			var request pbcontacts.GetChangedCpUserInfoRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.GetOffset() != 1 {
+				t.Fatalf("第二页 offset = %d", request.GetOffset())
+			}
+		}},
+	}, []actionReply{
+		{command: 1100303, message: &pbcontacts.GetChangedCpUserInfoResponse{EndTime: goproto.Int64(endTime), Total: goproto.Int32(2), CpUserInfos: []*pbcontacts.ContactPointUserInfo{
+			{ContactPoint: goproto.String("deleted@example.com"), UserInfo: &pbentities.UserInfo{AvatarKey: goproto.String("a"), UserId: goproto.String("ou_deleted"), UserName: goproto.String("已删除")}, DeleteFlag: goproto.Bool(true)},
+		}}},
+		{command: 1100303, message: &pbcontacts.GetChangedCpUserInfoResponse{EndTime: goproto.Int64(endTime), Total: goproto.Int32(2), CpUserInfos: []*pbcontacts.ContactPointUserInfo{
+			{ContactPoint: goproto.String("ext@example.com"), UserInfo: &pbentities.UserInfo{AvatarKey: goproto.String("a"), UserId: goproto.String("ou_ext"), UserName: goproto.String("外部联系人")}},
+		}}},
+	})
+	client.now = func() time.Time { return time.UnixMilli(endTime) }
+	page, err := client.PullExternalContacts(context.Background(), contacts.ExternalContactPageRequest{})
+	if err != nil || page.HasMore || page.NextOffset != 2 || len(page.People) != 1 || page.People[0].ID != "ou_ext" {
+		t.Fatalf("过滤空页后的分页 DTO 不符: %+v, %v", page, err)
 	}
 }
 
 func TestPullExternalContactsPropagatesGatewayError(t *testing.T) {
-	if _, err := errorGateway(t).PullExternalContacts(context.Background(), contacts.ExternalContactPageRequest{Limit: 20}); err == nil {
+	if _, err := errorGateway(t).PullExternalContacts(context.Background(), contacts.ExternalContactPageRequest{}); err == nil {
 		t.Fatal("外部联系人网关失败应报错")
 	}
 }

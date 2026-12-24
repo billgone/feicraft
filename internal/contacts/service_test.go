@@ -36,7 +36,7 @@ func TestServiceLoadsDynamicEntriesThroughGateway(t *testing.T) {
 func TestServiceLoadsExternalContactsThroughGateway(t *testing.T) {
 	gateway := &serviceGateway{externalPage: ExternalContactPage{People: []Person{{ID: "ou_ext", Name: "外部"}}, HasMore: true, NextOffset: 21}}
 	service := NewService(gateway, nil, nil)
-	page, err := service.ExternalContacts(context.Background(), ExternalContactPageRequest{Offset: 20, Limit: 20})
+	page, err := service.ExternalContacts(context.Background(), ExternalContactPageRequest{Offset: 20})
 	if err != nil || !page.HasMore || page.NextOffset != 21 || len(page.People) != 1 || gateway.externalRequest.Offset != 20 {
 		t.Fatalf("外部联系人未委托网关: %+v, %+v, %v", page, gateway.externalRequest, err)
 	}
