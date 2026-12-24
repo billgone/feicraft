@@ -222,4 +222,3 @@ func (s *Server) nextMediaKey(prefix string) string {
 
 // StoreMediaBytes 控制面辅助：预置一个可下载媒体。
 func (s *Server) StoreMediaBytes(data []byte) string { return s.storeMedia(data) }
-

@@ -38,23 +38,23 @@ type CaptureManifest struct {
 
 // HTTPEvent 是一次 HTTP 交换的事件记录。
 type HTTPEvent struct {
-	Seq          int64            `json:"seq"`
-	Time         time.Time        `json:"time"`
-	Method       string           `json:"method"`
-	Host         string           `json:"host"`
-	Path         string           `json:"path"`
-	Command      string           `json:"command,omitempty"`
-	Status       int              `json:"status"`
-	ReqHeaders   map[string]any   `json:"req_headers,omitempty"`
-	RespHeaders  map[string][]any `json:"resp_headers,omitempty"`
-	ReqBodyRef   string           `json:"req_body_ref,omitempty"`
-	ReqBodySHA   string           `json:"req_body_sha,omitempty"`
-	RespBodyRef  string           `json:"resp_body_ref,omitempty"`
-	RespBodySHA  string           `json:"resp_body_sha,omitempty"`
-	DurationMS   int64            `json:"duration_ms"`
-	Error        string           `json:"error,omitempty"`
+	Seq         int64            `json:"seq"`
+	Time        time.Time        `json:"time"`
+	Method      string           `json:"method"`
+	Host        string           `json:"host"`
+	Path        string           `json:"path"`
+	Command     string           `json:"command,omitempty"`
+	Status      int              `json:"status"`
+	ReqHeaders  map[string]any   `json:"req_headers,omitempty"`
+	RespHeaders map[string][]any `json:"resp_headers,omitempty"`
+	ReqBodyRef  string           `json:"req_body_ref,omitempty"`
+	ReqBodySHA  string           `json:"req_body_sha,omitempty"`
+	RespBodyRef string           `json:"resp_body_ref,omitempty"`
+	RespBodySHA string           `json:"resp_body_sha,omitempty"`
+	DurationMS  int64            `json:"duration_ms"`
+	Error       string           `json:"error,omitempty"`
 	// MatchKey 是回放匹配键（协议感知归一化后的摘要）。
-	MatchKey     string           `json:"match_key,omitempty"`
+	MatchKey string `json:"match_key,omitempty"`
 }
 
 // recordedResponseHeaders 提取需要回放的响应头。
@@ -91,12 +91,12 @@ type WSEvent struct {
 
 // recorder 写一个 capture.fcap 目录；并发安全。
 type recorder struct {
-	mu      sync.Mutex
-	dir     string
-	events  *os.File
-	seq     int64
-	hosts   map[string]bool
-	closed  bool
+	mu     sync.Mutex
+	dir    string
+	events *os.File
+	seq    int64
+	hosts  map[string]bool
+	closed bool
 }
 
 func openRecorder(dir string) (*recorder, error) {

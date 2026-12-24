@@ -29,11 +29,11 @@ type wsHub struct {
 	conns map[*websocket.Conn]chan []byte
 	sid   int64
 	// M3d 测试支撑：连接即推送队列、首连断开、触发式 sink、升级计数。
-	queuedFrames       [][]byte
+	queuedFrames        [][]byte
 	closeAfterFirstPush bool
-	firstPushDone      bool
-	pushSink           chan []byte
-	upgrades           int
+	firstPushDone       bool
+	pushSink            chan []byte
+	upgrades            int
 }
 
 func newWSHub() *wsHub { return &wsHub{conns: map[*websocket.Conn]chan []byte{}} }

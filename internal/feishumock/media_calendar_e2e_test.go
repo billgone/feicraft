@@ -128,7 +128,7 @@ func TestMockContactsAndCalendar(t *testing.T) {
 	base := time.Now().Truncate(time.Hour)
 	key := server.AddCalendarEvent("Mock 周会", base.Unix(), base.Add(time.Hour).Unix())
 	instances, err := client.CalendarInstances(ctx, calendar.InstanceQuery{
-		Range: calendar.TimeRange{Start: base.Add(-time.Hour), End: base.Add(2 * time.Hour)},
+		Range:    calendar.TimeRange{Start: base.Add(-time.Hour), End: base.Add(2 * time.Hour)},
 		Timezone: "Asia/Shanghai",
 	})
 	if err != nil || len(instances) != 1 || instances[0].Key != key {

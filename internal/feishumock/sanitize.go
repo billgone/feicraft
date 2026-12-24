@@ -28,11 +28,11 @@ type SanitizeOptions struct {
 
 // SanitizeReport 汇总导出结果。
 type SanitizeReport struct {
-	Events      int64             `json:"events"`
-	Blobs       int               `json:"blobs"`
-	Redacted    map[string]int    `json:"redacted"`
-	Retained    []string          `json:"retained"`
-	ContentRefs int               `json:"content_redacted_refs"`
+	Events      int64          `json:"events"`
+	Blobs       int            `json:"blobs"`
+	Redacted    map[string]int `json:"redacted"`
+	Retained    []string       `json:"retained"`
+	ContentRefs int            `json:"content_redacted_refs"`
 }
 
 // messageLikeCommands 是正文含消息内容的命令集合（内容脱敏对象）。

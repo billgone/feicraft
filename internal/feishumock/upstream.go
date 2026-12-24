@@ -90,4 +90,3 @@ func upstreamWSDialer(override map[string]string, upstreamCA *x509.CertPool) *we
 		},
 	}
 }
-

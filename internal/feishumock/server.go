@@ -113,10 +113,10 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		ca: ca, mode: opts.Mode, name: name, now: now,
 		route: newRouteTable(), journ: newJournal(2048), ws: newWSHub(),
-		upstream: upstreamTransport(opts.UpstreamAddr, opts.UpstreamCA),
-		upstreamWS: upstreamWSDialer(opts.UpstreamAddr, opts.UpstreamCA),
+		upstream:      upstreamTransport(opts.UpstreamAddr, opts.UpstreamCA),
+		upstreamWS:    upstreamWSDialer(opts.UpstreamAddr, opts.UpstreamCA),
 		upstreamQuery: opts.UpstreamAddr,
-		upstreamCA: opts.UpstreamCA,
+		upstreamCA:    opts.UpstreamCA,
 	}
 	s.state = newScenario(now)
 	switch opts.Mode {

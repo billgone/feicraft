@@ -19,23 +19,23 @@ const (
 
 // JournalEntry 是一条通信记录摘要。
 type JournalEntry struct {
-	Seq      int64     `json:"seq"`
-	Time     time.Time `json:"time"`
-	Kind     EntryKind `json:"kind"`
-	Dir      string    `json:"dir"` // in | out
-	Host     string    `json:"host"`
-	Path     string    `json:"path"`
-	Command  string    `json:"command,omitempty"`
-	Status   int       `json:"status,omitempty"`
-	Bytes    int       `json:"bytes,omitempty"`
-	Unmatched string   `json:"unmatched,omitempty"`
+	Seq       int64     `json:"seq"`
+	Time      time.Time `json:"time"`
+	Kind      EntryKind `json:"kind"`
+	Dir       string    `json:"dir"` // in | out
+	Host      string    `json:"host"`
+	Path      string    `json:"path"`
+	Command   string    `json:"command,omitempty"`
+	Status    int       `json:"status,omitempty"`
+	Bytes     int       `json:"bytes,omitempty"`
+	Unmatched string    `json:"unmatched,omitempty"`
 }
 
 type journal struct {
-	mu     sync.Mutex
-	seq    int64
+	mu      sync.Mutex
+	seq     int64
 	entries []JournalEntry
-	limit  int
+	limit   int
 }
 
 func newJournal(limit int) *journal {
