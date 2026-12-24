@@ -10,6 +10,7 @@ package feishumock
 import (
 	"fmt"
 	"sort"
+	"strconv"
 
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
@@ -340,6 +341,14 @@ func (s *Server) cmdPullChatters(req *proto.Packet) (goproto.Message, error) {
 	resp := &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{}}
 	for _, id := range request.GetChatterIds() {
 		person, ok := im.chatters[id]
+		if !ok {
+			for _, candidate := range im.chatters {
+				if strconv.FormatInt(candidate.NumericID, 10) == id {
+					person, ok = candidate, true
+					break
+				}
+			}
+		}
 		if !ok {
 			continue
 		}

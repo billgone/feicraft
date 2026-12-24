@@ -180,14 +180,15 @@ func packageConsts(t *testing.T, dir string) map[string]int64 {
 }
 
 // gatewayRejectedCommands 是"真机网关拒绝"命令集（证据：iter-019 录制复核，
-// HTTP 400 "command not found"，与日历 cmd 71 同类）。生产客户端仍保留调用
-// 方法，但 Mock 必须模拟拒绝——不注册（未注册命令统一显式 400），禁止回
-// 空成功造成假绿。后续若官方放开，须按录制事实重新接线。
+// HTTP 400 "command not found"，与日历 cmd 71 同类）。这些命令曾被生产调用
+// 或仅存在于 Web SDK 表，但 Mock 必须模拟拒绝——不注册（未注册命令统一显式
+// 400），禁止回空成功造成假绿。后续若官方放开，须按录制事实重新接线。
 var gatewayRejectedCommands = map[int32]string{
 	2152:   "contacts 资料卡 GetUserProfileV1（contacts_modules.go 注释）",
 	2260:   "群应用列表 GetChatApplications（Web SDK，HTTP 未注册）",
 	2262:   "群应用处理 ProcessChatApplication（Web SDK，HTTP 未注册）",
 	110306: "外部联系人本地缓存查询 GetExternalContactList（HTTP 网关未注册）",
+	1280:   "星标联系人本地缓存查询 GetFocusChatterList（HTTP 网关未注册）",
 }
 
 // deadClientMethodCommands 是"生产 UI 零命中"命令集（证据：contacts-main.js

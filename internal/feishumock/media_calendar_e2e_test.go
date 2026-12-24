@@ -137,13 +137,26 @@ func TestMockContactsAndCalendar(t *testing.T) {
 		t.Fatalf("同意后申请状态未更新: %+v err=%v", applications, err)
 	}
 
-	// 5) 日历列表：一份主日历。
+	// 5) 星标联系人：原生 11103 列表 + 11104 更新。
+	focus, err := client.FocusContacts(ctx)
+	if err != nil || len(focus.People) != 1 || focus.People[0].ID != "1001" || focus.People[0].Name != "Mock 同事" || !focus.People[0].IsSpecialFocus {
+		t.Fatalf("星标联系人失败: %+v err=%v", focus, err)
+	}
+	if err := client.UpdateSpecialFocus(ctx, "1001", false); err != nil {
+		t.Fatalf("取消星标失败: %v", err)
+	}
+	focus, err = client.FocusContacts(ctx)
+	if err != nil || len(focus.People) != 0 {
+		t.Fatalf("取消星标后列表未更新: %+v err=%v", focus, err)
+	}
+
+	// 6) 日历列表：一份主日历。
 	calendars, err := client.Calendars(ctx)
 	if err != nil || len(calendars) != 1 || !calendars[0].Primary {
 		t.Fatalf("日历列表失败: %+v err=%v", calendars, err)
 	}
 
-	// 6) 日历实例：预置日程后范围查询可见。
+	// 7) 日历实例：预置日程后范围查询可见。
 	base := time.Now().Truncate(time.Hour)
 	key := server.AddCalendarEvent("Mock 周会", base.Unix(), base.Add(time.Hour).Unix())
 	instances, err := client.CalendarInstances(ctx, calendar.InstanceQuery{

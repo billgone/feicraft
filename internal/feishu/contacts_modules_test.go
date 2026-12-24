@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
-	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
@@ -344,32 +343,68 @@ func TestUniversalSearchV2CommandPagingAndDTO(t *testing.T) {
 }
 
 func TestFocusContactsCommandAndDTO(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 1280, validate: func(t *testing.T, payload []byte) {
-		var request pbcontactv1.GetFocusChatterListRequest
-		if err := goproto.Unmarshal(payload, &request); err != nil {
-			t.Fatal(err)
-		}
-		if request.GetSyncDataStrategy() != pbbasic.SyncDataStrategy_FORCE_SERVER {
-			t.Fatalf("cmd 1280 请求不符: %+v", &request)
-		}
-	}}}, []actionReply{{command: 1280, message: &pbcontactv1.GetFocusChatterListResponse{Chatters: []*pbbasicentities.Chatter{{Id: goproto.String("123"), Name: goproto.String("星标同事"), Type: pbbasicentities.Chatter_USER.Enum(), UpdateTime: goproto.Int64(100), NamePinyin: goproto.String("xingbiao"), IsSpecialFocus: goproto.Bool(true)}}}}})
+	client := actionGateway(t, []actionExchange{
+		{command: 11103, validate: func(t *testing.T, payload []byte) {
+			var request pbchatters.PullSpecialFocusRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{command: 46, validate: func(t *testing.T, payload []byte) {
+			var request pbchatters.PullChattersByIdsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetChatterIds(), []string{"123"}) {
+				t.Fatalf("cmd 46 星标资料请求不符: %+v", &request)
+			}
+		}},
+	}, []actionReply{
+		{command: 11103, message: &pbchatters.PullSpecialFocusResponse{FocusChatterIds: []int64{123}}},
+		{command: 46, message: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{"123": {Id: goproto.String("123"), Name: goproto.String("星标同事"), Type: pbentities.ChatterType_USER.Enum(), UpdateTime: goproto.Int64(100), NamePinyin: goproto.String("xingbiao"), IsSpecialFocus: goproto.Bool(true)}}}},
+	})
 	page, err := client.FocusContacts(context.Background())
-	if err != nil || len(page.People) != 1 || page.People[0].ID != "123" || !page.People[0].IsSpecialFocus {
-		t.Fatalf("cmd 1280 DTO 不符: %+v, %v", page, err)
+	if err != nil || len(page.People) != 1 || page.People[0].ID != "123" || page.People[0].Name != "星标同事" || !page.People[0].IsSpecialFocus {
+		t.Fatalf("cmd 11103/46 星标 DTO 不符: %+v, %v", page, err)
+	}
+}
+
+func TestFocusContactsEmptyListSkipsProfileLookup(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: 11103, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 11103, message: &pbchatters.PullSpecialFocusResponse{}}})
+	page, err := client.FocusContacts(context.Background())
+	if err != nil || len(page.People) != 0 {
+		t.Fatalf("空星标列表不应查询资料: %+v, %v", page, err)
 	}
 }
 
 func TestUpdateSpecialFocusCommand(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 11104, validate: func(t *testing.T, payload []byte) {
-		var request pbcontactv1.UpdateFocusChatterRequest
-		if err := goproto.Unmarshal(payload, &request); err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(request.GetChatterIds(), []int64{123}) || request.GetOperate() != pbcontactv1.UpdateFocusChatterRequest_ADD {
-			t.Fatalf("cmd 11104 请求不符: %+v", &request)
-		}
-	}}}, []actionReply{{command: 11104, message: &pbcontactv1.UpdateFocusChatterResponse{}}})
+	client := actionGateway(t, []actionExchange{
+		{command: 11104, validate: func(t *testing.T, payload []byte) {
+			var request pbchatters.UpdateSpecialFocusRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetChatterIds(), []int64{123}) || request.GetOperate() != pbchatters.UpdateSpecialFocusRequest_ADD {
+				t.Fatalf("cmd 11104 添加请求不符: %+v", &request)
+			}
+		}},
+		{command: 11104, validate: func(t *testing.T, payload []byte) {
+			var request pbchatters.UpdateSpecialFocusRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetChatterIds(), []int64{123}) || request.GetOperate() != pbchatters.UpdateSpecialFocusRequest_DELETE {
+				t.Fatalf("cmd 11104 删除请求不符: %+v", &request)
+			}
+		}},
+	}, []actionReply{
+		{command: 11104, message: &pbchatters.UpdateSpecialFocusResponse{}},
+		{command: 11104, message: &pbchatters.UpdateSpecialFocusResponse{}},
+	})
 	if err := client.UpdateSpecialFocus(context.Background(), "123", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.UpdateSpecialFocus(context.Background(), "123", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.UpdateSpecialFocus(context.Background(), "ou_1", true); err == nil {

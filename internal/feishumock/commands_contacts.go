@@ -7,25 +7,28 @@ package feishumock
 // 协议来源标注（AGENTS.md #20 大原则：能录制的以录制为准）：
 //   - 37/80/2037/11021/1060006/1104013/46/300：生产 contacts.go/modules 实际
 //     调用，字段按 pb_server.desc 服务端 schema（iter-019 真机复核）。
-//   - 2008 建群、1280/11104 星标、40102 搜索 V2、5004 应用处理：生产客户端已接线。
+//   - 11103/11104：原生 SDK 星标列表/更新，生产 FocusContacts/
+//     UpdateSpecialFocus 实际调用；1280 仅支持本地缓存，HTTP 网关未注册。
+//   - 2008 建群、40102 搜索 V2、5004 应用处理：生产客户端已接线。
 //   - 5002/5004：原生 SDK 好友申请列表/处理，生产 PullChatApplications/
 //     ProcessChatApplication 实际调用；2260/2262 仅为 Web SDK 命令，HTTP 未注册。
 //   - 1100303 GetChangedCpUserInfo：原生 SDK 外部联系人同步命令，生产
 //     PullExternalContacts 实际调用；110306 仅为本地缓存查询，HTTP 网关未注册。
-//   - 2152/2260/2262/110306：真机网关拒绝（HTTP 400 "command not found"，iter-019
+//   - 2152/2260/2262/110306/1280：真机网关拒绝（HTTP 400 "command not found"，iter-019
 //     录制复核；与日历 cmd 71 同类）——Mock 必须模拟拒绝（不注册，见
 //     gatewayRejectedCommands），禁止回空成功造成假绿。
 //   - 2173/2962/50201：contacts-main.js 零命中（生产 UI 不调，客户端方法为
 //     死代码）——不注册，待真实接线时按录制补齐。
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
-	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -49,8 +52,8 @@ const (
 	cmdProcessChatApp       int32 = 5004
 	cmdGetOncalls           int32 = 2077
 	cmdCreateGroupChat      int32 = 2008
-	cmdFocusChatterList     int32 = 1280
-	cmdUpdateFocusChatter   int32 = 11104
+	cmdPullSpecialFocus     int32 = 11103
+	cmdUpdateSpecialFocus   int32 = 11104
 	cmdPullTenantsByIDs     int32 = 300
 	cmdSyncExternalContacts int32 = 1100303
 	cmdUniversalSearchV2    int32 = 40102
@@ -68,8 +71,8 @@ func (s *Server) installContactCommands() {
 	gatewayCommands[cmdProcessChatApp] = (*Server).cmdProcessChatApplication
 	gatewayCommands[cmdGetOncalls] = cmdEmptyAnswer(func() goproto.Message { return &pbhelpdesk.GetOncallsResponse{} })
 	gatewayCommands[cmdCreateGroupChat] = (*Server).cmdCreateGroupChat
-	gatewayCommands[cmdFocusChatterList] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.GetFocusChatterListResponse{} })
-	gatewayCommands[cmdUpdateFocusChatter] = cmdEmptyAnswer(func() goproto.Message { return &pbcontactv1.UpdateFocusChatterResponse{} })
+	gatewayCommands[cmdPullSpecialFocus] = (*Server).cmdPullSpecialFocus
+	gatewayCommands[cmdUpdateSpecialFocus] = (*Server).cmdUpdateSpecialFocus
 	gatewayCommands[cmdPullTenantsByIDs] = (*Server).cmdPullTenantsByIDs
 	gatewayCommands[cmdSyncExternalContacts] = (*Server).cmdSyncExternalContacts
 	gatewayCommands[cmdUniversalSearchV2] = cmdEmptyAnswer(func() goproto.Message { return &pbsearchv2.UniversalSearchResponse{} })
@@ -83,6 +86,51 @@ func cmdEmptyAnswer(newMessage func() goproto.Message) commandHandler {
 // cmdPullContacts 处理 cmd 37：返回场景 chatters 的空壳（组织树为空场景）。
 func (s *Server) cmdPullContacts(req *proto.Packet) (goproto.Message, error) {
 	return &pbcontacts.PullContactsResponse{}, nil
+}
+
+// cmdPullSpecialFocus 处理 cmd 11103：返回 Mock 星标联系人数字 ID。
+func (s *Server) cmdPullSpecialFocus(req *proto.Packet) (goproto.Message, error) {
+	var request pbchatters.PullSpecialFocusRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	im := s.state.im
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	return &pbchatters.PullSpecialFocusResponse{FocusChatterIds: append([]int64(nil), im.focusChatterIDs...)}, nil
+}
+
+// cmdUpdateSpecialFocus 处理 cmd 11104：更新 Mock 星标联系人集合。
+func (s *Server) cmdUpdateSpecialFocus(req *proto.Packet) (goproto.Message, error) {
+	var request pbchatters.UpdateSpecialFocusRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	im := s.state.im
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	for _, id := range request.GetChatterIds() {
+		found := -1
+		for i, existing := range im.focusChatterIDs {
+			if existing == id {
+				found = i
+				break
+			}
+		}
+		switch request.GetOperate() {
+		case pbchatters.UpdateSpecialFocusRequest_ADD:
+			if found < 0 {
+				im.focusChatterIDs = append(im.focusChatterIDs, id)
+			}
+		case pbchatters.UpdateSpecialFocusRequest_DELETE:
+			if found >= 0 {
+				im.focusChatterIDs = append(im.focusChatterIDs[:found], im.focusChatterIDs[found+1:]...)
+			}
+		default:
+			return nil, fmt.Errorf("未知星标操作 %d", request.GetOperate())
+		}
+	}
+	return &pbchatters.UpdateSpecialFocusResponse{FocusChatterIds: append([]int64(nil), im.focusChatterIDs...)}, nil
 }
 
 // cmdPullChatApplications 处理 cmd 5002：返回 Mock 好友申请分页。

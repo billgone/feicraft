@@ -11,9 +11,9 @@ import (
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	"github.com/qiangyt/FeiCraft/internal/logging"
-	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
+	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -35,8 +35,8 @@ const (
 	gatewayCreateChat             int32 = 2008
 	gatewayPullTenantsByIDs       int32 = 300
 	gatewayUniversalSearchV2      int32 = 40102
-	gatewayGetFocusChatterList    int32 = 1280
-	gatewayUpdateFocusChatter     int32 = 11104
+	gatewayPullSpecialFocus       int32 = 11103
+	gatewayUpdateSpecialFocus     int32 = 11104
 	gatewayGetNamecardList        int32 = 50201
 )
 
@@ -243,39 +243,49 @@ func (c *Client) CreateGroup(ctx context.Context, request contacts.CreateGroupRe
 	return contacts.CreateGroupResult{ChatID: chatID}, nil
 }
 
-// FocusContacts 使用 cmd 1280 拉取星标联系人。
+// FocusContacts 使用原生 SDK 命令 11103 拉取星标 ID，再通过 cmd 46 批量取资料。
+// 1280 GetFocusChatterList 仅支持官方本地缓存，未注册到 HTTP 网关。
 func (c *Client) FocusContacts(ctx context.Context) (contacts.ContactsPage, error) {
-	response := &pbcontactv1.GetFocusChatterListResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetFocusChatterList, &pbcontactv1.GetFocusChatterListRequest{
-		SyncDataStrategy: pbbasic.SyncDataStrategy_FORCE_SERVER.Enum(),
-	}, response); err != nil {
+	response := &pbchatters.PullSpecialFocusResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullSpecialFocus, &pbchatters.PullSpecialFocusRequest{}, response); err != nil {
 		return contacts.ContactsPage{}, err
 	}
-	page := contacts.ContactsPage{People: make([]contacts.Person, 0, len(response.GetChatters()))}
-	for _, chatter := range response.GetChatters() {
-		if chatter == nil || strings.TrimSpace(chatter.GetId()) == "" {
-			continue
+	ids := response.GetFocusChatterIds()
+	page := contacts.ContactsPage{People: make([]contacts.Person, 0, len(ids))}
+	if len(ids) == 0 {
+		return page, nil
+	}
+	chatterIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			return contacts.ContactsPage{}, errors.New("星标联系人返回无效 chatter ID")
 		}
-		person := contactPersonFromBasicChatter(chatter)
+		chatterIDs = append(chatterIDs, strconv.FormatInt(id, 10))
+	}
+	people, err := c.PullProfiles(ctx, chatterIDs)
+	if err != nil {
+		return contacts.ContactsPage{}, err
+	}
+	for _, person := range people {
 		person.IsSpecialFocus = true
 		page.People = append(page.People, person)
 	}
 	return page, nil
 }
 
-// UpdateSpecialFocus 使用 cmd 11104 切换星标状态。
+// UpdateSpecialFocus 使用原生 SDK 命令 11104 切换星标状态。
 func (c *Client) UpdateSpecialFocus(ctx context.Context, userID string, focus bool) error {
 	id, err := strconv.ParseInt(strings.TrimSpace(userID), 10, 64)
 	if err != nil || id <= 0 {
 		return errors.New("星标接口要求数字 chatter ID，当前 ID 无法无损转换")
 	}
-	operate := pbcontactv1.UpdateFocusChatterRequest_DELETE
+	operate := pbchatters.UpdateSpecialFocusRequest_DELETE
 	if focus {
-		operate = pbcontactv1.UpdateFocusChatterRequest_ADD
+		operate = pbchatters.UpdateSpecialFocusRequest_ADD
 	}
-	_, err = c.gatewayProto(ctx, gatewayUpdateFocusChatter, &pbcontactv1.UpdateFocusChatterRequest{
+	_, err = c.gatewayProto(ctx, gatewayUpdateSpecialFocus, &pbchatters.UpdateSpecialFocusRequest{
 		ChatterIds: []int64{id}, Operate: operate.Enum(),
-	}, &pbcontactv1.UpdateFocusChatterResponse{})
+	}, &pbchatters.UpdateSpecialFocusResponse{})
 	return err
 }
 

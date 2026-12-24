@@ -54,6 +54,7 @@ type message struct {
 
 type chatter struct {
 	ID        string
+	NumericID int64
 	Name      string
 	AvatarURL string
 	IsBot     bool
@@ -81,10 +82,11 @@ func (m *message) clone() message { c := *m; return c }
 type imState struct {
 	mu sync.Mutex
 
-	chats        map[string]*chat
-	messages     map[string]*message
-	chatters     map[string]*chatter
-	applications map[int64]*chatApplication
+	chats           map[string]*chat
+	messages        map[string]*message
+	chatters        map[string]*chatter
+	applications    map[int64]*chatApplication
+	focusChatterIDs []int64
 
 	msgSeq  int64
 	sidSeq  int64
@@ -108,10 +110,11 @@ func newIMState() *imState {
 // seed 内置默认场景：自身 + 同事 P2P + 项目群，若干文本消息。
 func (s *imState) seed() {
 	now := int64(1766500000000) // 固定基准毫秒，保证默认场景确定性
-	s.chatters[selfUserID] = &chatter{ID: selfUserID, Name: "Mock 用户"}
-	s.chatters[peerUserID] = &chatter{ID: peerUserID, Name: "Mock 同事"}
-	s.chatters[botUserID] = &chatter{ID: botUserID, Name: "Mock 机器人", IsBot: true}
-	s.chatters["ou_mock_external"] = &chatter{ID: "ou_mock_external", Name: "Mock 外部联系人", External: true}
+	s.chatters[selfUserID] = &chatter{ID: selfUserID, NumericID: 1000, Name: "Mock 用户"}
+	s.chatters[peerUserID] = &chatter{ID: peerUserID, NumericID: 1001, Name: "Mock 同事"}
+	s.chatters[botUserID] = &chatter{ID: botUserID, NumericID: 1002, Name: "Mock 机器人", IsBot: true}
+	s.chatters["ou_mock_external"] = &chatter{ID: "ou_mock_external", NumericID: 1003, Name: "Mock 外部联系人", External: true}
+	s.focusChatterIDs = []int64{1001}
 	s.applications[1] = &chatApplication{ID: 1, UserID: "ou_mock_external", UserName: "Mock 外部联系人", AvatarKey: "mock_external_avatar", TenantName: "Mock 外部租户", Message: "你好，请通过申请", ApplyTime: now, Status: 1}
 
 	s.chats[p2pChatID] = &chat{
@@ -150,6 +153,7 @@ func (s *imState) reset() {
 	s.messages = map[string]*message{}
 	s.chatters = map[string]*chatter{}
 	s.applications = map[int64]*chatApplication{}
+	s.focusChatterIDs = nil
 	s.pendingSids = map[string][]byte{}
 	s.msgSeq, s.sidSeq, s.chatSeq = 0, 0, 0
 	s.seed()
