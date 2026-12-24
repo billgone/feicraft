@@ -111,7 +111,7 @@ func TestServiceDelegatesContactsModules(t *testing.T) {
 		createGroupResult:    CreateGroupResult{ChatID: "oc_new"},
 		focusPage:            ContactsPage{People: []Person{{ID: "ou_focus"}}},
 		emailPage:            EmailContactPage{People: []Person{{ID: "card"}}},
-		profileResult:        Profile{Person: Person{ID: "ou_profile"}},
+		profiles:             []Person{{ID: "ou_profile", Name: "资料"}},
 	}
 	service := NewService(gateway, nil, nil)
 	ctx := context.Background()
@@ -145,7 +145,8 @@ func TestServiceDelegatesContactsModules(t *testing.T) {
 	if key, err := service.UploadImage(ctx, []byte("img"), "a.png"); err != nil || key != "avatar_key" {
 		t.Fatalf("图片上传委托失败: %q %v", key, err)
 	}
-	if profile, err := service.Profile(ctx, "ou_profile"); err != nil || profile.ID != "ou_profile" {
+	// Profile 走 cmd 46（PullProfiles），2152 网关未注册已移除。
+	if profile, err := service.Profile(ctx, "ou_profile"); err != nil || profile.ID != "ou_profile" || profile.Name != "资料" {
 		t.Fatalf("资料委托失败: %+v %v", profile, err)
 	}
 }
@@ -226,8 +227,6 @@ type serviceGateway struct {
 	createGroupResult     CreateGroupResult
 	createGroupRequest    CreateGroupRequest
 	createGroupErr        error
-	profileResult         Profile
-	profileLookupErr      error
 	tenantName            string
 	tenantNameErr         error
 	focusPage             ContactsPage
@@ -290,12 +289,6 @@ func (g *serviceGateway) CreateGroup(_ context.Context, request CreateGroupReque
 }
 func (g *serviceGateway) TenantName(context.Context) (string, error) {
 	return g.tenantName, g.tenantNameErr
-}
-func (g *serviceGateway) GetUserProfile(_ context.Context, userID string) (Profile, error) {
-	if g.profileResult.Person.ID == "" {
-		g.profileResult.Person.ID = userID
-	}
-	return g.profileResult, g.profileLookupErr
 }
 func (g *serviceGateway) FocusContacts(context.Context) (ContactsPage, error) {
 	return g.focusPage, g.focusErr

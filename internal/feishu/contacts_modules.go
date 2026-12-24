@@ -30,7 +30,6 @@ const (
 	gatewaySendUserInvitation     int32 = 2173
 	gatewayGetOncalls             int32 = 2077
 	gatewayCreateChat             int32 = 2008
-	gatewayGetUserProfileV1       int32 = 2152
 	gatewayPullTenantsByIDs       int32 = 300
 	gatewayUniversalSearchV2      int32 = 40102
 	gatewayGetFocusChatterList    int32 = 1280
@@ -273,37 +272,10 @@ func (c *Client) EmailContacts(ctx context.Context, cursor string, limit uint32)
 	return page, nil
 }
 
-// GetUserProfile 使用 cmd 2152（contact.v1.GetUserProfile，官方 contacts
-// 应用 SDK 表实映射）拉取资料卡数据；响应含 Company/Personal/Leader 三段。
-func (c *Client) GetUserProfile(ctx context.Context, userID string) (contacts.Profile, error) {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return contacts.Profile{}, errors.New("联系人 ID 不能为空")
-	}
-	response := &pbcontactv1.GetUserProfileResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetUserProfileV1, &pbcontactv1.GetUserProfileRequest{
-		UserId: goproto.String(userID),
-	}, response); err != nil {
-		return contacts.Profile{}, err
-	}
-	personal := response.GetPersonal()
-	if personal == nil || strings.TrimSpace(personal.GetUserId()) == "" {
-		return contacts.Profile{}, errors.New("飞书未返回目标联系人资料")
-	}
-	company := response.GetCompany()
-	profile := contacts.Profile{Person: contacts.Person{
-		ID: personal.GetUserId(), Name: personal.GetName(), Alias: personal.GetAlias(),
-		AvatarKey: personal.GetAvatarKey(), TenantID: personal.GetTenantId(), Email: personal.GetEmail(),
-		Description: personal.GetDescription(), WorkStatus: int32(response.GetWorkStatus().GetStatus()),
-	}}
-	if company != nil {
-		profile.Departments = []contacts.Department{{Name: company.GetDepartmentName()}}
-	}
-	if leader := response.GetLeader(); leader != nil {
-		profile.LeaderName = leader.GetName()
-	}
-	return profile, nil
-}
+// GetUserProfile 已移除：官方 contacts Web SDK 表中的 cmd 2152
+// （contact.v1.GetUserProfile）网关未对原生会话注册——真机日志 2026-12-24
+// 返回 "command: 2152 not found"（HTTP 400，与 2260/110306 同类）。
+// 资料卡数据源由 contacts.Service.Profile 走 cmd 46（真机已验证）。
 
 // PullSelfTenantName 解析当前账号的租户名：cmd 46 拉自身资料取 TenantId，
 // 再经 cmd 300（tenant.PullTenantsByIDs，官方 contacts 应用映射）取租户名。

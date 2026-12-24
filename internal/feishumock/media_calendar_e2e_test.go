@@ -112,10 +112,10 @@ func TestMockContactsAndCalendar(t *testing.T) {
 		t.Fatalf("搜索结果不足: %+v err=%v", page, err)
 	}
 
-	// 2) 资料卡 cmd 50100。
-	person, err := client.GetUserProfile(ctx, testPeerUser)
-	if err != nil || person.Person.Name != "Mock 同事" {
-		t.Fatalf("资料卡失败: %+v err=%v", person, err)
+	// 2) 资料卡 cmd 46（2152 网关未注册，iter-019 真机复核）。
+	profiles, err := client.PullProfiles(ctx, []string{testPeerUser})
+	if err != nil || len(profiles) != 1 || profiles[0].Name != "Mock 同事" {
+		t.Fatalf("资料卡失败: %+v err=%v", profiles, err)
 	}
 
 	// 3) 日历列表：一份主日历。

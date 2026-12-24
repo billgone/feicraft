@@ -198,7 +198,6 @@ type Gateway interface {
 	PullDepartmentStructure(context.Context, DepartmentPageRequest) (DepartmentPage, error)
 	PullVisibleDepartmentStructure(context.Context, DepartmentPageRequest) (DepartmentPage, error)
 	Search(context.Context, SearchRequest) (SearchPage, error)
-	GetUserProfile(context.Context, string) (Profile, error)
 	TenantName(context.Context) (string, error)
 	FocusContacts(context.Context) (ContactsPage, error)
 	UpdateSpecialFocus(context.Context, string, bool) error

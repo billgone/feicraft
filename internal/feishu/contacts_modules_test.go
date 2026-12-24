@@ -226,29 +226,6 @@ func TestCreateGroupCommandAndDTO(t *testing.T) {
 	}
 }
 
-func TestGetUserProfileUsesV1CommandAndDTO(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 2152, validate: func(t *testing.T, payload []byte) {
-		var request pbcontactv1.GetUserProfileRequest
-		if err := goproto.Unmarshal(payload, &request); err != nil {
-			t.Fatal(err)
-		}
-		if request.GetUserId() != "ou_1" {
-			t.Fatalf("cmd 2152 请求不符: %+v", &request)
-		}
-	}}}, []actionReply{{command: 2152, message: &pbcontactv1.GetUserProfileResponse{
-		Personal: &pbcontactv1.GetUserProfileResponse_Personal{UserId: goproto.String("ou_1"), Name: goproto.String("张三"), Alias: goproto.String("zhangsan"), Email: goproto.String("zhangsan@example.test"), AvatarKey: goproto.String("avatar_1"), TenantId: goproto.String("t_1")},
-		Company:  &pbcontactv1.GetUserProfileResponse_Company{TenantName: goproto.String("示例公司"), DepartmentName: goproto.String("研发部")},
-		Leader:   &pbcontactv1.GetUserProfileResponse_Leader{Name: goproto.String("李经理")},
-	}}})
-	profile, err := client.GetUserProfile(context.Background(), "ou_1")
-	if err != nil || profile.ID != "ou_1" || profile.Name != "张三" || profile.Alias != "zhangsan" || profile.AvatarKey != "avatar_1" || profile.TenantID != "t_1" {
-		t.Fatalf("cmd 2152 DTO 不符: %+v, %v", profile, err)
-	}
-	if profile.LeaderName != "李经理" || profile.Email != "zhangsan@example.test" || len(profile.Departments) != 1 || profile.Departments[0].Name != "研发部" {
-		t.Fatalf("cmd 2152 公司/上级字段丢失: %+v", profile)
-	}
-}
-
 func TestPullSelfTenantNameUsesCommand300(t *testing.T) {
 	client := actionGateway(t, []actionExchange{
 		{command: 46, validate: func(t *testing.T, payload []byte) {
@@ -375,9 +352,6 @@ func TestContactsModuleInputGuards(t *testing.T) {
 	if _, err := actionGateway(t, nil, nil).CreateGroup(ctx, contacts.CreateGroupRequest{MemberIDs: []string{"ou_1"}}); err == nil {
 		t.Fatal("无效群模式应拒绝")
 	}
-	if _, err := actionGateway(t, nil, nil).GetUserProfile(ctx, " "); err == nil {
-		t.Fatal("空资料 ID 应拒绝")
-	}
 	if _, err := actionGateway(t, nil, nil).UniversalSearchV2(ctx, contacts.SearchRequest{}); err == nil {
 		t.Fatal("空搜索关键词应拒绝")
 	}
@@ -387,10 +361,6 @@ func TestContactsModuleResponseGuards(t *testing.T) {
 	client := actionGateway(t, []actionExchange{{command: 2260, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 2260, message: &pbimchats.GetChatApplicationsResponse{HasMore: goproto.Bool(true)}}})
 	if _, err := client.PullChatApplications(context.Background(), "", 40); err == nil {
 		t.Fatal("申请 HasMore 但无游标应报错")
-	}
-	profileClient := actionGateway(t, []actionExchange{{command: 2152, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 2152, message: &pbcontactv1.GetUserProfileResponse{Personal: &pbcontactv1.GetUserProfileResponse_Personal{Name: goproto.String("张三")}}}})
-	if _, err := profileClient.GetUserProfile(context.Background(), "ou_1"); err == nil {
-		t.Fatal("资料响应缺 Personal 应报错")
 	}
 	searchClient := actionGateway(t, []actionExchange{{command: 40102, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 40102, message: &pbsearchv2.UniversalSearchResponse{Header: &pbsearchcommon.SearchCommonResponseHeader{ErrorCode: goproto.Int32(1)}}}})
 	if _, err := searchClient.UniversalSearchV2(context.Background(), contacts.SearchRequest{Query: "张"}); err == nil {

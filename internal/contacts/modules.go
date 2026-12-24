@@ -187,12 +187,16 @@ func (s *Service) UploadImage(ctx context.Context, data []byte, fileName string)
 	return s.gateway.UploadImage(ctx, data, fileName)
 }
 
-// Profile 拉取官方 UserProfileV2 完整资料与 CTA。
+// Profile 拉取资料卡数据，走 cmd 46（PullChatters，真机已验证的资料源）。
+// 官方 contacts Web SDK 表中的 2152 GetUserProfile 网关未对原生会话注册
+// （真机日志 2026-12-24："command: 2152 not found" HTTP 400），不作为数据源。
+// CTA 无已验证来源故返回空，卡片按钮为固定真实动作；目标缺失显式报错。
 func (s *Service) Profile(ctx context.Context, userID string) (Profile, error) {
-	if s.gateway == nil {
-		return Profile{}, errors.New("通讯录网关未配置")
+	person, err := s.Detail(ctx, Person{ID: userID})
+	if err != nil {
+		return Profile{}, err
 	}
-	return s.gateway.GetUserProfile(ctx, userID)
+	return Profile{Person: person}, nil
 }
 
 // PullChatApplications 拉取新的联系人申请。

@@ -30,7 +30,6 @@ import (
 	pbchat "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
-	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -41,7 +40,7 @@ import (
 	goproto "google.golang.org/protobuf/proto"
 )
 
-// scriptTenantID 是桌面网关脚本使用的 Mock 租户标识（cmd 46/2152/300 回填）。
+// scriptTenantID 是桌面网关脚本使用的 Mock 租户标识（cmd 46/300 回填）。
 const scriptTenantID = "7000000000000001"
 
 // gatewayScript 按命令回包的假网关：命中脚本返回成功响应，未命中命令返回
@@ -78,8 +77,6 @@ func (g *gatewayScript) handler() http.Handler {
 			command = 1104013
 		case "1060006":
 			command = 1060006
-		case "2152":
-			command = 2152
 		case "300":
 			command = 300
 		default:
@@ -156,7 +153,8 @@ func contactScript() *gatewayScript {
 			{Id: goproto.String("ou_1"), Name: goproto.String("张三"), UpdateTime: goproto.Int64(150)},
 		}},
 		46: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
-			"ou_1": {Id: goproto.String("ou_1"), Name: goproto.String("张三"), TenantId: goproto.String(scriptTenantID), Type: pbentities.ChatterType_USER.Enum()},
+			"ou_1": {Id: goproto.String("ou_1"), Name: goproto.String("张三"), Alias: goproto.String("zhangsan"),
+				Email: goproto.String("zhangsan@example.test"), TenantId: goproto.String(scriptTenantID), Type: pbentities.ChatterType_USER.Enum()},
 		}},
 		300: &pbtenant.PullTenantsByIDsResponse{Tenants: map[string]*pbentities.Tenant{
 			scriptTenantID: {Id: goproto.String(scriptTenantID), Name: goproto.String("平台")},
@@ -175,10 +173,7 @@ func contactScript() *gatewayScript {
 			{Id: goproto.String("ou_2"), SourceType: pbsearchcommon.ResultSourceType_DEFAULT.Enum(), Type: pbsearchbasic.SearchEntityType_USER.Enum(), TitleHighlighted: goproto.String("李四")},
 		}},
 		1060006: &pbcontacts.PullContactEntriesResponse{Entries: []*pbcontacts.PullContactEntriesResponse_ContactEntry{{Type: pbcontacts.PullContactEntriesResponse_Organization.Enum(), IsVisible: goproto.Bool(true)}}},
-		2152: &pbcontactv1.GetUserProfileResponse{Personal: &pbcontactv1.GetUserProfileResponse_Personal{
-			Name: goproto.String("张三"), UserId: goproto.String("ou_1"), TenantId: goproto.String(scriptTenantID),
-		}},
-		13: &pbchat.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_new"), Name: goproto.String("张三")}},
+		13:      &pbchat.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_new"), Name: goproto.String("张三")}},
 	}}
 }
 
@@ -543,7 +538,7 @@ func TestDesktopContactsPaneStartsP2PChatThroughGateway(t *testing.T) {
 	// 等资料卡真正加载完成（加载态清除），避免 formBusy 期间点击消息按钮被静默忽略。
 	waitUntil(t, tester, func() bool {
 		return tester.HasText("联系人资料") && tester.HasText("ou_1") && !tester.HasText("资料加载中")
-	}, "联系人资料未通过 cmd 2152 加载")
+	}, "联系人资料未通过 cmd 46 加载")
 	if err := tester.Click("资料卡消息"); err != nil {
 		t.Fatalf("发起私聊: %v", err)
 	}

@@ -584,13 +584,6 @@ func (g *desktopContactsGateway) Search(ctx context.Context, request contacts.Se
 	}
 	return client.UniversalSearchV2(ctx, request)
 }
-func (g *desktopContactsGateway) GetUserProfile(ctx context.Context, userID string) (contacts.Profile, error) {
-	client, _, err := g.active()
-	if err != nil {
-		return contacts.Profile{}, err
-	}
-	return client.GetUserProfile(ctx, userID)
-}
 func (g *desktopContactsGateway) TenantName(ctx context.Context) (string, error) {
 	client, _, err := g.active()
 	if err != nil {
