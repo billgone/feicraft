@@ -23,7 +23,7 @@ func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
 		escaped := back.OverlayShortcut(0, ui.KeyEscape)
 		// 面板容器（AttachTo composer 上方：面板底对齐 composer 顶）。
 		panel := ui.Column(c).Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
-			Label("表情选择器").AttachTo(a.emojiAnchor, ui.AnchorBottomStart, ui.AnchorTopStart).MarginBottom(8)
+			Label("表情选择器").AttachTo(a.emojiAnchor, ui.AnchorBottom, ui.AnchorTop).MarginBottom(8)
 		panel.Children(func() {
 			ui.Text(c, "选择表情").FontSize(FontAux).TextColor(pal(c).TextMuted)
 			ui.Row(c).Wrap().Gap(4).Children(func() {
