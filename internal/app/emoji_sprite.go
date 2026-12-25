@@ -43,6 +43,12 @@ var (
 	emojiAtlas     *emojiSpriteAtlas
 )
 
+// init 后台预加载雪碧图（避免 UI 渲染线程首次调用时同步解码 710KB PNG 卡
+// 顿；embed.FS 资源嵌入 binary，启动时后台 goroutine 预热）。
+func init() {
+	go func() { emojiAtlasOnce.Do(func() { emojiAtlas = loadEmojiAtlas() }) }()
+}
+
 // findEmojiResourceDir 动态探测官方客户端表情资源目录（最新版本）。
 func findEmojiResourceDir() string {
 	base := filepath.Join(os.Getenv("LOCALAPPDATA"), "Feishu")
