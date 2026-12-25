@@ -61,7 +61,13 @@ func emojiPanelNames() []string {
 		}
 	}
 	sort.Strings(rest)
-	return append(out, rest...)
+	// 面板高度适配（官方紧凑面板约 6 行）：常用优先 16 + 其余前 32，
+	// 避免全量表情导致面板顶到屏幕顶（真机实证）。
+	all := append(out, rest...)
+	if len(all) > 48 {
+		all = all[:48]
+	}
+	return all
 }
 
 // emojiPanelItem 渲染面板中的一枚表情（官方雪碧图子图 24x24 DIP，点击插入
