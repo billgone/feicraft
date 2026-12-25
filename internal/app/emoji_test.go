@@ -1,6 +1,11 @@
 package app
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // 迭代 023：表情占位渲染——常用占位替换为 Unicode emoji，未收录占位保留
 // 原文本（禁静默兜底：不认识的占位原样可见）。
@@ -20,5 +25,28 @@ func TestReplaceEmojiPlaceholders(t *testing.T) {
 		if got := replaceEmojiPlaceholders(in); got != want {
 			t.Errorf("replaceEmojiPlaceholders(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestEmojiRenderUnknownPlaceholderTerminates 钉住未知方括号输入的递进性：
+// 未收录占位必须原样显示，且扫描游标不能停在当前 '[' 上形成死循环。
+// 覆盖消息正文与 composer 富文本显示层两条同构解析路径。
+func TestEmojiRenderUnknownPlaceholderTerminates(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		render func(*ui.Context)
+	}{
+		{name: "消息正文", render: func(c *ui.Context) { renderBodyWithEmoji(c, "前缀[未收录表情xyz]后缀") }},
+		{name: "输入框", render: func(c *ui.Context) { renderComposerInput(c, "前缀[未收录表情xyz]后缀") }},
+		{name: "单边括号", render: func(c *ui.Context) { renderBodyWithEmoji(c, "单边[括号") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := ui.NewTesterWith(tc.render, 320, 100, ui.TesterOptions{})
+			tester.Frame()
+			visible := strings.Join(tester.Texts(), "")
+			if !strings.Contains(visible, "前缀[未收录表情xyz]后缀") && !strings.Contains(visible, "单边[括号") {
+				t.Fatalf("未知占位未原样显示: %v", tester.Texts())
+			}
+		})
 	}
 }

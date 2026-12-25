@@ -64,22 +64,45 @@ func replaceEmojiPlaceholders(text string) string {
 	return b.String()
 }
 
-// renderBodyWithOK 渲染正文并把 [OK] 占位用 ReactionOK 橙色艺术字显示为
-// "OK"（官方 OK 同款样式），其余文本按 TextPrimary 正常色渲染。
-func renderBodyWithOK(c *ui.Context, text string) {
-	if !strings.Contains(text, "[OK]") {
+// renderBodyWithEmoji 渲染正文表情：官方艺术字优先（雪碧图子图 24x24 DIP），
+// 未收录的占位回退 Unicode emoji 字符（系统字体），未收录且无映射保留原文本。
+// 官方表情是定制小黄脸图片（官方艺术字），用户要求全部使用官方艺术字。
+func renderBodyWithEmoji(c *ui.Context, text string) {
+	if !strings.Contains(text, "[") {
 		ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 		return
 	}
-	ui.Row(c).Wrap().Gap(0).Children(func() {
-		parts := strings.Split(text, "[OK]")
-		for i, segment := range parts {
+	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
+		for i := 0; i < len(text); {
+			if text[i] == '[' {
+				if j := strings.IndexByte(text[i:], ']'); j > 1 {
+					name := text[i+1 : i+j]
+					if src := emojiSpriteSource(name); src != nil {
+						// 官方艺术字：雪碧图子图 24x24 DIP（96x96 源区缩放）。
+						ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
+						i += j + 1
+						continue
+					}
+					if emoji, ok := emojiPlaceholders[name]; ok {
+						ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+						i += j + 1
+						continue
+					}
+				}
+			}
+			// 普通文本段（到下一个 [ 或末尾）。当前位置本身可能就是未识别
+			// 的 '['，必须从 i+1 查找，否则 next=0 会让渲染帧死循环。
+			next := strings.IndexByte(text[i+1:], '[')
+			if next < 0 {
+				next = len(text) - i
+			} else {
+				next++
+			}
+			segment := text[i : i+next]
 			if segment != "" {
 				ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 			}
-			if i < len(parts)-1 {
-				ui.Text(c, "OK").FontSize(FontBody).FontWeight(700).TextColor(pal(c).ReactionOK)
-			}
+			i += next
 		}
 	})
 }

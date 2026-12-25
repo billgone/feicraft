@@ -336,15 +336,17 @@ func TestForwardTargetHoverAndSelectedLayer(t *testing.T) {
 	}
 }
 
-// TestComposerSendHoverAndDisabled 验证可用发送钮 hover，禁用发送钮与置灰
-// 占位图标无 hover。
+// TestComposerSendHoverAndDisabled 验证可用发送钮与表情按钮 hover，禁用发送钮
+// 与其余置灰占位图标无 hover。表情自 iter-023 起是已接线的可用功能，不再
+// 属于禁用占位。
 func TestComposerSendHoverAndDisabled(t *testing.T) {
 	a := &App{}
 	state := nativeState{draft: "你好", hasChat: true, connected: true}
 	tester := newHoverSurfaceTester(func(c *ui.Context) { a.viewComposer(c, state) }, darkUITheme)
 	tester.Frame()
 	assertHoverSurface(t, tester, darkPalette, "发送", darkPalette.BgComposer)
-	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "表情")
+	assertHoverSurface(t, tester, darkPalette, "表情", darkPalette.BgComposer)
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "提及")
 
 	state.draft = ""
 	tester.Frame()

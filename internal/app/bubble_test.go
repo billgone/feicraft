@@ -113,6 +113,59 @@ func TestMessageListBubbleLayout(t *testing.T) {
 	}
 }
 
+// TestMessageListReadCheckBottomAligned 钉住官方已读符号位置（2026-12-25
+// 当前官方窗口复测）：绿色细圆圈单勾在自己气泡左下外侧，而不是跟随头像
+// 顶部对齐。用三行文本放大顶部/底部差异，直接检查绿色像素的纵向位置。
+func TestMessageListReadCheckBottomAligned(t *testing.T) {
+	text := "第一行\n第二行\n第三行"
+	messages := []coremodel.Message{{
+		ID: "om_self_bottom", ChatID: "oc_1", SenderID: "ou_me", Text: text,
+		ChatType: coremodel.ChatTypeP2P, Position: 1, CreatedAt: bubbleNow,
+	}}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me", Now: func() time.Time { return bubbleNow }}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 360,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.SetDark(true)
+	tester.Frame()
+	rect, ok := tester.Find(text)
+	if !ok {
+		t.Fatalf("自己多行消息未渲染: %v", tester.Texts())
+	}
+	minY, maxY, count := readCheckYBounds(tester.Image(), rect)
+	if count < 3 {
+		t.Fatalf("已读绿勾像素不足: %d", count)
+	}
+	bottom := rect.Y + rect.H
+	if maxY < bottom-18 || minY > bottom+8 {
+		t.Fatalf("已读绿勾未在气泡左下外侧：绿色 y=[%.1f,%.1f]，正文 bottom=%.1f", minY, maxY, bottom)
+	}
+}
+
+// readCheckYBounds 返回自己气泡左侧 ReadCheck 色像素的纵向范围。
+func readCheckYBounds(img *image.RGBA, near ui.Rect) (float32, float32, int) {
+	if img == nil {
+		return 0, 0, 0
+	}
+	const tol = 28
+	x0 := max(0, int(near.X)-48)
+	x1 := min(img.Bounds().Dx(), int(near.X)+4)
+	y0 := max(0, int(near.Y)-20)
+	y1 := min(img.Bounds().Dy(), int(near.Y+near.H)+20)
+	minY, maxY, count := y1, y0-1, 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := img.PixOffset(x, y)
+			r, g, b := int(img.Pix[i]), int(img.Pix[i+1]), int(img.Pix[i+2])
+			if r >= 0x1F-tol && r <= 0x1F+tol && g >= 0xA1-tol && g <= 0xA1+tol && b >= 0x8F-tol && b <= 0x8F+tol {
+				count++
+				minY = min(minY, y)
+				maxY = max(maxY, y)
+			}
+		}
+	}
+	return float32(minY), float32(maxY), count
+}
+
 // countReadCheckPixels 统计自己消息气泡左侧区域内接近 ReadCheck 色
 // （#1FA18F）的像素数。已读图标无文字标签，文本断言不可见，只能按像素
 // 验证其确实渲染；区域取气泡文本左邻（图标位于气泡列左、底对齐）。

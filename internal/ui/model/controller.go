@@ -342,6 +342,9 @@ type Controller struct {
 	muteAtAllBusy        map[string]bool
 	reactionUpdateMu     sync.Mutex
 	selfReactionVersions map[string]int64
+	// emojiKeys 是 UI 注入的默认表情占位名→官方 EMOTION key 映射。
+	// 控制器不依赖 app 的雪碧图资源，避免 model→app 反向依赖。
+	emojiKeys map[string]string
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -2964,6 +2967,30 @@ func (c *Controller) SetDraft(text string) error {
 	return nil
 }
 
+// SetEmojiKeyMap 注入默认表情占位名→官方 EMOTION key 映射。输入 map 会被
+// 复制，调用方后续修改不会影响发送；空 map 表示不支持默认表情元素。
+func (c *Controller) SetEmojiKeyMap(keys map[string]string) {
+	cloned := make(map[string]string, len(keys))
+	for placeholder, key := range keys {
+		if placeholder != "" && key != "" {
+			cloned[placeholder] = key
+		}
+	}
+	c.mu.Lock()
+	c.emojiKeys = cloned
+	c.mu.Unlock()
+}
+
+// containsEmojiPlaceholder 判断草稿是否含已收录的 [默认表情占位]。
+func containsEmojiPlaceholder(text string, keys map[string]string) bool {
+	for placeholder := range keys {
+		if strings.Contains(text, "["+placeholder+"]") {
+			return true
+		}
+	}
+	return false
+}
+
 // Send transmits the trimmed draft to the active P2P conversation.
 func (c *Controller) Send(ctx context.Context) error {
 	c.mu.Lock()
@@ -2972,6 +2999,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	accountID, generation := c.accountID, c.generation
 	text := strings.TrimSpace(c.state.Draft)
 	reply := c.state.ActiveReply
+	emojiKeys := c.emojiKeys
 	connected := client != nil && client.State() == coremodel.Connected && chatID != ""
 	c.mu.Unlock()
 	if !connected {
@@ -2980,8 +3008,12 @@ func (c *Controller) Send(ctx context.Context) error {
 	if text == "" {
 		return errors.New("message text is required")
 	}
-	if reply != nil {
+	hasEmoji := containsEmojiPlaceholder(text, emojiKeys)
+	if reply != nil || hasEmoji {
 		if _, capable := client.(SendTextWithOptionsClient); !capable {
+			if hasEmoji {
+				return errors.New("当前客户端不支持默认表情消息")
+			}
 			return errors.New("当前客户端不支持引用回复")
 		}
 	}
@@ -2996,10 +3028,14 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.changed()
 	var confirmedID string
 	var err error
-	if reply != nil {
-		confirmedID, err = client.(SendTextWithOptionsClient).SendTextWithOptions(ctx, chatID, text, feishu.SendTextOptions{
-			Quote: true, RootID: reply.MessageID, ParentID: reply.MessageID,
-		})
+	if reply != nil || hasEmoji {
+		opts := feishu.SendTextOptions{EmojiKeys: emojiKeys}
+		if reply != nil {
+			opts.Quote = true
+			opts.RootID = reply.MessageID
+			opts.ParentID = reply.MessageID
+		}
+		confirmedID, err = client.(SendTextWithOptionsClient).SendTextWithOptions(ctx, chatID, text, opts)
 	} else {
 		confirmedID, err = client.SendText(ctx, chatID, text)
 	}

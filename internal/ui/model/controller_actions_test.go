@@ -390,6 +390,34 @@ func TestForwardMessageValidationSuccessFailureAndSingleFlight(t *testing.T) {
 	}
 }
 
+// TestSendEmojiUsesRichTextAndClearsDraft 钉住真机缺陷：选择默认表情后发送
+// 必须走支持 EMOTION 的 SendTextWithOptions，并在服务端确认且本地落库成功后
+// 清空草稿；不能只把占位文本交给旧 SendText，也不能误走 STICKER。
+func TestSendEmojiUsesRichTextAndClearsDraft(t *testing.T) {
+	chat := newReactionChat()
+	c := reactionController(t, chat, knownMessage())
+	c.SetEmojiKeyMap(map[string]string{"泪奔": "TEARS", "OK": "OK"})
+	if err := c.SetDraft("[泪奔]"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if chat.quoteCalls != 1 {
+		t.Fatalf("表情富文本发送调用 = %d，应为 1（旧 SendText 不应被调用）", chat.quoteCalls)
+	}
+	if chat.quoteOptions.EmojiKeys["泪奔"] != "TEARS" {
+		t.Fatalf("表情 key 映射 = %#v", chat.quoteOptions.EmojiKeys)
+	}
+	if got := c.State().Draft; got != "" {
+		t.Fatalf("发送成功后草稿 = %q，应为空", got)
+	}
+	messages := c.ChatMessages("oc_a")
+	if len(messages) == 0 || messages[len(messages)-1].Text != "[泪奔]" {
+		t.Fatalf("本地已确认消息 = %#v", messages)
+	}
+}
+
 func TestReplyBeginCancelAndSend(t *testing.T) {
 	chat := newReactionChat()
 	original := knownMessage()

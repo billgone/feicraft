@@ -81,7 +81,9 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 				if item.name == "表情" {
 					// 表情按钮接线（iter-023）：点击弹出表情选择器面板。
 					emojiBtn := ui.ButtonBase(c).Size(28, 28).Label("表情").Radius(6).Center().Shrink(0)
-					applyHoverBackground(c, emojiBtn, pal(c).HoverFill, true)
+					// 常态透明，hover 才显示 HoverFill；误把 HoverFill 当 base
+					// 会让按钮永久涂灰（既有截图角标像素测试据此暴露）。
+					applyHoverBackground(c, emojiBtn, ui.Transparent, true)
 					emojiBtn.Children(func() { ui.Icon(c, item.icon).FontSize(18).TextColor(pal(c).TextSecondary) })
 					if emojiBtn.Clicked() {
 						a.emojiPanelOpen = !a.emojiPanelOpen

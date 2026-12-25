@@ -35,6 +35,7 @@ type emojiSpriteCoord struct {
 type emojiSpriteAtlas struct {
 	image  image.Image
 	coords map[string]emojiSpriteCoord // 占位名（zh-CN，如"笑哭"）→ 裁剪区
+	keys   map[string]string           // 占位名（zh-CN）→ 官方 EMOTION key（如"泪奔"→TEARS）
 }
 
 // emojiAtlas 包初始化时同步加载一次雪碧图（启动时执行，非 UI 渲染帧），
@@ -112,8 +113,10 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 			}
 		}
 	}
-	// 占位名（zh-CN）→裁剪区。
+	// 占位名（zh-CN）→裁剪区与官方 EMOTION key。显示与发送共用同一份
+	// i18n 映射，避免 UI 选了 [泪奔] 而协议层却猜成别的 key。
 	coords := map[string]emojiSpriteCoord{}
+	keys := map[string]string{}
 	for key, names := range i18n {
 		name := names["zh-CN"]
 		if name == "" {
@@ -121,6 +124,7 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 		}
 		if c, ok := coordByKey[key]; ok {
 			coords[name] = c
+			keys[name] = key
 		}
 	}
 	imgFile, err := emojiAssets.Open("assets/emoji/sprite-min.png")
@@ -132,7 +136,20 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 	if err != nil {
 		return nil
 	}
-	return &emojiSpriteAtlas{image: img, coords: coords}
+	return &emojiSpriteAtlas{image: img, coords: coords, keys: keys}
+}
+
+// emojiSpriteKeyMap 返回占位名→官方 EMOTION key 的独立副本，供控制器构造
+// 默认表情富文本。只返回有官方雪碧图坐标的表情，保证面板可见与可发送一致。
+func emojiSpriteKeyMap() map[string]string {
+	if emojiAtlas == nil {
+		return nil
+	}
+	keys := make(map[string]string, len(emojiAtlas.keys))
+	for placeholder, key := range emojiAtlas.keys {
+		keys[placeholder] = key
+	}
+	return keys
 }
 
 // emojiSpriteSource 返回占位名对应的雪碧图子图 ImageSource（裁剪 96x96

@@ -292,6 +292,9 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	}
 	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))
 	a.login = controller.Login
+	// 默认表情的显示与发送共用官方 i18n key 映射（iter-023）：
+	// 控制器据此把 [占位] 编成 TEXT 富文本中的 EMOTION 元素。
+	controller.SetEmojiKeyMap(emojiSpriteKeyMap())
 	a.refresh(controller.State())
 	controller.SetChangeListener(a.refresh)
 	return a, nil

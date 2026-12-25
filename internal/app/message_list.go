@@ -643,7 +643,9 @@ func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Messa
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Justify(ui.End).Children(func() {
 		if message.Kind != coremodel.MessageKindFile {
 			icon, color := s.selfCheckGlyph(c, message)
-			ui.Icon(c, icon).FontSize(14).TextColor(color)
+			// 官方已读/未读标记在自己气泡左下外侧；仅图标底对齐，
+			// 行整体仍顶部对齐以保持右侧头像与气泡顶齐平。
+			ui.Icon(c, icon).FontSize(14).TextColor(color).AlignSelf(ui.End)
 		}
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			bubble = s.bubbleBody(c, message, true, key)
@@ -718,9 +720,8 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 	text := message.Text
 	if len(message.Mentions) == 0 {
 		if !strings.Contains(text, "```") {
-			// OK 占位用 ReactionOK 橙色艺术字（官方 OK 同款样式，不走 Unicode
-			// 👌）；其余文本中的表情占位已由 messageListBody 替换为 Unicode。
-			renderBodyWithOK(c, messageListBody(message))
+			// 官方艺术字表情（雪碧图子图）渲染；未收录占位回退 Unicode/原文本。
+			renderBodyWithEmoji(c, text)
 			return
 		}
 		for _, segment := range splitFenceSegments(text) {

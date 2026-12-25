@@ -187,6 +187,59 @@ func TestSendTextWithOptionsReplyQuoteAndMentions(t *testing.T) {
 	}
 }
 
+// TestSendTextWithOptionsEmojiElements 钉住默认表情发送协议（iter-023 真机
+// 缺陷：只发 [泪奔] 后消息为空）：默认表情仍是 Message_TEXT，但正文中每个
+// 已收录占位必须拆成 RichTextElement_EMOTION(10)，property 为
+// EmotionProperty{key: 官方 key}；普通段继续用 TEXT，未知占位原样保留。
+// 不得误走 Message_STICKER（那是图片贴纸消息，不是默认小黄脸）。
+func TestSendTextWithOptionsEmojiElements(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{command: proto.CommandPutMessage, validate: func(t *testing.T, payload []byte) {
+		request := actionPutRequest(t, payload)
+		if request.GetType() != pbentities.Message_TEXT {
+			t.Fatalf("默认表情消息类型 = %v，应为 TEXT（不是 STICKER）", request.GetType())
+		}
+		rich := request.GetContent().GetRichText()
+		if rich.GetInnerText() != "看[泪奔]与[OK][未收录]" {
+			t.Fatalf("inner_text = %q", rich.GetInnerText())
+		}
+		if len(rich.GetElementIds()) != 5 {
+			t.Fatalf("element_ids = %v，应为 TEXT/EMOTION/TEXT/EMOTION/TEXT 五段", rich.GetElementIds())
+		}
+		wantTags := []pbentities.RichTextElement_Tag{
+			pbentities.RichTextElement_TEXT, pbentities.RichTextElement_EMOTION,
+			pbentities.RichTextElement_TEXT, pbentities.RichTextElement_EMOTION,
+			pbentities.RichTextElement_TEXT,
+		}
+		wantKeys := []string{"", "TEARS", "", "OK", ""}
+		for i, id := range rich.GetElementIds() {
+			element := rich.GetElements().GetDictionary()[id]
+			if element.GetTag() != wantTags[i] {
+				t.Errorf("第 %d 段 tag = %v，期望 %v", i, element.GetTag(), wantTags[i])
+			}
+			if wantKeys[i] == "" {
+				continue
+			}
+			var property pbentities.RichTextElement_EmotionProperty
+			if err := goproto.Unmarshal(element.GetProperty(), &property); err != nil {
+				t.Fatalf("第 %d 段 EmotionProperty 解码失败: %v", i, err)
+			}
+			if property.GetKey() != wantKeys[i] {
+				t.Errorf("第 %d 段 emotion key = %q，期望 %q", i, property.GetKey(), wantKeys[i])
+			}
+		}
+		// 真机网关可不回显请求命令（command=1 而非 cmd=5），统一 gatewayProto
+		// 以 status 判定成败；旧 SendText 的强制命令回显校验曾在此误报失败。
+	}}}, []actionReply{{command: 1, message: &pbmessages.PutMessageResponse{
+		Message: &pbentities.Message{Id: goproto.String("om_emoji")},
+	}}})
+	id, err := client.SendTextWithOptions(context.Background(), "oc_chat", "看[泪奔]与[OK][未收录]", SendTextOptions{
+		EmojiKeys: map[string]string{"泪奔": "TEARS", "OK": "OK"},
+	})
+	if err != nil || id != "om_emoji" {
+		t.Fatalf("发送默认表情 id = %q, err = %v", id, err)
+	}
+}
+
 func TestSendTextWithOptionsMarkdownPostTree(t *testing.T) {
 	client := actionGateway(t, []actionExchange{{command: proto.CommandPutMessage, validate: func(t *testing.T, payload []byte) {
 		request := actionPutRequest(t, payload)

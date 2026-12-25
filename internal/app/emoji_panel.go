@@ -87,7 +87,7 @@ func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
 		return
 	}
 	button := ui.ButtonBase(c).Size(28, 28).Label(name).Radius(4).Center().Shrink(0)
-	applyHoverBackground(c, button, pal(c).HoverFill, true)
+	applyHoverBackground(c, button, ui.Transparent, true)
 	// hover 顺滑放大（官方 hover 表情放大并提示文字）：Animate 进度 0→1
 	// 时 Size 24→32，配合 Tooltip 显示占位名。
 	var target float32
@@ -125,9 +125,13 @@ func renderComposerInput(c *ui.Context, draft string) {
 					}
 				}
 			}
-			next := strings.IndexByte(draft[i:], '[')
+			// 与消息正文解析同理：当前 '[' 未识别时从下一字节继续找，
+			// 保证 next>0，未知占位原样显示且不死循环。
+			next := strings.IndexByte(draft[i+1:], '[')
 			if next < 0 {
 				next = len(draft) - i
+			} else {
+				next++
 			}
 			segment := draft[i : i+next]
 			if segment != "" {

@@ -37,9 +37,11 @@ const (
 	defaultUploadFileType           = pbpan.CompleteFileUploadRequest_FILE
 )
 
-// SendTextOptions 控制引用/话题回复、@ 提及与 markdown POST 发送。
+// SendTextOptions 控制引用/话题回复、@ 提及、默认表情与 markdown POST 发送。
 // Quote 为引用回复：rootId/parentId 指向原消息且不设置 isReplyInThread。
 // ReplyInThread 可显式覆盖普通群与话题群的默认回复行为。
+// EmojiKeys 是默认表情占位名（不带方括号）到官方 EMOTION key 的映射；
+// 仅命中映射的 [占位] 拆成 EMOTION 元素，其余文本原样保留。
 type SendTextOptions struct {
 	RootID             string
 	ParentID           string
@@ -48,6 +50,7 @@ type SendTextOptions struct {
 	Markdown           bool
 	IsThreadGroupTopic bool
 	ReplyInThread      *bool
+	EmojiKeys          map[string]string
 }
 
 // HistoryPage 保存按 position 升序排列的生成消息实体与分页元数据。
@@ -104,7 +107,7 @@ func (c *Client) SendTextWithOptions(ctx context.Context, chatID, text string, o
 		if idErr != nil {
 			return "", idErr
 		}
-		rich, err = plainRichText(text, elementID, opts.AtUserIDs)
+		rich, err = plainRichText(text, elementID, opts.AtUserIDs, opts.EmojiKeys)
 	}
 	if err != nil {
 		return "", err
@@ -571,19 +574,64 @@ func cleanUploadFileName(name string) string {
 	return strings.TrimSpace(path.Base(strings.ReplaceAll(name, "\\", "/")))
 }
 
-func plainRichText(text, elementID string, atUserIDs []int64) (*pbentities.RichText, error) {
+func plainRichText(text, elementID string, atUserIDs []int64, emojiKeys map[string]string) (*pbentities.RichText, error) {
 	rich := &pbentities.RichText{
-		ElementIds: []string{elementID}, InnerText: goproto.String(text),
-		Elements: &pbentities.RichTextElements{Dictionary: map[string]*pbentities.RichTextElement{}},
+		InnerText: goproto.String(text),
+		Elements:  &pbentities.RichTextElements{Dictionary: map[string]*pbentities.RichTextElement{}},
 	}
-	property, err := goproto.Marshal(&pbentities.RichTextElement_TextProperty{Content: goproto.String(text)})
-	if err != nil {
-		return nil, err
+	// 官方默认表情不是 STICKER 图片贴纸，而是 TEXT 富文本中的 EMOTION(10)
+	// 元素。把已收录的 [占位] 拆成 EMOTION，普通文本（包括未收录方括号）
+	// 仍按 TextProperty 原样发送；inner_text 始终保留完整草稿。
+	type inlinePart struct {
+		text       string
+		emotionKey string
 	}
-	rich.Elements.Dictionary[elementID] = &pbentities.RichTextElement{
-		Tag: pbentities.RichTextElement_TEXT.Enum(), Property: property,
+	parts := make([]inlinePart, 0, 1)
+	start := 0
+	for i := 0; i < len(text); {
+		if text[i] == '[' {
+			if j := strings.IndexByte(text[i:], ']'); j > 1 {
+				if key := emojiKeys[text[i+1:i+j]]; key != "" {
+					if i > start {
+						parts = append(parts, inlinePart{text: text[start:i]})
+					}
+					parts = append(parts, inlinePart{emotionKey: key})
+					i += j + 1
+					start = i
+					continue
+				}
+			}
+		}
+		i++
 	}
-	for index, userID := range atUserIDs {
+	if start < len(text) || len(parts) == 0 {
+		parts = append(parts, inlinePart{text: text[start:]})
+	}
+	for index, part := range parts {
+		id := elementID
+		if index > 0 {
+			var err error
+			id, err = randomID(10)
+			if err != nil {
+				return nil, err
+			}
+		}
+		element := &pbentities.RichTextElement{}
+		var err error
+		if part.emotionKey != "" {
+			element.Tag = pbentities.RichTextElement_EMOTION.Enum()
+			element.Property, err = goproto.Marshal(&pbentities.RichTextElement_EmotionProperty{Key: goproto.String(part.emotionKey)})
+		} else {
+			element.Tag = pbentities.RichTextElement_TEXT.Enum()
+			element.Property, err = goproto.Marshal(&pbentities.RichTextElement_TextProperty{Content: goproto.String(part.text)})
+		}
+		if err != nil {
+			return nil, err
+		}
+		rich.ElementIds = append(rich.ElementIds, id)
+		rich.Elements.Dictionary[id] = element
+	}
+	for _, userID := range atUserIDs {
 		if userID <= 0 {
 			return nil, errors.New("mention user IDs must be positive")
 		}
@@ -600,7 +648,6 @@ func plainRichText(text, elementID string, atUserIDs []int64) (*pbentities.RichT
 		rich.ElementIds = append(rich.ElementIds, atID)
 		rich.AtIds = append(rich.AtIds, atID)
 		rich.Elements.Dictionary[atID] = &pbentities.RichTextElement{Tag: pbentities.RichTextElement_AT.Enum(), Property: property}
-		_ = index
 	}
 	return rich, nil
 }

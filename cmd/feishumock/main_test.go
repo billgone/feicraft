@@ -62,6 +62,9 @@ func TestRunStartsAndWritesProfile(t *testing.T) {
 // run() 错误分支：replay 缺 cassette、record 缺 capture 目录均启动失败。
 func TestRunModeErrorBranches(t *testing.T) {
 	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--not-a-flag"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("非法命令行参数应退出 2，实际 %d", code)
+	}
 	if code := run([]string{"--state-dir", t.TempDir(), "--mode", "replay"}, &stdout, &stderr); code != 1 {
 		t.Fatalf("replay 缺 cassette 应退出 1，实际 %d stderr=%s", code, stderr.String())
 	}
@@ -70,6 +73,22 @@ func TestRunModeErrorBranches(t *testing.T) {
 	}
 	if code := run([]string{"--state-dir", t.TempDir(), "--mode", "unknown"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("未知模式必须显式拒绝（退出 2），实际 %d", code)
+	}
+}
+
+// run() Profile 落盘失败：state-dir 指向普通文件时，启动成功的 Mock 必须
+// 被关闭并返回 1，不得继续打印成功横幅（纯本地 Mock，不连接真实服务器）。
+func TestRunProfileWriteFailure(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "state-file")
+	if err := os.WriteFile(stateFile, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--state-dir", stateFile}, &stdout, &stderr); code != 1 {
+		t.Fatalf("Profile 写入失败应退出 1，实际 %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "写 Profile 失败") || strings.Contains(stdout.String(), "feishumock 已启动") {
+		t.Fatalf("失败反馈不明确: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
 
@@ -83,6 +102,7 @@ func TestMockOptionsMapping(t *testing.T) {
 		t.Fatalf("stateDir 未绝对化: %s", options.stateDir)
 	}
 	cases := []struct{ mode, capture, replay string }{
+		{"", "", ""},
 		{"offline", "", ""},
 		{"record", "cap", ""},
 		{"passthrough", "", ""},
@@ -92,6 +112,10 @@ func TestMockOptionsMapping(t *testing.T) {
 		options := &runOptions{stateDir: t.TempDir(), mode: tc.mode, capture: tc.capture, replayDir: tc.replay}
 		opts := options.mockOptions()
 		switch tc.mode {
+		case "", "offline":
+			if opts.Mode != feishumock.ModeOffline {
+				t.Fatalf("offline 映射错误: %+v", opts)
+			}
 		case "record":
 			if opts.Mode != feishumock.ModeRecord || opts.CaptureDir != "cap" {
 				t.Fatalf("record 映射错误: %+v", opts)
