@@ -233,14 +233,19 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 			loaded, loadErr, source = false, row.err, nil
 		}
 	}
-	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Height(height).FillWidth().Background(c.Theme().SurfaceHover).Radius(6)
+	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Height(height).FillWidth().
+		Background(c.Theme().SurfaceHover).Radius(6).Clip()
 	if element.InViewMargin(240) {
 		m.load(c, message, row)
 	}
-	if source != nil {
-		// 默认 Contain 适配：框高即派生高，位图按纵横比完整显示不裁切。
-		ui.Image(c, source).Size(imageDisplayWidth, height)
-	}
+	// Image 必须作为按钮子元素绘制（mentionChip 同构）：写成兄弟节点会脱离
+	// 布局流错位绘制（真机电梯图纯灰空框、headless 探针复现）。Contain 完整
+	// 显示不裁切，Fill 填满按钮框（行高已按纵横比派生）。
+	element.Children(func() {
+		if source != nil {
+			ui.Image(c, source).Fit(ui.Contain).Fill()
+		}
+	})
 	if element.Clicked() {
 		if !loaded && loadErr != nil {
 			m.load(c, message, row)
