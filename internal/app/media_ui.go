@@ -193,6 +193,12 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowSt
 	row.mu.Unlock()
 	go func() {
 		entry, downloadErr := m.store.Download(m.ctx, metadata)
+		if downloadErr != nil {
+			// 媒体下载失败必须留 Error 日志（AGENTS.md 第 19 条）：UI 灰框
+			// 是可见错误态，但根因（网络/凭据/解密）只有日志可查。
+			appLogger.Error("媒体下载失败", "message_id", message.ID, "key", metadata.Key,
+				"err", downloadErr.Error())
+		}
 		row.mu.Lock()
 		row.loading, row.loaded, row.entry, row.err = false, downloadErr == nil, entry, downloadErr
 		row.mu.Unlock()
