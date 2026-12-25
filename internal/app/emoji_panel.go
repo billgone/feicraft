@@ -1,0 +1,85 @@
+package app
+
+// 迭代 023：表情选择器面板（点击 composer 表情按钮弹出官方表情网格，点击
+// 插入到输入框）。官方表情面板形态：最常使用/默认表情网格；本实现显示
+// 官方默认表情集（雪碧图子图 24x24 DIP），点击插入 [xxx] 占位到输入框。
+
+import (
+	"sort"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// viewEmojiPanel 渲染表情选择器 Overlay：全屏透明背景层（点击卡外/Esc 关闭，
+// 复用资料卡关闭模式）+ 面板（AttachTo composer 上方）。面板内含官方默认
+// 表情网格（Row.Wrap 每行 8 个），点击插入 [xxx] 占位到输入框。
+func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
+	if !a.emojiPanelOpen {
+		return
+	}
+	ui.Overlay(c, func() {
+		// 全屏透明背景层（Modal 吸收卡外点击；ButtonBase 无外观可点击）。
+		back := ui.ButtonBase(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().Label("表情面板背景").Shrink(0)
+		escaped := back.OverlayShortcut(0, ui.KeyEscape)
+		// 面板容器（AttachTo composer 上方：面板底对齐 composer 顶）。
+		panel := ui.Column(c).Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
+			Label("表情选择器").AttachTo(a.emojiAnchor, ui.AnchorBottomStart, ui.AnchorTopStart).MarginBottom(8)
+		panel.Children(func() {
+			ui.Text(c, "选择表情").FontSize(FontAux).TextColor(pal(c).TextMuted)
+			ui.Row(c).Wrap().Gap(4).Children(func() {
+				for _, name := range emojiPanelNames() {
+					a.emojiPanelItem(c, state, name)
+				}
+			})
+		})
+		if escaped || back.Clicked() {
+			a.emojiPanelOpen = false
+			c.Invalidate()
+		}
+	})
+}
+
+// emojiPanelNames 返回面板显示的占位名列表（常用优先 + 其余按拼音序）。
+func emojiPanelNames() []string {
+	if emojiAtlas == nil {
+		return nil
+	}
+	// 常用优先（官方"最常使用"近似）：OK/笑哭/微笑/点赞/玫瑰/爱心等。
+	preferred := []string{"OK", "笑哭", "微笑", "赞", "玫瑰", "爱心", "呲牙", "大笑", "偷笑", "调皮", "可爱", "加油", "胜利", "握手", "抱拳", "谢谢"}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(emojiAtlas.coords))
+	for _, name := range preferred {
+		if _, ok := emojiAtlas.coords[name]; ok && !seen[name] {
+			out = append(out, name)
+			seen[name] = true
+		}
+	}
+	rest := make([]string, 0, len(emojiAtlas.coords))
+	for name := range emojiAtlas.coords {
+		if !seen[name] {
+			rest = append(rest, name)
+		}
+	}
+	sort.Strings(rest)
+	return append(out, rest...)
+}
+
+// emojiPanelItem 渲染面板中的一枚表情（官方雪碧图子图 24x24 DIP，点击插入
+// [name] 占位到输入框）。
+func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
+	src := emojiSpriteSource(name)
+	if src == nil {
+		return
+	}
+	button := ui.ButtonBase(c).Size(28, 28).Label(name).Radius(4).Center().Shrink(0)
+	applyHoverBackground(c, button, pal(c).HoverFill, true)
+	button.Children(func() {
+		ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
+	})
+	if button.Clicked() {
+		// 插入表情占位到输入框（[name] 格式，与飞书 TEXT 表情占位一致）。
+		a.controller.SetDraft(state.draft + "[" + name + "]")
+		a.emojiPanelOpen = false
+		c.Invalidate()
+	}
+}

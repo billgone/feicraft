@@ -48,7 +48,8 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 	}
 	draft := state.draft
 	sendable := !state.busy && state.connected && state.hasChat && strings.TrimSpace(draft) != ""
-	ui.Column(c).FillWidth().Shrink(0).Padding(ComposerInset).Children(func() {
+	a.emojiAnchor = ui.Column(c).FillWidth().Shrink(0).Padding(ComposerInset)
+	a.emojiAnchor.Children(func() {
 		// 引用与动作反馈均使用固定高度槽位，进入/取消不改变消息区高度。
 		ui.Row(c).Height(replySlotHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
 			if reply := state.activeReply; reply != nil {
@@ -69,6 +70,17 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			for _, item := range composerIcons {
 				if item.badge {
 					composerIconBadgeButton(c, item.name, item.icon)
+					continue
+				}
+				if item.name == "表情" {
+					// 表情按钮接线（iter-023）：点击弹出表情选择器面板。
+					emojiBtn := ui.ButtonBase(c).Size(28, 28).Label("表情").Radius(6).Center().Shrink(0)
+					applyHoverBackground(c, emojiBtn, pal(c).HoverFill, true)
+					emojiBtn.Children(func() { ui.Icon(c, item.icon).FontSize(18).TextColor(pal(c).TextSecondary) })
+					if emojiBtn.Clicked() {
+						a.emojiPanelOpen = !a.emojiPanelOpen
+						c.Invalidate()
+					}
 					continue
 				}
 				composerIconButton(c, item.name, item.icon)
@@ -93,6 +105,8 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			}
 		})
 	})
+	// 表情选择器面板（iter-023）：点击表情按钮弹出官方表情网格。
+	a.viewEmojiPanel(c, state)
 }
 
 // composerIconButton 渲染 composer 右侧一枚置灰图标占位。

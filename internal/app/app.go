@@ -237,6 +237,11 @@ type App struct {
 	zoomToastLevel float32
 	zoomToastUntil time.Time
 
+	// emojiPanelOpen 是表情选择器面板展开态（iter-023，仅视图线程读写）；
+	// emojiAnchor 是 composer 容器元素（用于面板 AttachTo 锚定）。
+	emojiPanelOpen bool
+	emojiAnchor    ui.Element
+
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；
 	// appearanceDir 同 zoomDir 模式；settingsOpen 是外观面板展开态（仅视图
