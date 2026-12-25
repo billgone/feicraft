@@ -237,10 +237,13 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 	}
 	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Width(width).Height(height).
 		Shrink(0).Radius(6).Clip()
-	// 官方图片卡无底色（图片即卡）：加载完成纯图片显示，灰条（Contain 两侧
-	// 露 SurfaceHover 底色）消除；仅未加载/失败时底色占位（错误态可辨）。
+	// 官方图片卡无底色（图片即卡）：加载完成纯图片显示，显式透明背景
+	// （Contain 两侧灰条根因=ButtonBase 默认背景残留）；仅未加载/失败时
+	// 底色占位（错误态可辨）。
 	if !loaded {
 		element = element.Background(c.Theme().SurfaceHover)
+	} else {
+		element = element.Background(ui.Transparent)
 	}
 	if element.InViewMargin(240) {
 		m.load(c, message, row)
