@@ -236,7 +236,7 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 		}
 	}
 	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Width(width).Height(height).
-		Radius(6).Clip()
+		Shrink(0).Radius(6).Clip()
 	// 官方图片卡无底色（图片即卡）：加载完成纯图片显示，灰条（Contain 两侧
 	// 露 SurfaceHover 底色）消除；仅未加载/失败时底色占位（错误态可辨）。
 	if !loaded {
