@@ -6,6 +6,7 @@ package app
 
 import (
 	"sort"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -31,10 +32,10 @@ func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
 			// 全量表情可滚动（官方全量表情集，不限前 48）：ui.List 按行显示
 			// （每行 8 个），固定高度 400 DIP 可滚动查看全部。
 			names := emojiPanelNames()
-			rows := (len(names) + 7) / 8
+			rows := (len(names) + 8) / 9
 			ui.List(c, &a.emojiList, rows, func(i int) {
-				start := i * 8
-				end := start + 8
+				start := i * 9
+				end := start + 9
 				if end > len(names) {
 					end = len(names)
 				}
@@ -86,9 +87,18 @@ func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
 	}
 	button := ui.ButtonBase(c).Size(28, 28).Label(name).Radius(4).Center().Shrink(0)
 	applyHoverBackground(c, button, pal(c).HoverFill, true)
+	// hover 顺滑放大（官方 hover 表情放大并提示文字）：Animate 进度 0→1
+	// 时 Size 24→32，配合 Tooltip 显示占位名。
+	var target float32
+	if button.Hovered() {
+		target = 1
+	}
+	progress := button.Animate("emoji-hover-"+name, target, 150*time.Millisecond)
+	size := 24 + 8*progress
 	button.Children(func() {
-		ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
+		ui.Image(c, src).Fit(ui.Contain).Size(size, size)
 	})
+	button.Tooltip(name)
 	if button.Clicked() {
 		// 插入表情占位到输入框（[name] 格式，与飞书 TEXT 表情占位一致）。
 		a.controller.SetDraft(state.draft + "[" + name + "]")
