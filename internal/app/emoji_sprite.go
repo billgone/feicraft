@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -38,16 +37,11 @@ type emojiSpriteAtlas struct {
 	coords map[string]emojiSpriteCoord // 占位名（zh-CN，如"笑哭"）→ 裁剪区
 }
 
-var (
-	emojiAtlasOnce sync.Once
-	emojiAtlas     *emojiSpriteAtlas
-)
-
-// init 后台预加载雪碧图（避免 UI 渲染线程首次调用时同步解码 710KB PNG 卡
-// 顿；embed.FS 资源嵌入 binary，启动时后台 goroutine 预热）。
-func init() {
-	go func() { emojiAtlasOnce.Do(func() { emojiAtlas = loadEmojiAtlas() }) }()
-}
+// emojiAtlas 包初始化时同步加载一次雪碧图（启动时执行，非 UI 渲染帧），
+// 之后 UI 渲染只读全局变量——避免 sync.Once 在 UI 渲染线程与预加载 goroutine
+// 竞争导致 UI 卡死（真机 Responding=False 实证）。加载慢只影响启动时间，
+// 不会 UI 帧卡死。
+var emojiAtlas = loadEmojiAtlas()
 
 // findEmojiResourceDir 动态探测官方客户端表情资源目录（最新版本）。
 func findEmojiResourceDir() string {
@@ -144,7 +138,6 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 // emojiSpriteSource 返回占位名对应的雪碧图子图 ImageSource（裁剪 96x96
 // 源区）；占位名不带方括号。未收录返回 nil（调用方保留原文本）。
 func emojiSpriteSource(placeholder string) ui.ImageSource {
-	emojiAtlasOnce.Do(func() { emojiAtlas = loadEmojiAtlas() })
 	if emojiAtlas == nil {
 		return nil
 	}
@@ -164,7 +157,6 @@ func emojiSpriteSource(placeholder string) ui.ImageSource {
 
 // hasEmojiSprite 占位名是否有官方雪碧图（用于决定走官方艺术字还是 Unicode）。
 func hasEmojiSprite(placeholder string) bool {
-	emojiAtlasOnce.Do(func() { emojiAtlas = loadEmojiAtlas() })
 	if emojiAtlas == nil {
 		return false
 	}
