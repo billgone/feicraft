@@ -238,9 +238,11 @@ type App struct {
 	zoomToastUntil time.Time
 
 	// emojiPanelOpen 是表情选择器面板展开态（iter-023，仅视图线程读写）；
-	// emojiAnchor 是 composer 容器元素（用于面板 AttachTo 锚定）。
+	// emojiAnchor 是 composer 容器元素（用于面板 AttachTo 锚定）；
+	// emojiList 是表情网格的虚拟滚动列表状态（全量表情可滚动）。
 	emojiPanelOpen bool
 	emojiAnchor    ui.Element
+	emojiList      ui.ListState
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；

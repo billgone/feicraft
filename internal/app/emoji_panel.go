@@ -23,14 +23,25 @@ func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
 		escaped := back.OverlayShortcut(0, ui.KeyEscape)
 		// 面板容器（AttachTo composer 上方：面板底对齐 composer 顶）。
 		panel := ui.Column(c).Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
-			Label("表情选择器").AttachTo(a.emojiAnchor, ui.AnchorBottom, ui.AnchorTop).MarginBottom(8)
+			Label("表情选择器").AttachTo(a.emojiAnchor, ui.AnchorBottomEnd, ui.AnchorTopEnd).MarginBottom(8)
 		panel.Children(func() {
 			ui.Text(c, "选择表情").FontSize(FontAux).TextColor(pal(c).TextMuted)
-			ui.Row(c).Wrap().Gap(4).Children(func() {
-				for _, name := range emojiPanelNames() {
-					a.emojiPanelItem(c, state, name)
+			// 全量表情可滚动（官方全量表情集，不限前 48）：ui.List 按行显示
+			// （每行 8 个），固定高度 400 DIP 可滚动查看全部。
+			names := emojiPanelNames()
+			rows := (len(names) + 7) / 8
+			ui.List(c, &a.emojiList, rows, func(i int) {
+				start := i * 8
+				end := start + 8
+				if end > len(names) {
+					end = len(names)
 				}
-			})
+				ui.Row(c).Gap(4).Children(func() {
+					for _, name := range names[start:end] {
+						a.emojiPanelItem(c, state, name)
+					}
+				})
+			}).Height(400)
 		})
 		if escaped || back.Clicked() {
 			a.emojiPanelOpen = false
@@ -61,13 +72,7 @@ func emojiPanelNames() []string {
 		}
 	}
 	sort.Strings(rest)
-	// 面板高度适配（官方紧凑面板约 6 行）：常用优先 16 + 其余前 32，
-	// 避免全量表情导致面板顶到屏幕顶（真机实证）。
-	all := append(out, rest...)
-	if len(all) > 48 {
-		all = all[:48]
-	}
-	return all
+	return append(out, rest...)
 }
 
 // emojiPanelItem 渲染面板中的一枚表情（官方雪碧图子图 24x24 DIP，点击插入
