@@ -60,7 +60,13 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			}
 		})
 		ui.Row(c).Height(ComposerHeight).FillWidth().Radius(RadiusComposer).Background(pal(c).BgComposer).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
-			input := ui.TextInputBase(c, &draft).Label("消息输入框").Grow(1).Placeholder(placeholder)
+			input := ui.TextInputBase(c, &draft).Label("消息输入框").Grow(1).Placeholder(placeholder).
+				TextColor(ui.Transparent) // 文本透明：由富文本显示层渲染（表情图+文本混排）
+			// 富文本显示层（iter-023）：把 draft 按 [xxx] 拆分显示文本+表情图，
+			// IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
+			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).IgnoreInput(true).Children(func() {
+				renderComposerInput(c, draft)
+			})
 			if input.Changed() {
 				_ = a.controller.SetDraft(draft)
 			}

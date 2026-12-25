@@ -6,6 +6,7 @@ package app
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -105,4 +106,34 @@ func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
 		a.emojiPanelOpen = false
 		c.Invalidate()
 	}
+}
+
+// renderComposerInput 渲染 composer 输入框的富文本显示层：把 draft 按 [xxx]
+// 拆分，普通段文本显示，占位段显示官方表情图（24x24 DIP）——解决"点击后
+// 表情符号录入输入框却变成了文字"（官方输入框表情显示为图片，非占位文本）。
+// 显示层 IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
+func renderComposerInput(c *ui.Context, draft string) {
+	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
+		for i := 0; i < len(draft); {
+			if draft[i] == '[' {
+				if j := strings.IndexByte(draft[i:], ']'); j > 1 {
+					name := draft[i+1 : i+j]
+					if src := emojiSpriteSource(name); src != nil {
+						ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
+						i += j + 1
+						continue
+					}
+				}
+			}
+			next := strings.IndexByte(draft[i:], '[')
+			if next < 0 {
+				next = len(draft) - i
+			}
+			segment := draft[i : i+next]
+			if segment != "" {
+				ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			}
+			i += next
+		}
+	})
 }
