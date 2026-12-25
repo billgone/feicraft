@@ -2632,7 +2632,10 @@ func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremode
 		// 022 前入库的 IMAGE 消息占位行同理（"[图片]" + 空 Kind）。
 		systemPlaceholder := message.Text == legacySystemPlaceholderText && message.Kind != coremodel.MessageKindSystem
 		imagePlaceholder := message.Text == legacyImagePlaceholderText && message.Kind != coremodel.MessageKindImage
-		if (!strings.Contains(message.Text, "@") || len(message.Mentions) != 0) && !systemPlaceholder && !imagePlaceholder {
+		// 表情贴纸旧占位（迭代 023）：STICKER 旧解码走 default 分支但部分样本
+		// text_summary 为空（position 131 实证），空文本+空 Kind 也是候选。
+		stickerPlaceholder := message.Text == "" && message.Kind == coremodel.MessageKind("")
+		if (!strings.Contains(message.Text, "@") || len(message.Mentions) != 0) && !systemPlaceholder && !imagePlaceholder && !stickerPlaceholder {
 			continue
 		}
 		candidates = append(candidates, message)

@@ -483,6 +483,17 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 			}
 		}
 	}
+	// 表情贴纸（迭代 023）：STICKER 是图片贴纸（StickerContent.key=4），复用
+	// 图片渲染链路（imageCard Contain 紧凑卡）；key 缺失保持既有占位形态。
+	if m.GetType() == pbentities.Message_STICKER {
+		var content pbentities.StickerContent
+		if err := goproto.Unmarshal(m.GetContent(), &content); err == nil {
+			if key := content.GetKey(); key != "" {
+				out.Kind = model.MessageKindImage
+				out.ImageKey = key
+			}
+		}
+	}
 	// 卡片消息（迭代 016 C1）：Kind 驱动三段卡片渲染分支；CardView 从
 	// CardContent 投影。解析失败/内容为空回退 "[卡片]" 占位（既有行为，
 	// Text 已是占位）并经 CardDecodeFailed 上报（AGENTS.md #19）。
