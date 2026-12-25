@@ -239,11 +239,12 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 		m.load(c, message, row)
 	}
 	// Image 必须作为按钮子元素绘制（mentionChip 同构）：写成兄弟节点会脱离
-	// 布局流错位绘制（真机电梯图纯灰空框、headless 探针复现）。Contain 完整
-	// 显示不裁切，Fill 填满按钮框（行高已按纵横比派生）。
+	// 布局流错位绘制（真机电梯图纯灰空框、headless 探针复现）。Cover 填满
+	// 按钮框（官方对照：竖图两侧无底色竖边，行高 clamp 时裁上下——官方同款），
+	// 横图行高按原图派生时 Cover 即完整显示。
 	element.Children(func() {
 		if source != nil {
-			ui.Image(c, source).Fit(ui.Contain).Fill()
+			ui.Image(c, source).Fit(ui.Cover).Fill()
 		}
 	})
 	if element.Clicked() {

@@ -55,6 +55,16 @@ func TestImageRowRendersBitmapInsideButtonFrame(t *testing.T) {
 	if light < 400 {
 		t.Fatalf("位图未绘制在按钮框内（中心亮像素=%d）——兄弟节点错位回归", light)
 	}
+	// Cover 填满断言（官方对照：竖图两侧无底色竖边）：按钮框左右边缘列
+	// 也必须是图片像素（金属面亮度 >90），Contain 会留底色竖边（回归钉）。
+	edgeL := ui.Rect{X: banner.X + 2, Y: banner.Y + banner.H/2 - 20, W: 6, H: 40}
+	edgeR := ui.Rect{X: banner.X + banner.W - 8, Y: banner.Y + banner.H/2 - 20, W: 6, H: 40}
+	if n := countPixelsAbove(img, edgeL, 90); n < 120 {
+		t.Fatalf("左缘应铺满图片像素（Cover 无底色竖边）: %d/240", n)
+	}
+	if n := countPixelsAbove(img, edgeR, 90); n < 120 {
+		t.Fatalf("右缘应铺满图片像素（Cover 无底色竖边）: %d/240", n)
+	}
 }
 
 func countPixelsAbove(img *image.RGBA, region ui.Rect, threshold uint8) int {
