@@ -179,6 +179,10 @@ func mediaMetadataFor(message coremodel.Message) (*feishu.MediaMetadata, error) 
 func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowState) {
 	metadata, err := mediaMetadataFor(message)
 	if err != nil || m.store == nil {
+		// 元数据构造失败必须留 Error 日志（AGENTS.md 第 19 条）：UI 灰框
+		// 是可见错误态，缺失字段（如 key 为空）只有日志可查。
+		appLogger.Error("媒体元数据不可用", "message_id", message.ID,
+			"kind", message.Kind, "has_key", message.ImageKey != "", "err", err)
 		row.mu.Lock()
 		row.err = errors.New("媒体信息不可用")
 		row.mu.Unlock()
