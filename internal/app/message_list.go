@@ -718,7 +718,9 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 	text := message.Text
 	if len(message.Mentions) == 0 {
 		if !strings.Contains(text, "```") {
-			ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			// OK 占位用 ReactionOK 橙色艺术字（官方 OK 同款样式，不走 Unicode
+			// 👌）；其余文本中的表情占位已由 messageListBody 替换为 Unicode。
+			renderBodyWithOK(c, messageListBody(message))
 			return
 		}
 		for _, segment := range splitFenceSegments(text) {
@@ -1240,7 +1242,9 @@ func messageListBody(message coremodel.Message) string {
 		return "[卡片]"
 	}
 	if text := strings.TrimSpace(message.Text); text != "" {
-		return text
+		// 表情占位渲染（迭代 023）：飞书 TEXT 消息中表情以 [笑哭] 等占位
+		// 文本表示，替换为 Unicode emoji 字符显示；未收录占位保留原文本。
+		return replaceEmojiPlaceholders(text)
 	}
 	return "[消息]"
 }
