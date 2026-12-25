@@ -55,15 +55,20 @@ func TestImageRowRendersBitmapInsideButtonFrame(t *testing.T) {
 	if light < 400 {
 		t.Fatalf("位图未绘制在按钮框内（中心亮像素=%d）——兄弟节点错位回归", light)
 	}
-	// Cover 填满断言（官方对照：竖图两侧无底色竖边）：按钮框左右边缘列
-	// 也必须是图片像素（金属面亮度 >90），Contain 会留底色竖边（回归钉）。
-	edgeL := ui.Rect{X: banner.X + 2, Y: banner.Y + banner.H/2 - 20, W: 6, H: 40}
-	edgeR := ui.Rect{X: banner.X + banner.W - 8, Y: banner.Y + banner.H/2 - 20, W: 6, H: 40}
-	if n := countPixelsAbove(img, edgeL, 90); n < 120 {
-		t.Fatalf("左缘应铺满图片像素（Cover 无底色竖边）: %d/240", n)
+	// Contain 完整入框断言（官方对照：整图不裁切）：按钮框顶部中央也
+	// 必须是图片像素（电梯图顶部为浅色天花板金属面 >90）——Cover 裁切
+	// 上半时顶部落到深灰天花板阴影（<60），Contain 完整入框时顶部即
+	// 原图顶部浅色。此断言替代原 Cover 左右边缘断言（Cover 已改回 Contain
+	// 完整显示，两侧底色是 Contain 的正常留白）。
+	topCenter := ui.Rect{X: banner.X + banner.W/2 - 15, Y: banner.Y + 2, W: 30, H: 10}
+	if n := countPixelsAbove(img, topCenter, 90); n < 100 {
+		t.Fatalf("顶部中央应为原图顶部浅色像素（Contain 完整入框不裁上半）: %d/300", n)
 	}
-	if n := countPixelsAbove(img, edgeR, 90); n < 120 {
-		t.Fatalf("右缘应铺满图片像素（Cover 无底色竖边）: %d/240", n)
+	// 整图完整入框断言（官方 Contain 完整显示对照）：竖图（9:16）行高应
+	// 按纵横比派生（300 宽 × 16/9 = 533 高 clamp 480），不得因 clamp 上限
+	// 过小而 Cover 裁切上半（用户复验"图片好像被切掉了部分"回归钉）。
+	if banner.H < 320 {
+		t.Fatalf("竖图行高应按纵横比派生（>=320 才容得下完整竖图），实际 %v——clamp 上限回归", banner.H)
 	}
 }
 

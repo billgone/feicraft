@@ -239,12 +239,12 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 		m.load(c, message, row)
 	}
 	// Image 必须作为按钮子元素绘制（mentionChip 同构）：写成兄弟节点会脱离
-	// 布局流错位绘制（真机电梯图纯灰空框、headless 探针复现）。Cover 填满
-	// 按钮框（官方对照：竖图两侧无底色竖边，行高 clamp 时裁上下——官方同款），
-	// 横图行高按原图派生时 Cover 即完整显示。
+	// 布局流错位绘制（真机电梯图纯灰空框、headless 探针复现）。Contain 完整
+	// 显示整张图（官方对照：电梯图原样完整入框不裁切），行高按纵横比派生
+	// （上限放宽到 480，竖图 9:16 也能完整入框），极端长图按 Contain 缩放。
 	element.Children(func() {
 		if source != nil {
-			ui.Image(c, source).Fit(ui.Cover).Fill()
+			ui.Image(c, source).Fit(ui.Contain).Fill()
 		}
 	})
 	if element.Clicked() {
@@ -407,11 +407,14 @@ const (
 	imageDisplayWidth         float32 = 300
 	imageDisplayDefaultHeight float32 = 160
 	imageDisplayMinHeight     float32 = 80
-	imageDisplayMaxHeight     float32 = 320
+	// 上限 480：竖图（9:16 宽高比）完整入框（官方 Contain 完整显示对照），
+	// 原 320 上限会把竖图压扁或 Cover 裁掉上半（用户复验"图片好像被切掉了
+	// 部分"根因）。极端长图按 Contain 缩放，虚拟列表高度可预测。
+	imageDisplayMaxHeight float32 = 480
 )
 
 // imageDisplayHeight 按纵横比派生图片展示高（spec §6）：高 = 展示宽 ÷
-// 宽高比，上限 320、下限 80；宽高比或宽度非法（≤0）回退默认 160。
+// 宽高比，上限 480、下限 80；宽高比或宽度非法（≤0）回退默认 160。
 // 纯函数，UT 锚定各比例与上下限。
 func imageDisplayHeight(aspect, containerWidth float32) float32 {
 	if aspect <= 0 || containerWidth <= 0 {
