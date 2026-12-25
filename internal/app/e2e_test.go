@@ -532,13 +532,19 @@ func pushFrame(sid string, payload []byte) []byte {
 		Command: proto.CommandPush, Payload: payload}, time.Unix(1, 0))
 }
 
-// buildImagePush 构造非文本（IMAGE=5）推送载荷，只做占位不做媒体处理。
-func buildImagePush(id, chatID, sender string, chatType int32) []byte {
+// buildImagePush 构造非文本（IMAGE=5）推送载荷，content 为空时只做占位
+// （既有行为）；非空时按 desc 实证字段编码 ImageContent{imageV2=2
+// {image_key=1}}，驱动迭代 022 的 Kind/ImageKey 投影。
+func buildImagePush(id, chatID, sender string, chatType int32, imageKey string) []byte {
 	message := wireBytes(1, []byte(id))
 	message = append(message, wireVarint(2, proto.MessageImage)...)
 	message = append(message, wireBytes(3, []byte(sender))...)
 	message = append(message, wireVarint(4, 1)...)
-	message = append(message, wireBytes(5, []byte{})...) // 空 content：类型占位
+	content := []byte{}
+	if imageKey != "" {
+		content = wireBytes(2, wireBytes(1, []byte(imageKey)))
+	}
+	message = append(message, wireBytes(5, content)...)
 	message = append(message, wireBytes(10, []byte(chatID))...)
 	message = append(message, wireVarint(46, uint64(chatType))...)
 	entry := wireBytes(1, []byte(id))
@@ -794,7 +800,7 @@ func TestFakeGatewayAnchorsTopicGroupMessages(t *testing.T) {
 // 非文本消息（IMAGE=5）解码为占位文本；不做媒体下载/渲染。
 func TestFakeGatewayShowsImagePlaceholder(t *testing.T) {
 	cfg := gatewayConfig{extraPushes: [][]byte{
-		pushFrame("sid-e2e-image", buildImagePush("om_image", "oc_chat", "ou_peer", proto.ChatP2P)),
+		pushFrame("sid-e2e-image", buildImagePush("om_image", "oc_chat", "ou_peer", proto.ChatP2P, "")),
 	}}
 	_, controller := loginAndConnect(t, cfg)
 	waitState(t, controller, func(s uimodel.State) bool {
@@ -809,6 +815,33 @@ func TestFakeGatewayShowsImagePlaceholder(t *testing.T) {
 	if !found {
 		t.Fatalf("图片消息应解码为占位: %+v", controller.ChatMessages("oc_chat"))
 	}
+}
+
+// 迭代 022：带 imageV2.image_key 的 IMAGE 推送投影 Kind=image + ImageKey，
+// imageCard 渲染分支与 InView 懒加载下载由此驱动（列表预览仍为 "[图片]"
+// 占位形态）。
+func TestFakeGatewayProjectsImageKindAndKey(t *testing.T) {
+	cfg := gatewayConfig{extraPushes: [][]byte{
+		pushFrame("sid-e2e-image-key", buildImagePush("om_image_key", "oc_chat", "ou_peer", proto.ChatP2P, "img_v2_e2e")),
+	}}
+	_, controller := loginAndConnect(t, cfg)
+	waitState(t, controller, func(s uimodel.State) bool {
+		for _, msg := range controller.ChatMessages("oc_chat") {
+			if msg.ID == "om_image_key" {
+				return msg.Kind == model.MessageKindImage && msg.ImageKey == "img_v2_e2e"
+			}
+		}
+		return false
+	})
+	for _, msg := range controller.ChatMessages("oc_chat") {
+		if msg.ID == "om_image_key" {
+			if msg.Text != "[图片]" {
+				t.Fatalf("占位文本应保留: %q", msg.Text)
+			}
+			return
+		}
+	}
+	t.Fatalf("图片消息缺失: %+v", controller.ChatMessages("oc_chat"))
 }
 
 // messages_at_me=9 标记进入消息与会话条目（@我徽标数据源）。

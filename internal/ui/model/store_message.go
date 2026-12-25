@@ -51,15 +51,21 @@ func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
 	})
 }
 
+// storedMessageMediaBytes 序列化媒体展示元数据（media_json 列）。消息追加
+// 与历史回填写库（迭代 022）共用同一形状，保证读写对称。
+func storedMessageMediaBytes(message coremodel.Message) ([]byte, error) {
+	return json.Marshal(storedMessageMedia{
+		ImageKey: message.ImageKey, ImageURL: message.ImageURL, FileName: message.FileName,
+		FileSize: message.FileSize, FileMIME: message.FileMIME, Duration: message.Duration, CardSummary: message.CardSummary,
+	})
+}
+
 func messageToStore(accountID string, message coremodel.Message, origin string, stale bool, receivedAt time.Time) (store.Message, error) {
 	content, err := storedMessageContentBytes(message)
 	if err != nil {
 		return store.Message{}, fmt.Errorf("编码消息内容失败: %w", err)
 	}
-	media, err := json.Marshal(storedMessageMedia{
-		ImageKey: message.ImageKey, ImageURL: message.ImageURL, FileName: message.FileName,
-		FileSize: message.FileSize, FileMIME: message.FileMIME, Duration: message.Duration, CardSummary: message.CardSummary,
-	})
+	media, err := storedMessageMediaBytes(message)
 	if err != nil {
 		return store.Message{}, fmt.Errorf("编码媒体元数据失败: %w", err)
 	}

@@ -2629,8 +2629,10 @@ func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremode
 			continue
 		}
 		// 015 前入库的 SYSTEM 消息占位行：占位文本 + 空 Kind（真机库实证形态）。
+		// 022 前入库的 IMAGE 消息占位行同理（"[图片]" + 空 Kind）。
 		systemPlaceholder := message.Text == legacySystemPlaceholderText && message.Kind != coremodel.MessageKindSystem
-		if (!strings.Contains(message.Text, "@") || len(message.Mentions) != 0) && !systemPlaceholder {
+		imagePlaceholder := message.Text == legacyImagePlaceholderText && message.Kind != coremodel.MessageKindImage
+		if (!strings.Contains(message.Text, "@") || len(message.Mentions) != 0) && !systemPlaceholder && !imagePlaceholder {
 			continue
 		}
 		candidates = append(candidates, message)
@@ -2648,6 +2650,10 @@ const legacySystemPlaceholderText = "[系统消息]"
 // legacyCardPlaceholderText 是 016 解码前 CARD 消息的入库占位文本（真机库
 // 实证）；016 后正常投影行 Text 同为该值，候选判定必须叠加 Card==nil。
 const legacyCardPlaceholderText = "[卡片]"
+
+// legacyImagePlaceholderText 是 022 解码前 IMAGE 消息的入库占位文本（真机
+// 库实证）；022 后正常投影行 Text 同为该值，候选判定叠加 Kind!=image。
+const legacyImagePlaceholderText = "[图片]"
 
 // mergeMentionBackfillMessage 以服务端投影为事实源合并内存行（M4a）：Text/
 // Mentions/Position/Status/RootID 等服务端解码字段取回拉结果；reactions 三
@@ -2677,6 +2683,13 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 	if server.Kind == coremodel.MessageKindCard && server.Card != nil {
 		merged.Kind = server.Kind
 		merged.CardSummary = server.CardSummary
+	}
+	// 图片占位行回填（迭代 022）：服务端投影携带 image Kind 与 ImageKey 时
+	// 采纳（置于媒体保留行后，ImageKey 是服务端投影非本地快照）；服务端
+	// key 缺失（撤回/销毁）保持旧行占位形态，attempts 已收口不重试。
+	if server.Kind == coremodel.MessageKindImage && server.ImageKey != "" {
+		merged.Kind = server.Kind
+		merged.ImageKey = server.ImageKey
 	}
 	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
 	if profile, ok := c.resolvedProfiles[merged.SenderID]; ok {
@@ -2799,6 +2812,11 @@ func (c *Controller) ensureMentionBackfill(client Client, accountID string, gene
 		}
 		existing.TextSummary = message.Text
 		existing.ContentJSON = string(content)
+		// 媒体元数据同步重写（迭代 022）：图片回填的 ImageKey 存 media_json
+		// 列，只重写 content_json 会让 imageCard 拿不到下载目标。
+		if media, err := storedMessageMediaBytes(message); err == nil {
+			existing.MediaJSON = string(media)
+		}
 		if err := c.store.UpdateMessage(c.ctx, existing); err != nil {
 			c.logger.Error("历史消息提及回填写库失败", "chat_id", chatID, "message_id", message.ID,
 				"error", logging.RedactText(err.Error()))

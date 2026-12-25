@@ -209,7 +209,7 @@ func TestNativeHeadlessSendFailureKeepsDraftAndReports(t *testing.T) {
 func TestNativeHeadlessShowsNonTextPlaceholderAndSkipsJunk(t *testing.T) {
 	_, _, controller := buildScenarioController(t, gatewayConfig{extraPushes: [][]byte{
 		nonTextPush("om_post", "ou_rich"),
-		pushFrame("sid-sc-image", buildImagePush("om_image_sc", "oc_chat", "ou_image", proto.ChatP2P)),
+		pushFrame("sid-sc-image", buildImagePush("om_image_sc", "oc_chat", "ou_image", proto.ChatP2P, "")),
 		unknownPush(),
 	}}, false, nil)
 	tester, _ := newScenarioTester(t, controller)

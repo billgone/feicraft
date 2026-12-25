@@ -457,6 +457,32 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 	if out.ID == "" {
 		out.ID = idHint
 	}
+	// 图片消息（迭代 022）：Kind=image 驱动 imageCard 渲染与 InView 懒加载
+	// 下载；ImageKey 按 desc 实证投影（imageV2.image_key=1 优先，回退旧
+	// image 集合）。key 缺失（撤回/销毁等样本形态）保持占位文本——下载无
+	// 目标，占位是既有可见错误态；加密图片 key 照常投影（解密在 media
+	// 下载层，不在此拦截）。
+	if m.GetType() == pbentities.Message_IMAGE {
+		var content pbentities.ImageContent
+		if err := goproto.Unmarshal(m.GetContent(), &content); err == nil {
+			key := ""
+			if image := content.GetImageV2(); image != nil {
+				key = image.GetImageKey()
+			}
+			if key == "" {
+				if image := content.GetImage(); image != nil {
+					key = image.GetImageKey()
+					if key == "" {
+						key = image.GetKey()
+					}
+				}
+			}
+			if key != "" {
+				out.Kind = model.MessageKindImage
+				out.ImageKey = key
+			}
+		}
+	}
 	// 卡片消息（迭代 016 C1）：Kind 驱动三段卡片渲染分支；CardView 从
 	// CardContent 投影。解析失败/内容为空回退 "[卡片]" 占位（既有行为，
 	// Text 已是占位）并经 CardDecodeFailed 上报（AGENTS.md #19）。
