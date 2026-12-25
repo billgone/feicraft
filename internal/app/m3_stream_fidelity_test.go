@@ -376,8 +376,8 @@ func TestImageRowHeightFollowsDecodedAspect(t *testing.T) {
 	if !ok {
 		t.Fatalf("加载后图片行未渲染: %v", tester.Texts())
 	}
-	if d := loaded.H - 300; d < -2 || d > 2 {
-		t.Fatalf("图片行高应随纵横比派生（1:1 → 300），实际 %.1f（仍固定 160?）", loaded.H)
+	if d := loaded.H - imageDisplayWidth; d < -2 || d > 2 {
+		t.Fatalf("图片行高应随纵横比派生（1:1 → 紧凑卡宽），实际 %.1f（仍固定 160?）", loaded.H)
 	}
 }
 

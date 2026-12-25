@@ -67,8 +67,14 @@ func TestImageRowRendersBitmapInsideButtonFrame(t *testing.T) {
 	// 整图完整入框断言（官方 Contain 完整显示对照）：竖图（9:16）行高应
 	// 按纵横比派生（300 宽 × 16/9 = 533 高 clamp 480），不得因 clamp 上限
 	// 过小而 Cover 裁切上半（用户复验"图片好像被切掉了部分"回归钉）。
-	if banner.H < 320 {
-		t.Fatalf("竖图行高应按纵横比派生（>=320 才容得下完整竖图），实际 %v——clamp 上限回归", banner.H)
+	// 紧凑固定宽断言（官方紧凑卡实测 181 DIP）：行高按纵横比派生（181
+	// ÷ 0.5625 ≈ 322，clamp 480 内完整入框），Cover 裁切回归时行高会
+	// 被 clamp 到 320 或更低（回归钉）。
+	if banner.W != imageDisplayWidth {
+		t.Fatalf("图片卡宽应为紧凑固定 %v（官方实测），实际 %v", imageDisplayWidth, banner.W)
+	}
+	if banner.H < 300 {
+		t.Fatalf("竖图行高应按纵横比派生（181/0.5625≈322），实际 %v——clamp 上限回归", banner.H)
 	}
 }
 

@@ -212,7 +212,9 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowSt
 
 func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaRowState) {
 	// 高度在构建本帧时同步派生（N-6：不能靠解码回调改行高）：已加载即读
-	// 解码位图尺寸定高，未加载/失败回退默认 160，占位稳定。
+	// 解码位图尺寸定高，未加载/失败回退默认 160，占位稳定。宽度按官方
+	// 紧凑卡固定（181 DIP，像素实测 1912-2322 物理/2.5），Contain 完整显示。
+	width := imageDisplayWidth
 	height := imageDisplayDefaultHeight
 	row.mu.Lock()
 	loading, loaded, entry, loadErr := row.loading, row.loaded, row.entry, row.err
@@ -224,7 +226,7 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 		if err == nil {
 			w, h := ui.ImageSize(source)
 			if h > 0 {
-				height = imageDisplayHeight(w/h, imageDisplayWidth)
+				height = imageDisplayHeight(w/h, width)
 			}
 		} else {
 			row.mu.Lock()
@@ -233,7 +235,7 @@ func (m *MediaUI) imageRow(c *ui.Context, message coremodel.Message, row *mediaR
 			loaded, loadErr, source = false, row.err, nil
 		}
 	}
-	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Height(height).FillWidth().
+	element := ui.ButtonBase(c).Key("image-" + m.rowKey(message)).Label("预览图片").Width(width).Height(height).
 		Background(c.Theme().SurfaceHover).Radius(6).Clip()
 	if element.InViewMargin(240) {
 		m.load(c, message, row)
@@ -404,12 +406,14 @@ func safeCardSummary(summary string) string {
 // 高度按解码位图纵横比派生并夹取在 [80, 320]，防极端长/宽图撑爆虚拟
 // 列表；未加载/解码前保持默认 160，占位稳定、滚动锚点不跳。
 const (
-	imageDisplayWidth         float32 = 300
+	imageDisplayWidth         float32 = 181
 	imageDisplayDefaultHeight float32 = 160
 	imageDisplayMinHeight     float32 = 80
 	// 上限 480：竖图（9:16 宽高比）完整入框（官方 Contain 完整显示对照），
 	// 原 320 上限会把竖图压扁或 Cover 裁掉上半（用户复验"图片好像被切掉了
 	// 部分"根因）。极端长图按 Contain 缩放，虚拟列表高度可预测。
+	// 注意：图片卡宽固定 181（官方紧凑卡），行高按纵横比派生（竖图行高≈181
+	// ÷ 0.5625 = 322），Contain 完整显示不裁切、两侧正常留白（官方留白）。
 	imageDisplayMaxHeight float32 = 480
 )
 
