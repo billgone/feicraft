@@ -1030,7 +1030,9 @@ func imageCardCaption(message coremodel.Message) string {
 // 懒加载视口判定使用。N-7（AC-18）：图片+文字复合消息在同一容器渲染——
 // 文字区在图片区下方、共用气泡底色；纯图片不追加文字区。
 func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {
-	return ui.Column(c).Width(308).Radius(RadiusRow).Padding(4).Background(bubbleBackground(c, self, message)).Children(func() {
+	// 图片卡气泡宽=紧凑卡宽+padding（官方紧凑卡 181，气泡只留 4px 边距），
+	// 原 Width(308) 会在图片右侧露出气泡底色灰条（用户复验根因）。
+	return ui.Column(c).Width(imageDisplayWidth + 8).Radius(RadiusRow).Padding(4).Background(bubbleBackground(c, self, message)).Children(func() {
 		if s.Media != nil {
 			s.Media.imageRow(c, message, s.Media.row(message))
 			if caption := imageCardCaption(message); caption != "" {
