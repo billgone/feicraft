@@ -5,8 +5,11 @@ package feishumock
 // 合法服务端语义，不属静默兜底）。
 //
 // 协议来源标注（AGENTS.md #20 大原则：能录制的以录制为准）：
-//   - 37/80/2037/11021/1060006/1104013/46/300：生产 contacts.go/modules 实际
+//   - 37/80/82/11021/1060006/1104013/46/300：生产 contacts.go/modules 实际
 //     调用，字段按 pb_server.desc 服务端 schema（iter-019 真机复核）。
+//   - 82 PullGroupChats + cmd 64：原生群组列表/资料，2037 仅为 Web SDK。
+//   - 13001 PullOncalls：原生服务台列表，2077 仅为 Web SDK。
+//   - 1102402 PullNamecardList：原生邮箱联系人，50201 仅为 Web SDK。
 //   - 11103/11104：原生 SDK 星标列表/更新，生产 FocusContacts/
 //     UpdateSpecialFocus 实际调用；1280 仅支持本地缓存，HTTP 网关未注册。
 //   - 2008 建群、40102 搜索 V2、5004 应用处理：生产客户端已接线。
@@ -14,9 +17,9 @@ package feishumock
 //     ProcessChatApplication 实际调用；2260/2262 仅为 Web SDK 命令，HTTP 未注册。
 //   - 1100303 GetChangedCpUserInfo：原生 SDK 外部联系人同步命令，生产
 //     PullExternalContacts 实际调用；110306 仅为本地缓存查询，HTTP 网关未注册。
-//   - 2152/2260/2262/110306/1280：真机网关拒绝（HTTP 400 "command not found"，iter-019
-//     录制复核；与日历 cmd 71 同类）——Mock 必须模拟拒绝（不注册，见
-//     gatewayRejectedCommands），禁止回空成功造成假绿。
+//   - 2152/2260/2262/110306/1280/2037/2077：真机网关拒绝（HTTP 400
+//     "command not found"，iter-019 录制复核；与日历 cmd 71 同类）——Mock
+//     必须模拟拒绝（不注册，见 gatewayRejectedCommands），禁止回空成功造成假绿。
 //   - 2173/2962/50201：contacts-main.js 零命中（生产 UI 不调，客户端方法为
 //     死代码）——不注册，待真实接线时按录制补齐。
 
@@ -25,15 +28,15 @@ import (
 	"sort"
 	"strings"
 
-	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
+	pbNAMECARD "github.com/qiangyt/FeiCraft/internal/pb/namecard"
+	pbONCALL "github.com/qiangyt/FeiCraft/internal/pb/oncall"
 	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
 	pbtenant "github.com/qiangyt/FeiCraft/internal/pb/tenant"
 	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
@@ -44,18 +47,19 @@ import (
 const (
 	cmdPullContacts         int32 = 37
 	cmdPullDeptStructure    int32 = 80
-	cmdMyGroupChats         int32 = 2037
+	cmdPullGroupChats       int32 = 82
 	cmdUniversalSearch      int32 = 11021
 	cmdContactEntries       int32 = 1060006
 	cmdVisibleDeptStructure int32 = 1104013
 	cmdPullChatApplications int32 = 5002
 	cmdProcessChatApp       int32 = 5004
-	cmdGetOncalls           int32 = 2077
+	cmdPullOncalls          int32 = 13001
 	cmdCreateGroupChat      int32 = 2008
 	cmdPullSpecialFocus     int32 = 11103
 	cmdUpdateSpecialFocus   int32 = 11104
 	cmdPullTenantsByIDs     int32 = 300
 	cmdSyncExternalContacts int32 = 1100303
+	cmdPullNamecardList     int32 = 1102402
 	cmdUniversalSearchV2    int32 = 40102
 )
 
@@ -63,18 +67,19 @@ const (
 func (s *Server) installContactCommands() {
 	gatewayCommands[cmdPullContacts] = (*Server).cmdPullContacts
 	gatewayCommands[cmdPullDeptStructure] = cmdEmptyAnswer(func() goproto.Message { return &pbdepartment.PullDepartmentStructureResponse{} })
-	gatewayCommands[cmdMyGroupChats] = (*Server).cmdMyGroupChats
+	gatewayCommands[cmdPullGroupChats] = (*Server).cmdPullGroupChats
 	gatewayCommands[cmdUniversalSearch] = (*Server).cmdUniversalSearch
 	gatewayCommands[cmdContactEntries] = cmdEmptyAnswer(func() goproto.Message { return &pbcontacts.PullContactEntriesResponse{} })
 	gatewayCommands[cmdVisibleDeptStructure] = cmdEmptyAnswer(func() goproto.Message { return &pbcontact.PullVisibleDepartmentStructureResponse{} })
 	gatewayCommands[cmdPullChatApplications] = (*Server).cmdPullChatApplications
 	gatewayCommands[cmdProcessChatApp] = (*Server).cmdProcessChatApplication
-	gatewayCommands[cmdGetOncalls] = cmdEmptyAnswer(func() goproto.Message { return &pbhelpdesk.GetOncallsResponse{} })
+	gatewayCommands[cmdPullOncalls] = (*Server).cmdPullOncalls
 	gatewayCommands[cmdCreateGroupChat] = (*Server).cmdCreateGroupChat
 	gatewayCommands[cmdPullSpecialFocus] = (*Server).cmdPullSpecialFocus
 	gatewayCommands[cmdUpdateSpecialFocus] = (*Server).cmdUpdateSpecialFocus
 	gatewayCommands[cmdPullTenantsByIDs] = (*Server).cmdPullTenantsByIDs
 	gatewayCommands[cmdSyncExternalContacts] = (*Server).cmdSyncExternalContacts
+	gatewayCommands[cmdPullNamecardList] = (*Server).cmdPullNamecardList
 	gatewayCommands[cmdUniversalSearchV2] = cmdEmptyAnswer(func() goproto.Message { return &pbsearchv2.UniversalSearchResponse{} })
 }
 
@@ -236,30 +241,73 @@ func (s *Server) cmdSyncExternalContacts(req *proto.Packet) (goproto.Message, er
 	return response, nil
 }
 
-// mockBasicChat 把内部会话投影为 basic.v1 Chat（cmd 2037 用）。
-func mockBasicChat(c chat) *pbbasicentities.Chat {
-	return &pbbasicentities.Chat{
-		Id:                  goproto.String(c.ID),
-		Type:                pbbasicentities.Chat_Type(c.Type).Enum(),
-		Name:                goproto.String(c.Name),
-		OwnerId:             goproto.String(selfUserID),
-		UserCount:           goproto.Int32(c.MemberCount),
-		LastMessagePosition: goproto.Int32(c.LastPosition),
-		UpdateTime:          goproto.Int64(c.LastActiveMs / 1000),
-		IsRemind:            goproto.Bool(c.IsRemind),
+// cmdPullGroupChats 处理 cmd 82：按创建/加入类型返回 Mock 群 ID。
+func (s *Server) cmdPullGroupChats(req *proto.Packet) (goproto.Message, error) {
+	var request pbchats.PullGroupChatsRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
 	}
-}
-
-// cmdMyGroupChats 处理 cmd 2037：返回当前用户所在的群会话。
-func (s *Server) cmdMyGroupChats(req *proto.Packet) (goproto.Message, error) {
 	im := s.state.im
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	resp := &pbimchats.GetMyGroupChatsResponse{}
+	resp := &pbchats.PullGroupChatsResponse{
+		ChatJoinTimes: map[string]int64{}, ChatCreateTimes: map[string]int64{}, ChatAdministrateTimes: map[string]int64{},
+	}
 	for _, c := range im.chatOrdered() {
-		if c.Type == 2 || c.Type == 3 {
-			resp.Chats = append(resp.Chats, mockBasicChat(*c))
+		if c.Type != 2 && c.Type != 3 {
+			continue
 		}
+		if request.GetUpdateTime() > 0 && c.LastActiveMs/1000 > request.GetUpdateTime() {
+			continue
+		}
+		created := c.OwnerID == selfUserID
+		if request.GetType() == pbchats.PullGroupChatsRequest_MANAGE && !created {
+			continue
+		}
+		if request.GetType() == pbchats.PullGroupChatsRequest_JOIN && created {
+			continue
+		}
+		resp.ChatIds = append(resp.ChatIds, c.ID)
+		if created {
+			resp.ChatCreateTimes[c.ID] = c.LastActiveMs / 1000
+		} else {
+			resp.ChatJoinTimes[c.ID] = c.LastActiveMs / 1000
+		}
+	}
+	resp.TotalCount = goproto.Int32(int32(len(resp.ChatIds)))
+	return resp, nil
+}
+
+// cmdPullOncalls 处理 cmd 13001：返回 Mock 服务台。
+func (s *Server) cmdPullOncalls(req *proto.Packet) (goproto.Message, error) {
+	var request pbONCALL.PullOncallsRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	resp := &pbONCALL.PullOncallsResponse{}
+	if request.GetOffset() == 0 {
+		resp.Oncalls = append(resp.Oncalls, &pbentities.Oncall{
+			Id: goproto.String("oncall_mock"), Name: goproto.String("Mock 服务台"),
+			Description: goproto.String("Mock 服务台说明"), ChatId: goproto.String(groupChatID),
+			AvatarImage: &pbentities.Image{Key: goproto.String("mock_oncall_avatar")},
+		})
+	}
+	return resp, nil
+}
+
+// cmdPullNamecardList 处理 cmd 1102402：返回 Mock 邮箱联系人。
+func (s *Server) cmdPullNamecardList(req *proto.Packet) (goproto.Message, error) {
+	var request pbNAMECARD.PullNamecardListRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	resp := &pbNAMECARD.PullNamecardListResponse{More: goproto.Bool(false), NamecardId: goproto.String("0")}
+	if request.GetNamecardId() == "0" || request.GetNamecardId() == "" {
+		resp.List = append(resp.List, &pbNAMECARD.NamecardMetaInfo{
+			NamecardId: goproto.String("card_mock"), Name: goproto.String("Mock 邮件联系人"),
+			Email: goproto.String("mock@example.test"), CompanyName: goproto.String("Mock 公司"),
+			Avatar: &pbNAMECARD.Avatar{Key: goproto.String("mock_card_avatar"), FsUnit: goproto.String("unit_card"), AvatarUrl: goproto.String("https://example.test/card.png")},
+		})
 	}
 	return resp, nil
 }

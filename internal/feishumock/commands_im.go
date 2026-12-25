@@ -102,11 +102,15 @@ func reactionsOf(m message) []*pbentities.MessageReaction_Reaction {
 }
 
 func mockChat(c chat) *pbentities.Chat {
+	ownerID := c.OwnerID
+	if ownerID == "" {
+		ownerID = selfUserID
+	}
 	out := &pbentities.Chat{
 		Id:                  goproto.String(c.ID),
 		Type:                pbentities.Chat_Type(c.Type).Enum(),
 		Name:                goproto.String(c.Name),
-		OwnerId:             goproto.String(selfUserID),
+		OwnerId:             goproto.String(ownerID),
 		UserCount:           goproto.Int32(c.MemberCount),
 		MemberCount:         goproto.Int32(c.MemberCount),
 		LastMessagePosition: goproto.Int32(c.LastPosition),

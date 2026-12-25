@@ -25,6 +25,7 @@ type chat struct {
 	Type         int32 // entities.Chat：1 P2P 2 GROUP 3 TOPIC_GROUP
 	Name         string
 	PeerID       string
+	OwnerID      string
 	MemberIDs    []string
 	MemberCount  int32
 	LastPosition int32
@@ -124,7 +125,7 @@ func (s *imState) seed() {
 		LastActiveMs: now + 2000,
 	}
 	s.chats[groupChatID] = &chat{
-		ID: groupChatID, Type: 2, Name: "Mock 项目群",
+		ID: groupChatID, Type: 2, Name: "Mock 项目群", OwnerID: selfUserID,
 		MemberIDs: []string{selfUserID, peerUserID, botUserID}, MemberCount: 3,
 		LastPosition: 2, ReadPosition: 1, IsRemind: true,
 		LastActiveMs: now + 1000,

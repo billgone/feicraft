@@ -15,10 +15,10 @@ import (
 	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
-	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
+	pbNAMECARD "github.com/qiangyt/FeiCraft/internal/pb/namecard"
+	pbONCALL "github.com/qiangyt/FeiCraft/internal/pb/oncall"
 	pbsearchbasic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
 	pbsearchcommon "github.com/qiangyt/FeiCraft/internal/pb/search/v2/common"
 	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
@@ -31,13 +31,13 @@ const (
 	gatewayProcessChatApplication int32 = 5004
 	gatewaySetAdminInvitation     int32 = 2962
 	gatewaySendUserInvitation     int32 = 2173
-	gatewayGetOncalls             int32 = 2077
+	gatewayPullOncalls            int32 = 13001
 	gatewayCreateChat             int32 = 2008
 	gatewayPullTenantsByIDs       int32 = 300
 	gatewayUniversalSearchV2      int32 = 40102
 	gatewayPullSpecialFocus       int32 = 11103
 	gatewayUpdateSpecialFocus     int32 = 11104
-	gatewayGetNamecardList        int32 = 50201
+	gatewayPullNamecardList       int32 = 1102402
 )
 
 // PullChatApplications 使用原生 SDK 列表命令 5002 拉取新的联系人申请。
@@ -181,7 +181,7 @@ func (c *Client) SendExternalInvitation(ctx context.Context, request contacts.Ex
 	return contacts.ExternalInviteResult{Success: true, UserID: response.GetUser().GetUserId()}, nil
 }
 
-// PullServiceDesks 使用 cmd 2077 拉取服务台列表。
+// PullServiceDesks 使用原生 SDK 命令 13001 拉取服务台列表。
 func (c *Client) PullServiceDesks(ctx context.Context, offset, count int32) (contacts.ServiceDeskPage, error) {
 	if offset < 0 {
 		return contacts.ServiceDeskPage{}, errors.New("服务台分页偏移不能为负数")
@@ -189,8 +189,8 @@ func (c *Client) PullServiceDesks(ctx context.Context, offset, count int32) (con
 	if count <= 0 {
 		count = 100
 	}
-	response := &pbhelpdesk.GetOncallsResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetOncalls, &pbhelpdesk.GetOncallsRequest{
+	response := &pbONCALL.PullOncallsResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullOncalls, &pbONCALL.PullOncallsRequest{
 		Offset: goproto.Int32(offset), Count: goproto.Int32(count),
 	}, response); err != nil {
 		return contacts.ServiceDeskPage{}, err
@@ -200,8 +200,12 @@ func (c *Client) PullServiceDesks(ctx context.Context, offset, count int32) (con
 		if oncall == nil || strings.TrimSpace(oncall.GetId()) == "" {
 			continue
 		}
+		avatarKey := oncall.GetAvatarImage().GetKey()
+		if avatarKey == "" {
+			avatarKey = oncall.GetAvatar().GetImageKey()
+		}
 		page.Items = append(page.Items, contacts.ServiceDesk{
-			ID: oncall.GetId(), Name: oncall.GetName(), Description: oncall.GetDescription(), AvatarKey: oncall.GetAvatarKey(),
+			ID: oncall.GetId(), Name: oncall.GetName(), Description: oncall.GetDescription(), AvatarKey: avatarKey,
 			ChatID: oncall.GetChatId(), PhoneNumber: oncall.GetPhoneNumber(),
 		})
 		page.NextOffset++
@@ -289,7 +293,7 @@ func (c *Client) UpdateSpecialFocus(ctx context.Context, userID string, focus bo
 	return err
 }
 
-// EmailContacts 使用 cmd 50201 拉取邮箱联系人 namecard 列表。
+// EmailContacts 使用原生 SDK 命令 1102402 拉取邮箱联系人 namecard 列表。
 func (c *Client) EmailContacts(ctx context.Context, cursor string, limit uint32) (contacts.EmailContactPage, error) {
 	if limit == 0 {
 		limit = 50
@@ -297,9 +301,9 @@ func (c *Client) EmailContacts(ctx context.Context, cursor string, limit uint32)
 	if strings.TrimSpace(cursor) == "" {
 		cursor = "0"
 	}
-	response := &pbemailnamecard.GetNamecardListResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetNamecardList, &pbemailnamecard.GetNamecardListRequest{
-		NamecardId: goproto.String(cursor), Limit: goproto.Uint32(limit), AccountId: goproto.String(""),
+	response := &pbNAMECARD.PullNamecardListResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullNamecardList, &pbNAMECARD.PullNamecardListRequest{
+		NamecardId: goproto.String(cursor), Limit: goproto.Uint32(limit),
 	}, response); err != nil {
 		return contacts.EmailContactPage{}, err
 	}
@@ -308,7 +312,7 @@ func (c *Client) EmailContacts(ctx context.Context, cursor string, limit uint32)
 		if card == nil || strings.TrimSpace(card.GetNamecardId()) == "" {
 			continue
 		}
-		page.People = append(page.People, contacts.Person{ID: card.GetNamecardId(), Name: card.GetName(), AvatarKey: card.GetAvatarKey(), Email: card.GetEmail(), Description: card.GetTitle(), TenantID: card.GetCompanyName()})
+		page.People = append(page.People, contacts.Person{ID: card.GetNamecardId(), Name: card.GetName(), AvatarKey: card.GetAvatar().GetKey(), Email: card.GetEmail(), Description: card.GetTitle(), TenantID: card.GetCompanyName()})
 	}
 	return page, nil
 }

@@ -8,11 +8,11 @@ import (
 
 	"github.com/qiangyt/FeiCraft/internal/contacts"
 	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
 	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -21,7 +21,7 @@ const (
 	gatewayPullContacts                int32 = 37
 	gatewayPullContactEntries          int32 = 1060006
 	gatewaySyncExternalContacts        int32 = 1100303
-	gatewayGetMyGroupChats             int32 = 2037
+	gatewayPullGroupChats              int32 = 82
 	gatewayPullDepartmentStructure     int32 = 80
 	gatewayUniversalSearch             int32 = 11021
 	gatewayPullVisibleDepartmentStruct int32 = 1104013
@@ -160,14 +160,15 @@ func (c *Client) PullExternalContacts(ctx context.Context, request contacts.Exte
 	}
 }
 
-// PullMyGroupChats 使用 cmd 2037 拉取我创建或我加入的群组。
+// PullMyGroupChats 使用原生 SDK 命令 82 拉取群 ID，再通过 cmd 64 取群资料。
+// 2037 是 Web SDK 命令，未注册到 HTTP 网关。
 func (c *Client) PullMyGroupChats(ctx context.Context, request contacts.GroupPageRequest) (contacts.GroupPage, error) {
-	var kind pbimchats.GetMyGroupChatsRequest_Type
+	var kind pbchats.PullGroupChatsRequest_Type
 	switch request.Kind {
 	case contacts.GroupCreated:
-		kind = pbimchats.GetMyGroupChatsRequest_MANAGE
+		kind = pbchats.PullGroupChatsRequest_MANAGE
 	case contacts.GroupJoined:
-		kind = pbimchats.GetMyGroupChatsRequest_JOIN
+		kind = pbchats.PullGroupChatsRequest_JOIN
 	default:
 		return contacts.GroupPage{}, errors.New("群组页签类型无效")
 	}
@@ -178,21 +179,36 @@ func (c *Client) PullMyGroupChats(ctx context.Context, request contacts.GroupPag
 	if count <= 0 {
 		count = defaultContactsPageSize
 	}
-	response := &pbimchats.GetMyGroupChatsResponse{}
-	if _, err := c.gatewayProto(ctx, gatewayGetMyGroupChats, &pbimchats.GetMyGroupChatsRequest{
-		Type: kind.Enum(), Time: goproto.Int64(request.Time), Count: goproto.Int32(count),
+	response := &pbchats.PullGroupChatsResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPullGroupChats, &pbchats.PullGroupChatsRequest{
+		Type: kind.Enum(), UpdateTime: goproto.Int64(request.Time), Count: goproto.Int32(count),
 	}, response); err != nil {
 		return contacts.GroupPage{}, err
 	}
-	page := contacts.GroupPage{HasMore: response.GetHasMore(), NextTime: response.GetMinTime(), Total: response.GetTotalCount(), Groups: make([]contacts.Group, 0, len(response.GetChats()))}
-	for _, chat := range response.GetChats() {
+	ids := response.GetChatIds()
+	page := contacts.GroupPage{HasMore: response.GetHasMore(), NextTime: response.GetNextUpdateTime(), Total: response.GetTotalCount(), Groups: make([]contacts.Group, 0, len(ids))}
+	if len(ids) == 0 {
+		if page.HasMore {
+			return contacts.GroupPage{}, errors.New("群组同步返回空页但仍有更多数据")
+		}
+		return page, nil
+	}
+	chats, err := c.GetChatsByIds(ctx, ids)
+	if err != nil {
+		return contacts.GroupPage{}, err
+	}
+	for _, id := range ids {
+		chat := chats[id]
 		if chat == nil || strings.TrimSpace(chat.GetId()) == "" {
 			continue
 		}
 		page.Groups = append(page.Groups, contacts.Group{
-			ID: chat.GetId(), Name: chat.GetName(), AvatarKey: chat.GetAvatar().GetKey(), MemberCount: chat.GetChatterCount(),
+			ID: chat.GetId(), Name: chat.GetName(), AvatarKey: chat.GetAvatar().GetKey(), MemberCount: chat.GetMemberCount(),
 			Unread: chat.GetNewMessageCount(), IsCrossTenant: chat.GetIsCrossTenant(),
 		})
+	}
+	if page.HasMore && page.NextTime <= 0 {
+		return contacts.GroupPage{}, errors.New("群组同步未返回下一页时间")
 	}
 	return page, nil
 }

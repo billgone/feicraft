@@ -19,13 +19,13 @@ import (
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
-	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
-	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbNAMECARD "github.com/qiangyt/FeiCraft/internal/pb/namecard"
+	pbONCALL "github.com/qiangyt/FeiCraft/internal/pb/oncall"
 	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
 	pbtenant "github.com/qiangyt/FeiCraft/internal/pb/tenant"
 	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
@@ -270,13 +270,15 @@ func TestCommandHandlersDirect(t *testing.T) {
 	if _, err := cmdEmptyAnswer(func() goproto.Message { return &pbdepartment.PullDepartmentStructureResponse{} })(s, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cmdEmptyAnswer(func() goproto.Message { return &pbhelpdesk.GetOncallsResponse{} })(s, nil); err != nil {
+	if _, err := cmdEmptyAnswer(func() goproto.Message { return &pbONCALL.PullOncallsResponse{} })(s, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.cmdMyGroupChats(marshalReq(t, &pbimchats.GetMyGroupChatsRequest{Type: pbimchats.GetMyGroupChatsRequest_MANAGE.Enum()})); err != nil {
+	if _, err := s.cmdPullGroupChats(marshalReq(t, &pbchats.PullGroupChatsRequest{Type: pbchats.PullGroupChatsRequest_MANAGE.Enum()})); err != nil {
 		t.Fatal(err)
 	}
-	_ = pbemailnamecard.GetNamecardListResponse{}
+	if _, err := s.cmdPullNamecardList(marshalReq(t, &pbNAMECARD.PullNamecardListRequest{NamecardId: goproto.String("0"), Limit: goproto.Uint32(50)})); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // 日历命令处理器：列表/主日历/实例/详情/搜索/翻页/写命令空 ack 与状态可见。

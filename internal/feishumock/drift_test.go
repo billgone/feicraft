@@ -189,6 +189,8 @@ var gatewayRejectedCommands = map[int32]string{
 	2262:   "群应用处理 ProcessChatApplication（Web SDK，HTTP 未注册）",
 	110306: "外部联系人本地缓存查询 GetExternalContactList（HTTP 网关未注册）",
 	1280:   "星标联系人本地缓存查询 GetFocusChatterList（HTTP 网关未注册）",
+	2037:   "我的群组 Web SDK GetMyGroupChats（HTTP 网关未注册）",
+	2077:   "服务台 Web SDK GetOncalls（HTTP 网关未注册）",
 }
 
 // deadClientMethodCommands 是"生产 UI 零命中"命令集（证据：contacts-main.js

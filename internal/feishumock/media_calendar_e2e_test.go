@@ -150,13 +150,31 @@ func TestMockContactsAndCalendar(t *testing.T) {
 		t.Fatalf("取消星标后列表未更新: %+v err=%v", focus, err)
 	}
 
-	// 6) 日历列表：一份主日历。
+	// 6) 我的群组：原生 82 列表 + cmd 64 资料。
+	groups, err := client.PullMyGroupChats(ctx, contacts.GroupPageRequest{Kind: contacts.GroupCreated, Count: 20})
+	if err != nil || len(groups.Groups) != 1 || groups.Groups[0].Name != "Mock 项目群" {
+		t.Fatalf("我的群组失败: %+v err=%v", groups, err)
+	}
+
+	// 7) 服务台：原生 13001。
+	desks, err := client.PullServiceDesks(ctx, 0, 20)
+	if err != nil || len(desks.Items) != 1 || desks.Items[0].Name != "Mock 服务台" {
+		t.Fatalf("服务台失败: %+v err=%v", desks, err)
+	}
+
+	// 8) 邮箱联系人：原生 1102402。
+	emails, err := client.EmailContacts(ctx, "0", 50)
+	if err != nil || len(emails.People) != 1 || emails.People[0].Name != "Mock 邮件联系人" {
+		t.Fatalf("邮箱联系人失败: %+v err=%v", emails, err)
+	}
+
+	// 9) 日历列表：一份主日历。
 	calendars, err := client.Calendars(ctx)
 	if err != nil || len(calendars) != 1 || !calendars[0].Primary {
 		t.Fatalf("日历列表失败: %+v err=%v", calendars, err)
 	}
 
-	// 7) 日历实例：预置日程后范围查询可见。
+	// 10) 日历实例：预置日程后范围查询可见。
 	base := time.Now().Truncate(time.Hour)
 	key := server.AddCalendarEvent("Mock 周会", base.Unix(), base.Add(time.Hour).Unix())
 	instances, err := client.CalendarInstances(ctx, calendar.InstanceQuery{

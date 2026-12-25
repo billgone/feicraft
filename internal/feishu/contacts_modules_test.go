@@ -12,10 +12,10 @@ import (
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbcontactv1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
 	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
-	pbemailnamecard "github.com/qiangyt/FeiCraft/internal/pb/email/client/v1"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbhelpdesk "github.com/qiangyt/FeiCraft/internal/pb/helpdesk/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
+	pbNAMECARD "github.com/qiangyt/FeiCraft/internal/pb/namecard"
+	pbONCALL "github.com/qiangyt/FeiCraft/internal/pb/oncall"
 	pbsearchbasic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
 	pbsearchcommon "github.com/qiangyt/FeiCraft/internal/pb/search/v2/common"
 	pbsearchv2 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
@@ -130,35 +130,55 @@ func TestPullExternalContactsPropagatesGatewayError(t *testing.T) {
 
 func TestPullMyGroupChatsCommandPayloadPagingAndDTO(t *testing.T) {
 	client := actionGateway(t, []actionExchange{
-		{command: 2037, validate: func(t *testing.T, payload []byte) {
-			var request pbimchats.GetMyGroupChatsRequest
+		{command: 82, validate: func(t *testing.T, payload []byte) {
+			var request pbchats.PullGroupChatsRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
 				t.Fatal(err)
 			}
-			if request.GetType() != pbimchats.GetMyGroupChatsRequest_MANAGE || request.GetTime() != 100 || request.GetCount() != 20 {
-				t.Fatalf("cmd 2037 创建群请求不符: %+v", &request)
+			if request.GetType() != pbchats.PullGroupChatsRequest_MANAGE || request.GetUpdateTime() != 100 || request.GetCount() != 20 {
+				t.Fatalf("cmd 82 创建群请求不符: %+v", &request)
 			}
 		}},
-		{command: 2037, validate: func(t *testing.T, payload []byte) {
-			var request pbimchats.GetMyGroupChatsRequest
+		{command: 64, validate: func(t *testing.T, payload []byte) {
+			var request pbchats.PullChatsByIdsRequest
 			if err := goproto.Unmarshal(payload, &request); err != nil {
 				t.Fatal(err)
 			}
-			if request.GetType() != pbimchats.GetMyGroupChatsRequest_JOIN || request.GetTime() != 50 {
-				t.Fatalf("cmd 2037 加入群请求不符: %+v", &request)
+			if !reflect.DeepEqual(request.GetChatIds(), []string{"oc_1"}) {
+				t.Fatalf("cmd 64 创建群资料请求不符: %+v", &request)
+			}
+		}},
+		{command: 82, validate: func(t *testing.T, payload []byte) {
+			var request pbchats.PullGroupChatsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if request.GetType() != pbchats.PullGroupChatsRequest_JOIN || request.GetUpdateTime() != 50 {
+				t.Fatalf("cmd 82 加入群请求不符: %+v", &request)
+			}
+		}},
+		{command: 64, validate: func(t *testing.T, payload []byte) {
+			var request pbchats.PullChatsByIdsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(request.GetChatIds(), []string{"oc_2"}) {
+				t.Fatalf("cmd 64 加入群资料请求不符: %+v", &request)
 			}
 		}},
 	}, []actionReply{
-		{command: 2037, message: &pbimchats.GetMyGroupChatsResponse{Chats: []*pbbasicentities.Chat{{Id: goproto.String("oc_1"), Name: goproto.String("研发群"), ChatterCount: goproto.Int32(8)}}, HasMore: goproto.Bool(true), MinTime: goproto.Int64(50), TotalCount: goproto.Int32(2)}},
-		{command: 2037, message: &pbimchats.GetMyGroupChatsResponse{Chats: []*pbbasicentities.Chat{{Id: goproto.String("oc_2"), Name: goproto.String("产品群"), ChatterCount: goproto.Int32(5)}}, TotalCount: goproto.Int32(1)}},
+		{command: 82, message: &pbchats.PullGroupChatsResponse{ChatIds: []string{"oc_1"}, HasMore: goproto.Bool(true), NextUpdateTime: goproto.Int64(50), TotalCount: goproto.Int32(2)}},
+		{command: 64, message: &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{"oc_1": {Id: goproto.String("oc_1"), Name: goproto.String("研发群"), MemberCount: goproto.Int32(8)}}}},
+		{command: 82, message: &pbchats.PullGroupChatsResponse{ChatIds: []string{"oc_2"}, TotalCount: goproto.Int32(1), NextUpdateTime: goproto.Int64(0)}},
+		{command: 64, message: &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{"oc_2": {Id: goproto.String("oc_2"), Name: goproto.String("产品群"), MemberCount: goproto.Int32(5)}}}},
 	})
 	created, err := client.PullMyGroupChats(context.Background(), contacts.GroupPageRequest{Kind: contacts.GroupCreated, Time: 100, Count: 20})
 	if err != nil || !created.HasMore || created.NextTime != 50 || created.Total != 2 || len(created.Groups) != 1 || created.Groups[0].Name != "研发群" || created.Groups[0].MemberCount != 8 {
-		t.Fatalf("cmd 2037 创建群 DTO 不符: %+v, %v", created, err)
+		t.Fatalf("cmd 82/64 创建群 DTO 不符: %+v, %v", created, err)
 	}
 	joined, err := client.PullMyGroupChats(context.Background(), contacts.GroupPageRequest{Kind: contacts.GroupJoined, Time: created.NextTime, Count: 20})
 	if err != nil || joined.HasMore || joined.Total != 1 || len(joined.Groups) != 1 || joined.Groups[0].ID != "oc_2" {
-		t.Fatalf("cmd 2037 加入群 DTO 不符: %+v, %v", joined, err)
+		t.Fatalf("cmd 82/64 加入群 DTO 不符: %+v, %v", joined, err)
 	}
 }
 
@@ -248,18 +268,18 @@ func TestExternalInvitationCommand(t *testing.T) {
 }
 
 func TestServiceDesksCommandPagingAndDTO(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 2077, validate: func(t *testing.T, payload []byte) {
-		var request pbhelpdesk.GetOncallsRequest
+	client := actionGateway(t, []actionExchange{{command: 13001, validate: func(t *testing.T, payload []byte) {
+		var request pbONCALL.PullOncallsRequest
 		if err := goproto.Unmarshal(payload, &request); err != nil {
 			t.Fatal(err)
 		}
 		if request.GetOffset() != 20 || request.GetCount() != 20 {
-			t.Fatalf("cmd 2077 请求不符: %+v", &request)
+			t.Fatalf("cmd 13001 请求不符: %+v", &request)
 		}
-	}}}, []actionReply{{command: 2077, message: &pbhelpdesk.GetOncallsResponse{HasMore: goproto.Bool(true), Oncalls: []*pbbasicentities.Oncall{{Id: goproto.String("oncall_1"), Name: goproto.String("服务台"), ChatId: goproto.String("oc_1"), AvatarKey: goproto.String("avatar_1")}}}}})
+	}}}, []actionReply{{command: 13001, message: &pbONCALL.PullOncallsResponse{HasMore: goproto.Bool(true), Oncalls: []*pbentities.Oncall{{Id: goproto.String("oncall_1"), Name: goproto.String("服务台"), ChatId: goproto.String("oc_1"), AvatarImage: &pbentities.Image{Key: goproto.String("avatar_1")}}}}}})
 	page, err := client.PullServiceDesks(context.Background(), 20, 20)
 	if err != nil || !page.HasMore || page.NextOffset != 21 || len(page.Items) != 1 || page.Items[0].ChatID != "oc_1" {
-		t.Fatalf("cmd 2077 DTO 不符: %+v, %v", page, err)
+		t.Fatalf("cmd 13001 DTO 不符: %+v, %v", page, err)
 	}
 }
 
@@ -458,17 +478,17 @@ func TestContactsModuleResponseGuards(t *testing.T) {
 }
 
 func TestEmailContactsCommandPagingAndDTO(t *testing.T) {
-	client := actionGateway(t, []actionExchange{{command: 50201, validate: func(t *testing.T, payload []byte) {
-		var request pbemailnamecard.GetNamecardListRequest
+	client := actionGateway(t, []actionExchange{{command: 1102402, validate: func(t *testing.T, payload []byte) {
+		var request pbNAMECARD.PullNamecardListRequest
 		if err := goproto.Unmarshal(payload, &request); err != nil {
 			t.Fatal(err)
 		}
-		if request.GetNamecardId() != "0" || request.GetLimit() != 50 || request.GetAccountId() != "" {
-			t.Fatalf("cmd 50201 请求不符: %+v", &request)
+		if request.GetNamecardId() != "0" || request.GetLimit() != 50 || request.GetOperatorUserId() != 0 || request.GetBase() != nil {
+			t.Fatalf("cmd 1102402 请求不符: %+v", &request)
 		}
-	}}}, []actionReply{{command: 50201, message: &pbemailnamecard.GetNamecardListResponse{More: goproto.Bool(true), NamecardId: goproto.String("next_card"), List: []*pbemailnamecard.NamecardMetaInfo{{NamecardId: goproto.String("card_1"), Name: goproto.String("邮件同事"), Email: goproto.String("mail@example.test"), CompanyName: goproto.String("示例公司")}}}}})
+	}}}, []actionReply{{command: 1102402, message: &pbNAMECARD.PullNamecardListResponse{More: goproto.Bool(true), NamecardId: goproto.String("next_card"), List: []*pbNAMECARD.NamecardMetaInfo{{NamecardId: goproto.String("card_1"), Name: goproto.String("邮件同事"), Email: goproto.String("mail@example.test"), CompanyName: goproto.String("示例公司"), Avatar: &pbNAMECARD.Avatar{Key: goproto.String("avatar_card"), FsUnit: goproto.String("unit_card"), AvatarUrl: goproto.String("https://example.test/avatar.png")}}}}}})
 	page, err := client.EmailContacts(context.Background(), "0", 50)
-	if err != nil || !page.HasMore || page.NextCursor != "next_card" || len(page.People) != 1 || page.People[0].Name != "邮件同事" || page.People[0].Email != "mail@example.test" {
-		t.Fatalf("cmd 50201 DTO 不符: %+v, %v", page, err)
+	if err != nil || !page.HasMore || page.NextCursor != "next_card" || len(page.People) != 1 || page.People[0].Name != "邮件同事" || page.People[0].Email != "mail@example.test" || page.People[0].AvatarKey != "avatar_card" {
+		t.Fatalf("cmd 1102402 DTO 不符: %+v, %v", page, err)
 	}
 }
