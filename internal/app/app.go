@@ -1029,12 +1029,6 @@ func (a *App) currentSection() nativeSection {
 // ——已知小限制（报告 iter-017 §9）。
 func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 	chats := filterChats(state.chats, a.groupFilter)
-	// 消息（全部）视图折叠免打扰群聊为“折叠的会话”行（官方形态）；其他
-	// 分组过滤如实列出全部会话，不做折叠。
-	var foldedChats []uimodel.ChatEntry
-	if a.groupFilter == groupFilterAll {
-		chats, foldedChats = splitFoldedChats(chats)
-	}
 	row := ui.Row(c).FillHeight().Shrink(0).Gap(0)
 	panelWidth := row.Animate("group-panel-width", groupPanelOpenTarget(a.groupPanelOpen), GroupPanelAnimDuration) * float32(GroupPanelWidth)
 	if delta := panelWidth - a.groupPanelApplied; delta != 0 {
@@ -1057,9 +1051,12 @@ func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 		}
 		a.chatList.ToggleOpen = a.groupPanelOpen
 		a.chatList.OnTogglePanel = a.toggleGroupPanel
-		a.chatList.FoldedOpen = a.foldedChatsOpen && len(foldedChats) > 0
+		// 消息（全部）视图折叠免打扰群聊为“折叠的会话”行（官方形态）；其他
+		// 分组过滤如实列出全部会话，不做折叠。
+		a.chatList.FoldEnabled = a.groupFilter == groupFilterAll
+		a.chatList.FoldedOpen = a.foldedChatsOpen
 		a.chatList.OnToggleFolded = a.toggleFoldedChats
-		a.chatList.viewFolded(c, chats, foldedChats, a.selectChatNow, listWidth)
+		a.chatList.view(c, chats, a.selectChatNow, listWidth)
 	})
 }
 

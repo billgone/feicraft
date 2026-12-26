@@ -91,14 +91,14 @@ func TestFoldedPreviewText(t *testing.T) {
 }
 
 func TestChatListFoldedRowExpandsAndCollapses(t *testing.T) {
-	visible, folded := splitFoldedChats(foldedChatFixture())
-	state := chatListState{Now: func() time.Time { return chatListNow }}
+	all := foldedChatFixture()
+	state := chatListState{Now: func() time.Time { return chatListNow }, FoldEnabled: true}
 	toggles := 0
 	state.OnToggleFolded = func() {
 		toggles++
 		state.FoldedOpen = !state.FoldedOpen
 	}
-	tester := ui.NewTesterWith(func(c *ui.Context) { state.viewFolded(c, visible, folded, nil) }, ChatListWidth, 360,
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, all, nil) }, ChatListWidth, 360,
 		ui.TesterOptions{Dark: true, Now: chatListNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
 	if !tester.HasText("折叠的会话") {
@@ -109,6 +109,22 @@ func TestChatListFoldedRowExpandsAndCollapses(t *testing.T) {
 	}
 	if !tester.HasText("ops") {
 		t.Fatalf("免打扰单聊 ops 不应被折叠: %v", tester.Texts())
+	}
+	// 入口行必须位于首个被折叠会话的排序位置（不沉底；官方列表在排序位置
+	// 显示同一行式）。
+	foldRect, ok := tester.Find("折叠的会话")
+	if !ok {
+		t.Fatalf("缺少折叠入口行: %v", tester.Texts())
+	}
+	groupRect, ok := tester.Find("上海容易链智能科技有限公司")
+	if !ok {
+		t.Fatalf("缺少折叠集之后的普通会话: %v", tester.Texts())
+	}
+	if foldRect.Y >= groupRect.Y {
+		t.Fatalf("折叠入口行应位于其排序位置（在后续普通会话之前）: fold=%v group=%v", foldRect, groupRect)
+	}
+	if opsRect, ok := tester.Find("ops"); !ok || foldRect.Y >= opsRect.Y {
+		t.Fatalf("折叠入口行应在后续会话 ops 之前: fold=%v ops=%v", foldRect, opsRect)
 	}
 	if err := tester.Click("折叠的会话"); err != nil {
 		t.Fatalf("点击折叠的会话行失败: %v", err)

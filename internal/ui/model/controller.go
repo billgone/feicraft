@@ -365,6 +365,10 @@ type Controller struct {
 	// 后连接时重拉）：条目总数与命中的会话 id 集。
 	flagCount    int
 	flaggedChats map[string]bool
+	// profileGen 记录每个用户资料最近一次经 cmd 46 拉取的 generation。
+	// hydrate 预填的缓存资料未含 alias/another_name 等显示名字段，连接后
+	// 每代对单聊对端补拉一次 cmd 46 以按官方优先级刷新会话名（iter-023）。
+	profileGen map[string]uint64
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -392,6 +396,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		muteAtAllBusy:           map[string]bool{},
 		selfReactionVersions:    map[string]int64{},
 		flaggedChats:            map[string]bool{},
+		profileGen:              map[string]uint64{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
 	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
@@ -610,6 +615,23 @@ func (c *Controller) bumpChatRankLocked(rec *chatRecord) {
 	rec.rankTime = maxRank + 1
 }
 
+// tailNeedsBackfill 判断尾条是否是旧占位形态（缺投影需经 cmd 43 回填）：
+// 卡片占位且无 Card、文件占位且无文件名、系统/图片占位且 Kind 未投影。
+// 用于连接补收后自动回填会话列表预览（官方列表直接显示卡片摘要/文件名）。
+func tailNeedsBackfill(tail coremodel.Message) bool {
+	switch tail.Text {
+	case legacyCardPlaceholderText:
+		return tail.Card == nil
+	case legacyFilePlaceholderText:
+		return strings.TrimSpace(tail.FileName) == ""
+	case legacySystemPlaceholderText:
+		return tail.Kind != coremodel.MessageKindSystem
+	case legacyImagePlaceholderText:
+		return tail.Kind != coremodel.MessageKindImage
+	}
+	return false
+}
+
 // chatTailPreviewText 返回会话列表尾条预览文本。官方会话列表对卡片消息
 // 展示卡片标题/正文摘要（官方窗口：假勤"打卡周报(12/14-12/20)"、日历助手
 // "一键记录…"），这里优先 CardSummary，再回退首段非空正文；两者皆缺保留
@@ -720,6 +742,7 @@ func (c *Controller) resetChatsLocked() {
 	c.muteAtAllBusy = map[string]bool{}
 	c.flagCount = 0
 	c.flaggedChats = map[string]bool{}
+	c.profileGen = map[string]uint64{}
 	c.state.FlagCount = 0
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
@@ -1790,6 +1813,16 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 			}
 		}
 	}
+	// 会话列表尾条仍是占位文本（"[卡片]"/"[文件]"/"[系统消息]"/"[图片]" 且无
+	// 投影）的会话，连接补收后自动重拉 cmd 43 恢复内容与预览（官方列表直接
+	// 显示卡片标题/文件名，无需用户逐个点开会话）。
+	var placeholderChats []string
+	for _, id := range c.chatOrder {
+		rec := c.chats[id]
+		if rec != nil && len(rec.log) > 0 && tailNeedsBackfill(rec.log[len(rec.log)-1]) {
+			placeholderChats = append(placeholderChats, id)
+		}
+	}
 	c.mu.Unlock()
 	c.changed()
 	// R1：补收完成后触发本轮唯一的批量会话名解析（generation 防重入）。
@@ -1798,6 +1831,18 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		c.scheduleChatNamesBatchLocked(client, accountID, generation)
 	}
 	c.mu.Unlock()
+	if len(placeholderChats) > 0 && ctx.Err() == nil {
+		c.catchupWG.Add(1)
+		go func() {
+			defer c.catchupWG.Done()
+			for _, chatID := range placeholderChats {
+				if ctx.Err() != nil {
+					return
+				}
+				c.ensureMentionBackfill(client, accountID, generation, chatID)
+			}
+		}()
+	}
 	// R3：发送者名解析异步进行；失败可观测（Warn）且行内回退显示 id，
 	// 失败批次解除黑名单后由下一个触发点重试。
 	c.mu.Lock()
@@ -1870,6 +1915,7 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 				c.resolvedNames[id] = names[id]
 				if profile, ok := profilesByID[id]; ok {
 					c.resolvedProfiles[id] = profile
+					c.profileGen[id] = generation
 					if id == accountID {
 						c.state.SelfAvatarURL = strings.TrimSpace(profile.AvatarURL)
 						c.state.SelfAvatarKey = strings.TrimSpace(profile.AvatarKey)
@@ -2140,7 +2186,7 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 				if peer == "" {
 					continue
 				}
-				if profile, ok := c.resolvedProfiles[peer]; ok && profile.Type != pbentities.ChatterType_UNKNOWN_CHATTER {
+				if profile, ok := c.resolvedProfiles[peer]; ok && profile.Type != pbentities.ChatterType_UNKNOWN_CHATTER && c.profileGen[peer] >= generation {
 					continue
 				}
 			} else {
@@ -2149,14 +2195,26 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 				// 放前完成名字缓存，此时不能因"在途"跳过，否则单聊会话名永久停
 				// 留数字 id（并发窗口回归，见 TestP2PPeerNameReusedWhileResolving）。
 				if name := c.resolvedNames[peer]; name != "" {
-					c.resolvedNames[chatID] = name
-					rec.name = name
-					// iter-009 M5（AC-1）：复用的对端资料是机器人时同样置位徽标。
-					if profile, ok := c.resolvedProfiles[peer]; ok && entryIsBot(profile.Type) {
-						rec.bot = true
+					// 本代已 cmd 46 拉取过（profileGen 达标）或成员解析轮在途
+					// 已写名字（resolving）时直接复用：hydrate 缓存不含 alias
+					// （store schema 限制），每代仍需补拉一次以按官方显示名
+					// 优先级刷新（iter-023）。
+					profile, hasProfile := c.resolvedProfiles[peer]
+					if (hasProfile && c.profileGen[peer] >= generation) || c.resolving[peer] {
+						if hasProfile && c.profileGen[peer] >= generation {
+							if preferred := profile.PreferredName(); preferred != "" {
+								name = preferred
+							}
+						}
+						c.resolvedNames[chatID] = name
+						rec.name = name
+						// iter-009 M5（AC-1）：复用的对端资料是机器人时同样置位徽标。
+						if hasProfile && entryIsBot(profile.Type) {
+							rec.bot = true
+						}
+						updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
+						continue
 					}
-					updates = append(updates, chatNameUpdate{id: chatID, name: name, chatType: rec.chatType})
-					continue
 				}
 			}
 			if peer == "" || c.resolving[peer] {
@@ -2197,23 +2255,26 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 		current := c.connectionCurrentLocked(client, accountID, generation)
 		if current {
 			for _, peer := range batch {
-				name := names[peer]
+				profile, found := profilesByID[peer]
+				if !found {
+					// cmd 46 未返回（注销/不可见）：保留既有缓存名与资料，
+					// 避免把已显示的名字清空；本代已尝试由 memberAttempts 收口。
+					continue
+				}
+				c.profileGen[peer] = generation
+				name := strings.TrimSpace(profile.Name)
 				// 单聊会话行名取官方显示名优先级（alias 优先，官方 getDisplayName
 				// 按 alias→nameWithAnotherName→localizedName，2026-12-26 REA）。
-				if profile, ok := profilesByID[peer]; ok {
-					if preferred := profile.PreferredName(); preferred != "" {
-						name = preferred
-					}
+				if preferred := profile.PreferredName(); preferred != "" {
+					name = preferred
 				}
 				// 空名也缓存（注销或不可见用户），避免重复请求。
-				c.resolvedNames[peer] = name
-				if profile, ok := profilesByID[peer]; ok {
-					c.resolvedProfiles[peer] = profile
-					// iter-009 M5（AC-1）：P2P 对端资料 Type=BOT → 该单聊行
-					// 置位机器人徽标（owner→cmd 46 链路的数据落地）。
-					if rec, ok := c.chats[peerToChat[peer]]; ok && entryIsBot(profile.Type) {
-						rec.bot = true
-					}
+				c.resolvedNames[peer] = strings.TrimSpace(profile.Name)
+				c.resolvedProfiles[peer] = profile
+				// iter-009 M5（AC-1）：P2P 对端资料 Type=BOT → 该单聊行
+				// 置位机器人徽标（owner→cmd 46 链路的数据落地）。
+				if rec, ok := c.chats[peerToChat[peer]]; ok && entryIsBot(profile.Type) {
+					rec.bot = true
 				}
 				chatID := peerToChat[peer]
 				if rec, ok := c.chats[chatID]; ok {

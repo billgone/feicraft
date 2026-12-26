@@ -31,8 +31,10 @@ type chatListState struct {
 	// 切换按钮（独立组件调用兼容，头部仅标题）。
 	OnTogglePanel func()
 	// FoldedOpen 是“折叠的会话”入口行展开态（宿主 App 每帧写入）；展开时
-	// 在被折叠群聊在入口行下方逐行显示。
+	// 被折叠群聊在其排序位置逐行显示。
 	FoldedOpen bool
+	// FoldEnabled 控制是否启用“折叠的会话”折叠（仅消息全部视图开启）。
+	FoldEnabled bool
 	// OnToggleFolded 是“折叠的会话”入口行点击回调（宿主 App 注入）；nil 时
 	// 入口行仍可渲染但点击不切换（独立组件调用兼容）。
 	OnToggleFolded func()
@@ -340,36 +342,39 @@ func viewFoldedChatsRow(c *ui.Context, folded []uimodel.ChatEntry, onToggle func
 
 // viewChatList 渲染会话列表列：头部标题 + 滚动行列表（需求 R4）。
 // 未传宽度时使用默认 ChatListWidth，保持既有独立组件调用兼容。
+// iter-023 折叠的会话：FoldEnabled 时把免打扰群聊折叠为“折叠的会话”入口
+// 行，入口行位于首个被折叠会话的排序位置（官方列表同一行式，不沉底）；
+// 收起时跳过被折叠会话，展开时在其排序位置逐行显示并可点选。
 func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect func(chatID string), width ...float32) {
-	s.viewFolded(c, chats, nil, onSelect, width...)
-}
-
-// viewFolded 是带“折叠的会话”入口的列表渲染（iter-023 会话列表保真）：主
-// 列表行之后渲染入口行；FoldedOpen 时在入口行下方展开被折叠会话（可点选）。
-func (s *chatListState) viewFolded(c *ui.Context, chats, folded []uimodel.ChatEntry, onSelect func(chatID string), width ...float32) {
 	columnWidth := float32(ChatListWidth)
 	if len(width) > 0 && width[0] > 0 {
 		columnWidth = width[0]
 	}
 	now := s.clock()
+	var folded []uimodel.ChatEntry
+	if s.FoldEnabled {
+		_, folded = splitFoldedChats(chats)
+	}
 	ui.Column(c).Width(columnWidth).FillHeight().Shrink(0).Background(pal(c).BgList).Gap(0).Padding(10, 8, 4, 8).Children(func() {
 		s.viewHeader(c)
-		if len(chats) == 0 && len(folded) == 0 {
+		if len(chats) == 0 {
 			ui.Text(c, "暂无会话").FontSize(FontAux).TextColor(pal(c).TextMuted).Padding(12, 6)
 			return
 		}
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).FillWidth().Gap(0).Children(func() {
+				foldRowShown := false
 				for _, chat := range chats {
-					viewChatRow(c, now, chat, onSelect)
-				}
-				if len(folded) > 0 {
-					viewFoldedChatsRow(c, folded, s.OnToggleFolded)
-					if s.FoldedOpen {
-						for _, chat := range folded {
-							viewChatRow(c, now, chat, onSelect)
+					if len(folded) > 0 && isFoldableChat(chat) {
+						if !foldRowShown {
+							viewFoldedChatsRow(c, folded, s.OnToggleFolded)
+							foldRowShown = true
+						}
+						if !s.FoldedOpen {
+							continue
 						}
 					}
+					viewChatRow(c, now, chat, onSelect)
 				}
 			})
 		})
