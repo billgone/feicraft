@@ -361,20 +361,44 @@ func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect 
 			ui.Text(c, "暂无会话").FontSize(FontAux).TextColor(pal(c).TextMuted).Padding(12, 6)
 			return
 		}
+		// 入口行位置（官方对照）：位于首个免打扰会话的排序位置——免打扰组
+		// 聊天（折叠集）与免打扰单聊在官方列表中位于同一低排序区间，入口行
+		// 落在该区间首位（官方截图：桑运昌之后、ops 之前）；无免打扰会话时
+		// 回退首个折叠会话位置 / 列表末尾。
+		insertAt := len(chats)
+		if len(folded) > 0 {
+			found := false
+			for i, chat := range chats {
+				if chat.Muted {
+					insertAt = i
+					found = true
+					break
+				}
+			}
+			if !found {
+				for i, chat := range chats {
+					if isFoldableChat(chat) {
+						insertAt = i
+						break
+					}
+				}
+			}
+		}
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).FillWidth().Gap(0).Children(func() {
-				foldRowShown := false
-				for _, chat := range chats {
+				for i, chat := range chats {
+					if len(folded) > 0 && i == insertAt {
+						viewFoldedChatsRow(c, folded, s.OnToggleFolded)
+					}
 					if len(folded) > 0 && isFoldableChat(chat) {
-						if !foldRowShown {
-							viewFoldedChatsRow(c, folded, s.OnToggleFolded)
-							foldRowShown = true
-						}
 						if !s.FoldedOpen {
 							continue
 						}
 					}
 					viewChatRow(c, now, chat, onSelect)
+				}
+				if len(folded) > 0 && insertAt >= len(chats) {
+					viewFoldedChatsRow(c, folded, s.OnToggleFolded)
 				}
 			})
 		})

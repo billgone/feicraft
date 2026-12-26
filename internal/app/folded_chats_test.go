@@ -110,7 +110,7 @@ func TestChatListFoldedRowExpandsAndCollapses(t *testing.T) {
 	if !tester.HasText("ops") {
 		t.Fatalf("免打扰单聊 ops 不应被折叠: %v", tester.Texts())
 	}
-	// 入口行必须位于首个被折叠会话的排序位置（不沉底；官方列表在排序位置
+	// 入口行必须位于首个免打扰会话的排序位置（不沉底；官方列表在排序位置
 	// 显示同一行式）。
 	foldRect, ok := tester.Find("折叠的会话")
 	if !ok {

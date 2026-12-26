@@ -30,6 +30,11 @@ type Profile struct {
 	// AnotherName 是成员另一名字（Chatter.another_name=38）；无 alias 时官方
 	// 组合为 name(anotherName)（默认 NAME_FIRST 格式）。
 	AnotherName string
+	// LocalizedName 是本地化显示名（Chatter.display_name=43 的 I18NVal：
+	// zh-CN/i18n_vals 或 default_val）。官方 getDisplayName 优先级第三位
+	// （alias → nameWithAnotherName → localizedName）；真机样本 name="于先生"
+	// 而官方列表显示 localizedName="于禹洋"。
+	LocalizedName string
 	// Email/EnterpriseEmail 是邮箱（Chatter.email=25 / enterprise_email=35），
 	// 协议明确可为空；资料卡邮箱行先取 Email、空回退 EnterpriseEmail。
 	Email           string
@@ -73,6 +78,7 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 		profile := Profile{ID: id, Name: chatter.GetName(), TenantID: chatter.GetTenantId(), AvatarURL: chatter.GetAvatarUrl(), Type: chatter.GetType(), Departments: departmentValues(chatter.GetDepartment()),
 			Alias:           chatter.GetAlias(),
 			AnotherName:     chatter.GetAnotherName(),
+			LocalizedName:   chatterLocalizedName(chatter),
 			Email:           chatter.GetEmail(),
 			EnterpriseEmail: chatter.GetEnterpriseEmail(),
 			Description:     chatter.GetDescription(),
@@ -98,9 +104,25 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 	return profiles, nil
 }
 
+// chatterLocalizedName 取 Chatter.display_name（I18NVal）的本地化展示名：
+// 先 zh-CN/zh_CN 变体，再 default_val；缺失回退空串（由调用方回退 Name）。
+func chatterLocalizedName(chatter *pbentities.Chatter) string {
+	displayName := chatter.GetDisplayName()
+	if displayName == nil {
+		return ""
+	}
+	for _, locale := range []string{"zh-CN", "zh_CN"} {
+		if value := strings.TrimSpace(displayName.GetI18NVals()[locale]); value != "" {
+			return value
+		}
+	}
+	return strings.TrimSpace(displayName.GetDefaultVal())
+}
+
 // PreferredName 返回官方显示名（messenger.asar getDisplayName：alias →
-// nameWithAnotherName → localizedName）。无 alias 且无 anotherName 时回退
-// Name；协议字段均可为空，空串由调用方决定回退（如显示 id）。
+// nameWithAnotherName → localizedName）。无 alias 且无 anotherName 时取
+// localizedName（display_name 本地化）再回退 Name；协议字段均可为空，空串
+// 由调用方决定回退（如显示 id）。
 func (p Profile) PreferredName() string {
 	if alias := strings.TrimSpace(p.Alias); alias != "" {
 		return alias
@@ -111,6 +133,9 @@ func (p Profile) PreferredName() string {
 			return another
 		}
 		return name + "(" + another + ")"
+	}
+	if localized := strings.TrimSpace(p.LocalizedName); localized != "" {
+		return localized
 	}
 	return name
 }

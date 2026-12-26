@@ -17,6 +17,7 @@ func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
 		"ou_full": {Id: goproto.String("ou_full"), Name: goproto.String("余强"),
 			Alias:           goproto.String("yuqiang"),
 			AnotherName:     goproto.String("阿强"),
+			DisplayName:     &pbentities.I18NVal{DefaultVal: goproto.String("余强强"), I18NVals: map[string]string{"zh-CN": "余强(京)"}},
 			Email:           goproto.String("yuqiang@example.com"),
 			EnterpriseEmail: goproto.String("yuqiang@corp.example.com"),
 			Description:     goproto.String("平台研发"),
@@ -40,7 +41,7 @@ func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
 		t.Fatalf("资料数量 = %d, want 2", len(profiles))
 	}
 	full := profiles[0]
-	if full.Alias != "yuqiang" || full.AnotherName != "阿强" || full.Email != "yuqiang@example.com" ||
+	if full.Alias != "yuqiang" || full.AnotherName != "阿强" || full.LocalizedName != "余强(京)" || full.Email != "yuqiang@example.com" ||
 		full.EnterpriseEmail != "yuqiang@corp.example.com" || full.Description != "平台研发" {
 		t.Fatalf("资料卡字段投影缺失: %+v", full)
 	}
@@ -65,6 +66,8 @@ func TestProfilePreferredNamePriority(t *testing.T) {
 		{"alias 优先", Profile{Name: "于先生", Alias: "于禹洋"}, "于禹洋"},
 		{"alias 优先于 anotherName", Profile{Name: "于先生", Alias: "于禹洋", AnotherName: "阿宇"}, "于禹洋"},
 		{"无 alias 组合 name(anotherName)", Profile{Name: "于先生", AnotherName: "于禹洋"}, "于先生(于禹洋)"},
+		{"无 alias/anotherName 取 localizedName", Profile{Name: "于先生", LocalizedName: "于禹洋"}, "于禹洋"},
+		{"localizedName 优先于 name", Profile{Name: "季老师", LocalizedName: "季明"}, "季明"},
 		{"仅 anotherName", Profile{AnotherName: "于禹洋"}, "于禹洋"},
 		{"仅 name", Profile{Name: "于先生"}, "于先生"},
 		{"空白回退空串", Profile{}, ""},
