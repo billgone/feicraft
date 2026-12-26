@@ -1321,6 +1321,12 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 		}
 		return ""
 	}
+	a.messageList.preferredName = func(userID string) string {
+		if profile, ok := a.controller.ProfileOf(userID); ok {
+			return strings.TrimSpace(profile.MessageDisplayName())
+		}
+		return ""
+	}
 	entry, hasEntry := activeChatEntry(state)
 	ui.Column(c).Grow(1).FillHeight().Gap(0).Children(func() {
 		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟

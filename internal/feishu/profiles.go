@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/qiangyt/FeiCraft/internal/model"
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
@@ -146,6 +147,20 @@ func (p Profile) PreferredName() string {
 	return name
 }
 
+// MessageDisplayName 返回消息发送者/提及展示名：有 alias 时保留原始 Name
+// （消息行由 UI 的 senderAlias 钩子按既有“名字（别名）”格式追加），否则走
+// PreferredName（localizedName → name(anotherName) → Name）。真机样本
+// 于先生 display_name.zh_cn="于禹洋" 无 alias → 返回"于禹洋"。
+func (p Profile) MessageDisplayName() string {
+	if alias := strings.TrimSpace(p.Alias); alias != "" {
+		return strings.TrimSpace(p.Name)
+	}
+	if preferred := strings.TrimSpace(p.PreferredName()); preferred != "" {
+		return preferred
+	}
+	return strings.TrimSpace(p.Name)
+}
+
 func departmentValues(departments []*pbentities.Department) []*pbentities.Department {
 	result := make([]*pbentities.Department, 0, len(departments))
 	for _, department := range departments {
@@ -172,4 +187,10 @@ func directLeaderName(departments []*pbentities.Department) string {
 		}
 	}
 	return ""
+}
+
+// RefreshMessageStates 刷新已加载窗口消息的服务端状态/投影（撤回=DELETED、
+// 修改=MODIFIED）：复用 cmd 43 按 position 拉取最新 entities.Message。
+func (c *Client) RefreshMessageStates(ctx context.Context, chatID string, positions []int32) ([]model.Message, error) {
+	return c.PullHistoryMessages(ctx, chatID, positions)
 }

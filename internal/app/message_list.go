@@ -99,15 +99,14 @@ func messageListRelativeDateText(at, now time.Time) string {
 	}
 }
 
-// buildDisplayRows 生成消息流行模型：日期分隔行 + 消息行（组首与 self 标记）。
+// buildDisplayRows 生成消息流行模型：日期分隔行 + 消息行（头像与 self 标记）。
 // 无 CreatedAt 的消息不产生分隔行，行序与消息切片一一对应；now 为注入时钟
-// （相对日期分隔文案的判定基准）。
+// （相对日期分隔文案的判定基准）。2026-12-26 官方窗口对照：飞书消息流
+// 不对同一发送者连续消息做合并——每条消息独立展示头像/名字/气泡（撤回
+// 状态行与系统消息仍为居中灰字行，无头像与名字）。
 func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time) []displayRow {
 	rows := make([]displayRow, 0, len(messages)+4)
 	var lastDate time.Time
-	lastSender := ""
-	lastSelf := false
-	started := false
 	sameDay := func(a, b time.Time) bool {
 		ay, am, ad := a.Date()
 		by, bm, bd := b.Date()
@@ -117,25 +116,26 @@ func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time
 		if !message.CreatedAt.IsZero() {
 			if lastDate.IsZero() || !sameDay(message.CreatedAt, lastDate) {
 				rows = append(rows, displayRow{separator: true, dateText: messageListRelativeDateText(message.CreatedAt, now)})
-				started = false
 			}
 			lastDate = message.CreatedAt
 		}
 		self := selfID != "" && message.SenderID == selfID
-		isSystem := message.Kind == coremodel.MessageKindSystem
-		groupStart := !isSystem && (!started || message.SenderID != lastSender || self != lastSelf)
+		isSpecial := message.Kind == coremodel.MessageKindSystem || messageIsRecall(message)
 		// #11（AC-6）：P2P 会话对方消息不渲染名字标签（官方"头像+气泡"，
-		// 头像保留）；群聊与话题群维持组首名字。未知会话形态（旧夹具/旧
-		// 数据）回退群聊行为，既有钉住用例不回退。
+		// 头像保留）；群聊与话题群逐条显示发送者名。
 		isGroupChat := message.ChatType != coremodel.ChatTypeP2P
 		rows = append(rows, displayRow{
-			index: i, avatar: groupStart, self: self,
-			header: groupStart && !self && isGroupChat,
+			index: i, avatar: !isSpecial, self: self,
+			header: !isSpecial && !self && isGroupChat,
 		})
-		started = true
-		lastSender, lastSelf = message.SenderID, self
 	}
 	return rows
+}
+
+// messageIsRecall 判断消息是否为已撤回（entities.Message.status=DELETED）：
+// 官方渲染为居中灰字“{发送者} 撤回了一条消息”，不显示原气泡内容。
+func messageIsRecall(message coremodel.Message) bool {
+	return message.Status == coremodel.MessageStatusDeleted
 }
 
 // messageListState 保存活动会话的虚拟列表位置。切换会话时重置，同一会话
@@ -174,6 +174,9 @@ type messageListState struct {
 	startP2PChat    func(userID string)
 	// senderAlias 按发送者 ID 返回资料别名（M3）；空串表示无别名。
 	senderAlias func(senderID string) string
+	// preferredName 按用户 ID 返回消息展示名（Profile.MessageDisplayName：
+	// localizedName 优先，不受旧缓存 SenderName 影响）；空串表示未解析。
+	preferredName func(userID string) string
 	// card 是打开的成员资料卡（nil 关闭）；cardNote 是备注输入的本地状态
 	// （仅本地，不落库）。cardAnchor 是当前帧命中的 @段元素（锚点），每帧
 	// 在 view 开头重置、bodyContent 构建命中段时记录。
@@ -324,19 +327,32 @@ func (s *messageListState) cachedModel(messages []coremodel.Message) (string, []
 // aliasFingerprint 计算消息切片发送者别名的廉价指纹（M3）：别名在消息内容
 // 不变时仍可能因资料解析到达而变化，标签缓存必须随之重建。
 func (s *messageListState) aliasFingerprint(messages []coremodel.Message) uint64 {
-	if s.senderAlias == nil {
+	if s.senderAlias == nil && s.preferredName == nil {
 		return 0
 	}
 	var h uint64
-	for _, message := range messages {
-		id := message.SenderID
-		alias := s.aliasOf(id)
-		if alias == "" {
-			continue
+	mix := func(id, label string) {
+		if id == "" || label == "" {
+			return
 		}
-		h ^= uint64(len(id))<<32 ^ uint64(len(alias))
-		for _, r := range id + alias {
+		h ^= uint64(len(id))<<32 ^ uint64(len(label))
+		for _, r := range id + label {
 			h = h*31 + uint64(r)
+		}
+	}
+	seen := map[string]struct{}{}
+	for _, message := range messages {
+		if _, ok := seen[message.SenderID]; !ok {
+			seen[message.SenderID] = struct{}{}
+			mix(message.SenderID, s.aliasOf(message.SenderID))
+			mix(message.SenderID, s.preferredNameOf(message.SenderID))
+		}
+		for _, mention := range message.Mentions {
+			if _, ok := seen[mention.UserID]; ok {
+				continue
+			}
+			seen[mention.UserID] = struct{}{}
+			mix(mention.UserID, s.preferredNameOf(mention.UserID))
 		}
 	}
 	return h
@@ -371,7 +387,7 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 		if message.SenderID != "" && message.SenderID == s.selfID {
 			sender = "你"
 		}
-		summary := sender + ": " + messageListBody(message)
+		summary := sender + ": " + s.displayBody(message)
 		runes := []rune(summary)
 		if len(runes) > 120 {
 			summary = string(runes[:120])
@@ -444,6 +460,24 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	}
 }
 
+// recallRow 渲染已撤回消息（status=DELETED）：官方为居中灰字
+// “{发送者} 撤回了一条消息”，无气泡/头像/发送者名字标签；自己撤回显示“你”。
+func (s *messageListState) recallRow(c *ui.Context, message coremodel.Message) {
+	name := ""
+	if s.selfID != "" && message.SenderID == s.selfID {
+		name = "你"
+	} else {
+		name = strings.TrimSpace(s.senderName(message))
+	}
+	text := "撤回了一条消息"
+	if name != "" {
+		text = name + " 撤回了一条消息"
+	}
+	ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
+		ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted)
+	})
+}
+
 // systemRow 渲染系统消息居中行（迭代 015）：无 Mentions 保持既有纯文本行
 // （灰字居中）；有 Mentions（CHATTER 可点击变量）按分段渲染——普通段
 // TextMuted 灰字、mention 段 Accent 可点击（复用资料卡链路；系统行无气泡
@@ -491,6 +525,10 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 		return
 	}
 	message := messages[row.index]
+	if messageIsRecall(message) {
+		s.recallRow(c, message)
+		return
+	}
 	if message.Kind == coremodel.MessageKindSystem {
 		s.systemRow(c, row, message)
 		return
@@ -744,7 +782,7 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 	ui.Row(c).Wrap().Gap(0).FillWidth().AlignItems(ui.Center).Children(func() {
 		for _, segment := range segments {
 			if segment.mention == nil {
-				ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+				renderInlineBody(c, segment.text)
 				continue
 			}
 			// 传递提及在 Mentions 里的真实下标（段序号 ≠ 提及序号）。
@@ -770,10 +808,13 @@ func (s *messageListState) mentionChipAt(c *ui.Context, message coremodel.Messag
 		// 时不渲染空段（非兜底）。
 		return
 	}
-	chip := ui.ButtonBase(c).Label(mention.Text).Shrink(0)
+	// 显示名按资料展示名覆盖（真机样本：消息原文 @于先生，官方显示
+	// @于禹洋——消息内容持久化的是旧名，资料 display_name.zh_cn 才是权威）。
+	displayText := s.mentionDisplayText(mention)
+	chip := ui.ButtonBase(c).Label(displayText).Shrink(0)
 	applyHoverBackground(c, chip, ui.Transparent, !specialMentionTargets[mention.UserID])
 	chip.Children(func() {
-		ui.Text(c, mention.Text).FontSize(fontSize).TextColor(pal(c).Accent)
+		ui.Text(c, displayText).FontSize(fontSize).TextColor(pal(c).Accent)
 	})
 	if specialMentionTargets[mention.UserID] {
 		// 特殊目标（@所有人等，显式映射表）：仅高亮，点击无动作。
@@ -1172,14 +1213,64 @@ func (s *messageListState) aliasOf(senderID string) string {
 	return strings.TrimSpace(s.senderAlias(senderID))
 }
 
-// senderName 别名感知的发送者展示名（M3）。
+// mentionDisplayText 返回 @提及的展示文本：资料展示名可得时替换旧名，
+// 保留原 "@" 前缀；资料未解析保持原文。
+func (s *messageListState) mentionDisplayText(mention coremodel.Mention) string {
+	display := mention.Text
+	if preferred := s.preferredNameOf(mention.UserID); preferred != "" {
+		if strings.HasPrefix(display, "@") {
+			return "@" + preferred
+		}
+		return preferred
+	}
+	return display
+}
+
+// displayBody 返回消息正文的可访问性/引用摘要展示文本：@提及段替换为
+// 资料展示名（与气泡视觉一致），其余沿用 messageListBody。
+func (s *messageListState) displayBody(message coremodel.Message) string {
+	body := messageListBody(message)
+	if len(message.Mentions) == 0 || message.Text == "" {
+		return body
+	}
+	segments := splitMentionSegments(message.Text, message.Mentions)
+	if segments == nil {
+		return body
+	}
+	var b strings.Builder
+	for _, segment := range segments {
+		if segment.mention == nil {
+			b.WriteString(segment.text)
+			continue
+		}
+		b.WriteString(s.mentionDisplayText(*segment.mention))
+	}
+	if out := strings.TrimSpace(b.String()); out != "" {
+		return out
+	}
+	return body
+}
+
+// preferredNameOf 返回资料展示名（localizedName 优先）；未注入或未解析返回空。
+func (s *messageListState) preferredNameOf(userID string) string {
+	if s.preferredName == nil || userID == "" {
+		return ""
+	}
+	return strings.TrimSpace(s.preferredName(userID))
+}
+
+// senderName 别名/资料显示名感知的发送者展示名（M3）。
 func (s *messageListState) senderName(message coremodel.Message) string {
-	return senderDisplayName(messageListSender(message), s.aliasOf(message.SenderID))
+	name := messageListSender(message)
+	if preferred := s.preferredNameOf(message.SenderID); preferred != "" {
+		name = preferred
+	}
+	return senderDisplayName(name, s.aliasOf(message.SenderID))
 }
 
 // labelFor 别名感知的无障碍行标签。
 func (s *messageListState) labelFor(message coremodel.Message) string {
-	body := messageListBody(message)
+	body := s.displayBody(message)
 	if sender := s.senderName(message); sender != "" {
 		return sender + ": " + body
 	}
@@ -1225,6 +1316,9 @@ func splitMentionSegments(text string, mentions []coremodel.Mention) []mentionSe
 }
 
 func messageListBody(message coremodel.Message) string {
+	if messageIsRecall(message) {
+		return "撤回了一条消息"
+	}
 	switch message.Kind {
 	case coremodel.MessageKindImage:
 		return "[图片]"

@@ -63,9 +63,10 @@ func TestBuildDisplayRows(t *testing.T) {
 	if len(separators) != 2 || separators[0] != "昨天" || separators[1] != "今天" {
 		t.Fatalf("日期分隔行错误: %v", separators)
 	}
-	// 组首条：张三(d1、d2 跨分隔后重新分组)、李四(d3)；自己消息不显示名字。
-	if len(headers) != 3 || headers[0] != "张三" || headers[1] != "张三" || headers[2] != "李四" {
-		t.Fatalf("发送者分组标记错误: %v", headers)
+	// 官方消息流不合并同一发送者连续消息：每条非自己消息都显示名字。
+	// 张三(d1,d2)、李四(d3,d4)；自己消息不显示名字。
+	if len(headers) != 4 || headers[0] != "张三" || headers[1] != "张三" || headers[2] != "李四" || headers[3] != "李四" {
+		t.Fatalf("发送者名字标记错误: %v", headers)
 	}
 	selfSeen := false
 	for _, row := range rows {
@@ -91,9 +92,9 @@ func TestMessageListBubbleLayout(t *testing.T) {
 			t.Fatalf("消息流缺少 %q: %v", want, tester.Texts())
 		}
 	}
-	// 组首名字作为独立文本节点恰好一次（连续消息不重复显示名字）。
-	if got := countExactText(tester.Texts(), "李四"); got != 1 {
-		t.Fatalf("组首名字应恰好出现一次，实际 %d: %v", got, tester.Texts())
+	// 同一发送者连续消息不合并：每条消息独立显示名字（李四 2 次）。
+	if got := countExactText(tester.Texts(), "李四"); got != 2 {
+		t.Fatalf("连续消息每条都应显示发送者名，实际 %d: %v", got, tester.Texts())
 	}
 	// 自己消息：无发送者名、无“已读”文字标签（官方已读标记为纯图标，
 	// iter-006 曾误加“已读”文字），且 ReadCheck 单勾图标仍渲染在气泡左下

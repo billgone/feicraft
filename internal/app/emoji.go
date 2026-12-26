@@ -64,45 +64,98 @@ func replaceEmojiPlaceholders(text string) string {
 	return b.String()
 }
 
-// renderBodyWithEmoji 渲染正文表情：官方艺术字优先（雪碧图子图 24x24 DIP），
-// 未收录的占位回退 Unicode emoji 字符（系统字体），未收录且无映射保留原文本。
-// 官方表情是定制小黄脸图片（官方艺术字），用户要求全部使用官方艺术字。
+// renderBodyWithEmoji 渲染正文表情与 http(s) 链接：官方艺术字优先（雪碧图
+// 子图 24x24 DIP），未收录的占位回退 Unicode emoji 字符（系统字体），未收录
+// 且无映射保留原文本；http(s) 链接按官方样式以品牌蓝渲染并可点击经系统
+// 浏览器打开（官方窗口对照：URL 为蓝色可点击文本）。
 func renderBodyWithEmoji(c *ui.Context, text string) {
-	if !strings.Contains(text, "[") {
+	if !hasInlineSpecial(text) {
 		ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 		return
 	}
 	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
-		for i := 0; i < len(text); {
-			if text[i] == '[' {
-				if j := strings.IndexByte(text[i:], ']'); j > 1 {
-					name := text[i+1 : i+j]
-					if src := emojiSpriteSource(name); src != nil {
-						// 官方艺术字：雪碧图子图 24x24 DIP（96x96 源区缩放）。
-						ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
-						i += j + 1
-						continue
-					}
-					if emoji, ok := emojiPlaceholders[name]; ok {
-						ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary)
-						i += j + 1
-						continue
-					}
+		renderInlineBody(c, text)
+	})
+}
+
+// hasInlineSpecial 判断文本是否含表情占位或 http(s) 链接。
+func hasInlineSpecial(text string) bool {
+	return strings.ContainsAny(text, "[") || strings.Contains(text, "http://") || strings.Contains(text, "https://")
+}
+
+// renderInlineBody 把文本按官方富文本顺序直接发射到当前容器（表情图/文本/
+// 蓝色链接按钮），供普通正文 Row.Wrap 与 @提及分段复用。未知 [占位] 与
+// 未收录表情保留原文本（可见错误态，不吞内容）。
+func renderInlineBody(c *ui.Context, text string) {
+	for i := 0; i < len(text); {
+		if strings.HasPrefix(text[i:], "http://") || strings.HasPrefix(text[i:], "https://") {
+			end := i
+			for end < len(text) && text[end] > ' ' && text[end] < 0x80 {
+				end++
+			}
+			raw := text[i:end]
+			url := strings.TrimRight(raw, ".,;:!?)]}")
+			if url != "" {
+				emitLink(c, url)
+				i += len(url)
+				continue
+			}
+		}
+		if text[i] == '[' {
+			if j := strings.IndexByte(text[i:], ']'); j > 1 {
+				name := text[i+1 : i+j]
+				if src := emojiSpriteSource(name); src != nil {
+					// 官方艺术字：雪碧图子图 24x24 DIP（96x96 源区缩放）。
+					ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
+					i += j + 1
+					continue
+				}
+				if emoji, ok := emojiPlaceholders[name]; ok {
+					ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+					i += j + 1
+					continue
 				}
 			}
-			// 普通文本段（到下一个 [ 或末尾）。当前位置本身可能就是未识别
-			// 的 '['，必须从 i+1 查找，否则 next=0 会让渲染帧死循环。
-			next := strings.IndexByte(text[i+1:], '[')
-			if next < 0 {
-				next = len(text) - i
-			} else {
-				next++
-			}
-			segment := text[i : i+next]
-			if segment != "" {
-				ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
-			}
-			i += next
 		}
+		// 普通文本段（到下一个 [ 或 http(s) 开头或末尾）。当前位置本身可能
+		// 就是未识别的 '['/链接前缀，必须从 i+1 查找，否则 next=0 会死循环。
+		next := nextInlineSpecial(text, i+1)
+		if next <= i {
+			next = len(text)
+		}
+		segment := text[i:next]
+		if segment != "" {
+			ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		}
+		i = next
+	}
+}
+
+// nextInlineSpecial 返回 from 之后最早出现的表情占位/链接起点；无则返回 len。
+func nextInlineSpecial(text string, from int) int {
+	if from > len(text) {
+		return len(text)
+	}
+	best := len(text)
+	for _, marker := range []string{"[", "http://", "https://"} {
+		if idx := strings.Index(text[from:], marker); idx >= 0 {
+			if at := from + idx; at < best {
+				best = at
+			}
+		}
+	}
+	return best
+}
+
+// emitLink 渲染一个 http(s) 链接：品牌蓝文本、可点击经系统浏览器打开；悬停
+// 叠加 HoverFill（与 @提及/按钮同口径）。仅 http/https 可点（协议白名单）。
+func emitLink(c *ui.Context, url string) {
+	link := ui.ButtonBase(c).Label(url).Shrink(0)
+	link.Children(func() {
+		ui.Text(c, url).FontSize(FontBody).TextColor(pal(c).Accent)
 	})
+	if link.Clicked() {
+		c.OpenURL(strings.TrimSpace(url))
+		c.Invalidate()
+	}
 }

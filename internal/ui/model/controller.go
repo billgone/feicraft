@@ -111,6 +111,12 @@ type HistoryClient interface {
 	PullHistoryMessages(context.Context, string, []int32) ([]coremodel.Message, error)
 }
 
+// MessageStateClient 是可选的消息状态刷新能力（撤回/修正在服务端变更后的
+// 窗口刷新，cmd 43 复用）；生产 feishu.Client 实现，旧测试替身缺省跳过。
+type MessageStateClient interface {
+	RefreshMessageStates(context.Context, string, []int32) ([]coremodel.Message, error)
+}
+
 // CatchupClient 是协议补收能力；与实时消息通道独立，不阻塞 WS 读循环。
 type CatchupClient interface {
 	CatchUp(context.Context, feishu.CatchUpInput, feishu.CatchupOptions) (*feishu.CatchUpResult, error)
@@ -369,6 +375,9 @@ type Controller struct {
 	// hydrate 预填的缓存资料未含 alias/another_name 等显示名字段，连接后
 	// 每代对单聊对端补拉一次 cmd 46 以按官方优先级刷新会话名（iter-023）。
 	profileGen map[string]uint64
+	// stateRefreshGen 记录会话窗口消息状态刷新最近完成的 generation，
+	// 避免每次点开会话重复拉取；新代际/重连后在 resetChatsLocked 清空。
+	stateRefreshGen map[string]uint64
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -397,6 +406,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		selfReactionVersions:    map[string]int64{},
 		flaggedChats:            map[string]bool{},
 		profileGen:              map[string]uint64{},
+		stateRefreshGen:         map[string]uint64{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
 	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
@@ -619,6 +629,9 @@ func (c *Controller) bumpChatRankLocked(rec *chatRecord) {
 // 卡片占位且无 Card、文件占位且无文件名、系统/图片占位且 Kind 未投影。
 // 用于连接补收后自动回填会话列表预览（官方列表直接显示卡片摘要/文件名）。
 func tailNeedsBackfill(tail coremodel.Message) bool {
+	if tail.Status == coremodel.MessageStatusDeleted {
+		return false
+	}
 	switch tail.Text {
 	case legacyCardPlaceholderText:
 		return tail.Card == nil
@@ -638,6 +651,12 @@ func tailNeedsBackfill(tail coremodel.Message) bool {
 // "[卡片]" 占位（禁静默兜底）。其余消息沿用投影文本（表情占位由渲染层转
 // 官方表情图）。
 func chatTailPreviewText(last coremodel.Message) string {
+	if last.Status == coremodel.MessageStatusDeleted {
+		if name := strings.TrimSpace(last.SenderName); name != "" {
+			return name + " 撤回了一条消息"
+		}
+		return "撤回了一条消息"
+	}
 	if last.Kind != coremodel.MessageKindCard {
 		return last.Text
 	}
@@ -743,6 +762,7 @@ func (c *Controller) resetChatsLocked() {
 	c.flagCount = 0
 	c.flaggedChats = map[string]bool{}
 	c.profileGen = map[string]uint64{}
+	c.stateRefreshGen = map[string]uint64{}
 	c.state.FlagCount = 0
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
@@ -1397,7 +1417,9 @@ func (c *Controller) backfillResolvedProfilesLocked(rec *chatRecord) {
 		if !ok {
 			continue
 		}
-		if name := strings.TrimSpace(profile.Name); name != "" {
+		if name := strings.TrimSpace(profile.MessageDisplayName()); name != "" {
+			rec.log[i].SenderName = name
+		} else if name := strings.TrimSpace(profile.Name); name != "" {
 			rec.log[i].SenderName = name
 		}
 		if avatar := strings.TrimSpace(profile.AvatarURL); avatar != "" {
@@ -1896,10 +1918,12 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 		if current {
 			names := make(map[string]string, len(profiles))
 			preferred := make(map[string]string, len(profiles))
+			messageNames := make(map[string]string, len(profiles))
 			profilesByID := make(map[string]feishu.Profile, len(profiles))
 			for _, profile := range profiles {
 				names[profile.ID] = strings.TrimSpace(profile.Name)
 				preferred[profile.ID] = profile.PreferredName()
+				messageNames[profile.ID] = strings.TrimSpace(profile.MessageDisplayName())
 				profilesByID[profile.ID] = profile
 			}
 			// 资料展示字段完整写入用户缓存；空资料不写，避免覆盖已有头像。
@@ -1937,8 +1961,16 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 				// 行徽标（含此前轮次解析出的资料，按缓存重算）。
 				c.refreshChatBotLocked(rec)
 				for i := range rec.log {
-					if name, ok := names[rec.log[i].SenderID]; ok && name != "" {
+					senderID := rec.log[i].SenderID
+					name := messageNames[senderID]
+					if name == "" {
+						name = names[senderID]
+					}
+					if name != "" {
 						rec.log[i].SenderName = name
+						if senderID == rec.tailSenderID {
+							rec.tailSenderName = name
+						}
 					}
 				}
 				c.rebuildChatLinesLocked(rec, accountID)
@@ -2325,6 +2357,197 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 	}
 }
 
+// applyMessageStateUpdate 处理同 ID 重复推送携带的状态变更（撤回/修改）：
+// 去重路径原实现直接丢弃，导致服务端撤回事件不回写本地行。只接受
+// DELETED/MODIFIED 状态，合并后刷新内存行、转录、预览并落库。
+func (c *Controller) applyMessageStateUpdate(client Client, accountID string, generation uint64, incoming coremodel.Message) {
+	if incoming.ID == "" || incoming.ChatID == "" || incoming.Status == coremodel.MessageStatusUnknown {
+		return
+	}
+	if incoming.Status != coremodel.MessageStatusDeleted && incoming.Status != coremodel.MessageStatusModified {
+		return
+	}
+	c.mu.Lock()
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return
+	}
+	rec := c.chats[incoming.ChatID]
+	if rec == nil {
+		c.mu.Unlock()
+		return
+	}
+	idx := -1
+	for i := range rec.log {
+		if rec.log[i].ID == incoming.ID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		c.mu.Unlock()
+		return
+	}
+	local := rec.log[idx]
+	if local.Status == incoming.Status && (incoming.Status != coremodel.MessageStatusModified ||
+		(incoming.Text == "" || incoming.Text == local.Text)) {
+		c.mu.Unlock()
+		return
+	}
+	merged := c.mergeMentionBackfillMessage(local, incoming)
+	if incoming.Status == coremodel.MessageStatusModified && incoming.Text == "" {
+		merged.Text = local.Text
+		merged.Mentions = local.Mentions
+	}
+	rec.log[idx] = merged
+	if idx == len(rec.log)-1 {
+		c.noteChatTailLocked(rec, merged, accountID)
+	}
+	c.rebuildChatLinesLocked(rec, accountID)
+	if c.state.ActiveChatID == incoming.ChatID {
+		c.state.Transcript = transcriptOf(rec.lines)
+	}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+	if c.store != nil && c.ctx.Err() == nil {
+		c.updateStoredMessage(c.ctx, accountID, merged)
+	}
+}
+
+// updateStoredMessage 把合并后的消息投影写回既有存储行（保留原 origin/
+// stale/received_at 语义）；失败记 Warn 不阻塞展示。
+func (c *Controller) updateStoredMessage(ctx context.Context, accountID string, updated coremodel.Message) {
+	if c.store == nil || updated.ID == "" || updated.ChatID == "" {
+		return
+	}
+	existing, ok, err := c.store.GetMessage(ctx, accountID, updated.ChatID, updated.ID)
+	if err != nil {
+		c.logger.Warn("消息状态更新读取失败", "chat_id", updated.ChatID, "message_id", updated.ID,
+			"error", logging.RedactText(err.Error()))
+		return
+	}
+	if !ok {
+		return
+	}
+	row, err := messageToStore(accountID, updated, existing.Origin, existing.Stale, existing.ReceivedAt)
+	if err != nil {
+		c.logger.Warn("消息状态更新编码失败", "chat_id", updated.ChatID, "message_id", updated.ID,
+			"error", logging.RedactText(err.Error()))
+		return
+	}
+	if err := c.store.UpdateMessage(ctx, row); err != nil {
+		c.logger.Warn("消息状态更新写库失败", "chat_id", updated.ChatID, "message_id", updated.ID,
+			"error", logging.RedactText(err.Error()))
+	}
+}
+
+// scheduleMessageStateRefreshLocked 为会话窗口内最近 50 条已加载消息安排
+// 一次服务端状态刷新（撤回/修改校正），每会话每代最多一次；仅对实现了
+// MessageStateClient 的客户端生效（旧测试替身缺省跳过）。调用方持有 c.mu。
+func (c *Controller) scheduleMessageStateRefreshLocked(chatID string, client Client, accountID string, generation uint64) {
+	if client == nil || client.State() != coremodel.Connected || !c.connectionCurrentLocked(client, accountID, generation) {
+		return
+	}
+	if _, ok := client.(MessageStateClient); !ok {
+		return
+	}
+	if gen, done := c.stateRefreshGen[chatID]; done && gen >= generation {
+		return
+	}
+	rec := c.chats[chatID]
+	if rec == nil || len(rec.log) == 0 {
+		return
+	}
+	positions := make([]int32, 0, 50)
+	for i := len(rec.log) - 1; i >= 0 && len(positions) < 50; i-- {
+		if rec.log[i].Position > 0 {
+			positions = append(positions, rec.log[i].Position)
+		}
+	}
+	if len(positions) == 0 {
+		return
+	}
+	c.stateRefreshGen[chatID] = generation
+	go c.refreshChatMessageStates(client, accountID, generation, chatID, positions)
+}
+
+// refreshChatMessageStates 用服务端最新投影刷新窗口消息状态/内容：撤回
+// （DELETED）与修改（MODIFIED）由服务端权威字段覆盖本地行，经 cmd 43 复用
+// 拉取；合并逻辑与历史回填一致（保留本地媒体/回应/发送者名）。
+func (c *Controller) refreshChatMessageStates(client Client, accountID string, generation uint64, chatID string, positions []int32) {
+	refresher, ok := client.(MessageStateClient)
+	if !ok || len(positions) == 0 {
+		return
+	}
+	messages, err := refresher.RefreshMessageStates(c.ctx, chatID, positions)
+	if err != nil {
+		if c.ctx.Err() == nil {
+			c.logger.Warn("刷新消息状态失败", "chat_id", chatID, "count", len(positions),
+				"error", logging.RedactText(err.Error()))
+		}
+		c.mu.Lock()
+		if c.stateRefreshGen[chatID] == generation {
+			delete(c.stateRefreshGen, chatID)
+		}
+		c.mu.Unlock()
+		return
+	}
+	byID := make(map[string]coremodel.Message, len(messages))
+	for _, message := range messages {
+		if message.ID != "" {
+			byID[message.ID] = message
+		}
+	}
+	c.mu.Lock()
+	if !c.connectionCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return
+	}
+	rec := c.chats[chatID]
+	if rec == nil {
+		c.mu.Unlock()
+		return
+	}
+	var updatedRows []coremodel.Message
+	for i := range rec.log {
+		server, found := byID[rec.log[i].ID]
+		if !found {
+			continue
+		}
+		local := rec.log[i]
+		merged := c.mergeMentionBackfillMessage(local, server)
+		if merged.Status == local.Status && merged.Text == local.Text &&
+			len(merged.Mentions) == len(local.Mentions) {
+			continue
+		}
+		rec.log[i] = merged
+		updatedRows = append(updatedRows, merged)
+		if i == len(rec.log)-1 {
+			c.noteChatTailLocked(rec, merged, accountID)
+		}
+	}
+	if len(updatedRows) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	c.rebuildChatLinesLocked(rec, accountID)
+	if c.state.ActiveChatID == chatID {
+		c.state.Transcript = transcriptOf(rec.lines)
+	}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+	if c.store != nil {
+		for _, message := range updatedRows {
+			if c.ctx.Err() != nil {
+				return
+			}
+			c.updateStoredMessage(c.ctx, accountID, message)
+		}
+	}
+}
+
 func (c *Controller) reportStoreFailure(client Client, accountID string, generation uint64) {
 	c.mu.Lock()
 	current := c.connectionCurrentLocked(client, accountID, generation)
@@ -2429,6 +2652,8 @@ func (c *Controller) consume(client Client) {
 				continue
 			}
 			if !inserted {
+				// 重复消息若携带撤回/修改状态（同 ID 的更新推送），刷新原行。
+				c.applyMessageStateUpdate(client, accountID, generation, msg)
 				continue
 			}
 
@@ -2594,6 +2819,7 @@ func (c *Controller) OpenChat(chatID, name string) error {
 			}
 		}
 		_, historyCapable = client.(HistoryClient)
+		c.scheduleMessageStateRefreshLocked(chatID, client, accountID, generation)
 	}
 	c.mu.Unlock()
 	c.changed()
@@ -2652,6 +2878,7 @@ func (c *Controller) SelectChat(chatID string) error {
 		// M4a：会话激活对窗口内旧格式行（文本含 @ 且无 mentions）触发历史
 		// 提及回填；候选收集与连接/代际校验在 ensureMentionBackfill 内复核。
 		_, historyCapable = client.(HistoryClient)
+		c.scheduleMessageStateRefreshLocked(chatID, client, accountID, generation)
 	}
 	c.mu.Unlock()
 	if ok && c.store != nil {
@@ -2947,7 +3174,9 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 	}
 	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
 	if profile, ok := c.resolvedProfiles[merged.SenderID]; ok {
-		if name := strings.TrimSpace(profile.Name); name != "" {
+		if name := strings.TrimSpace(profile.MessageDisplayName()); name != "" {
+			merged.SenderName = name
+		} else if name := strings.TrimSpace(profile.Name); name != "" {
 			merged.SenderName = name
 		}
 		if avatar := strings.TrimSpace(profile.AvatarURL); avatar != "" {
