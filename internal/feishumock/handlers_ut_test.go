@@ -21,6 +21,7 @@ import (
 	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
+	feedv1 "github.com/qiangyt/FeiCraft/internal/pb/feed/v1"
 	pbimchats "github.com/qiangyt/FeiCraft/internal/pb/im/v1/chats"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
@@ -204,6 +205,15 @@ func TestCommandHandlersDirect(t *testing.T) {
 	cards := feed.(*pbfeed.PullFeedCardsResponse)
 	if len(cards.GetCards()) != 1 || len(cards.GetChats()) != 1 || len(cards.GetMessages()) != 1 {
 		t.Fatalf("feed 形状错误: %+v", cards)
+	}
+
+	// 2484 GET_FLAGS：标记列表（Mock 空响应，形状可用）。
+	flagsResp, err := s.cmdGetFlags(marshalReq(t, &feedv1.GetFlagsRequest{Count: goproto.Int32(50)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flagsResp.(*feedv1.GetFlagsResponse) == nil {
+		t.Fatal("GET_FLAGS 响应为空")
 	}
 
 	// 12001：已登记 sid 返回；未登记 sid 缺席。

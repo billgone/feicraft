@@ -16,6 +16,7 @@ func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
 	client := actionGateway(t, []actionExchange{{command: 46, validate: func(*testing.T, []byte) {}}}, []actionReply{{command: 46, message: &pbchatters.PullChattersByIdsResponse{Chatters: map[string]*pbentities.Chatter{
 		"ou_full": {Id: goproto.String("ou_full"), Name: goproto.String("余强"),
 			Alias:           goproto.String("yuqiang"),
+			AnotherName:     goproto.String("阿强"),
 			Email:           goproto.String("yuqiang@example.com"),
 			EnterpriseEmail: goproto.String("yuqiang@corp.example.com"),
 			Description:     goproto.String("平台研发"),
@@ -39,7 +40,7 @@ func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
 		t.Fatalf("资料数量 = %d, want 2", len(profiles))
 	}
 	full := profiles[0]
-	if full.Alias != "yuqiang" || full.Email != "yuqiang@example.com" ||
+	if full.Alias != "yuqiang" || full.AnotherName != "阿强" || full.Email != "yuqiang@example.com" ||
 		full.EnterpriseEmail != "yuqiang@corp.example.com" || full.Description != "平台研发" {
 		t.Fatalf("资料卡字段投影缺失: %+v", full)
 	}
@@ -49,5 +50,28 @@ func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
 	// 无内嵌 Leader：直属上级留空（协议明确可为空，不算静默兜底）。
 	if profiles[1].LeaderName != "" {
 		t.Fatalf("无内嵌 Leader 时直属上级应留空: %q", profiles[1].LeaderName)
+	}
+}
+
+// TestProfilePreferredNamePriority 钉住官方显示名优先级（messenger.asar
+// getDisplayName：alias → nameWithAnotherName → localizedName；组合规则
+// 模块 864441：alias 非空直接 alias，否则 name(anotherName)）。
+func TestProfilePreferredNamePriority(t *testing.T) {
+	cases := []struct {
+		name    string
+		profile Profile
+		want    string
+	}{
+		{"alias 优先", Profile{Name: "于先生", Alias: "于禹洋"}, "于禹洋"},
+		{"alias 优先于 anotherName", Profile{Name: "于先生", Alias: "于禹洋", AnotherName: "阿宇"}, "于禹洋"},
+		{"无 alias 组合 name(anotherName)", Profile{Name: "于先生", AnotherName: "于禹洋"}, "于先生(于禹洋)"},
+		{"仅 anotherName", Profile{AnotherName: "于禹洋"}, "于禹洋"},
+		{"仅 name", Profile{Name: "于先生"}, "于先生"},
+		{"空白回退空串", Profile{}, ""},
+	}
+	for _, tc := range cases {
+		if got := tc.profile.PreferredName(); got != tc.want {
+			t.Errorf("%s: PreferredName = %q，want %q", tc.name, got, tc.want)
+		}
 	}
 }

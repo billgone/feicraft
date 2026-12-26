@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"sort"
+	"strings"
 
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
@@ -22,8 +23,13 @@ type Profile struct {
 	AvatarURL   string
 	Type        pbentities.ChatterType
 	Departments []*pbentities.Department
-	// Alias 是成员别名（Chatter.alias=19），官方发送者名格式"名字（别名）"。
+	// Alias 是成员别名/备注名（Chatter.alias=19）。官方显示名优先级为
+	// alias → nameWithAnotherName → localizedName（messenger.asar 模块
+	// 277122/874698 j5 与 864441 组合函数），alias 非空时直接显示 alias。
 	Alias string
+	// AnotherName 是成员另一名字（Chatter.another_name=38）；无 alias 时官方
+	// 组合为 name(anotherName)（默认 NAME_FIRST 格式）。
+	AnotherName string
 	// Email/EnterpriseEmail 是邮箱（Chatter.email=25 / enterprise_email=35），
 	// 协议明确可为空；资料卡邮箱行先取 Email、空回退 EnterpriseEmail。
 	Email           string
@@ -66,6 +72,7 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 		}
 		profile := Profile{ID: id, Name: chatter.GetName(), TenantID: chatter.GetTenantId(), AvatarURL: chatter.GetAvatarUrl(), Type: chatter.GetType(), Departments: departmentValues(chatter.GetDepartment()),
 			Alias:           chatter.GetAlias(),
+			AnotherName:     chatter.GetAnotherName(),
 			Email:           chatter.GetEmail(),
 			EnterpriseEmail: chatter.GetEnterpriseEmail(),
 			Description:     chatter.GetDescription(),
@@ -89,6 +96,23 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 		profiles = append(profiles, profile)
 	}
 	return profiles, nil
+}
+
+// PreferredName 返回官方显示名（messenger.asar getDisplayName：alias →
+// nameWithAnotherName → localizedName）。无 alias 且无 anotherName 时回退
+// Name；协议字段均可为空，空串由调用方决定回退（如显示 id）。
+func (p Profile) PreferredName() string {
+	if alias := strings.TrimSpace(p.Alias); alias != "" {
+		return alias
+	}
+	name := strings.TrimSpace(p.Name)
+	if another := strings.TrimSpace(p.AnotherName); another != "" {
+		if name == "" {
+			return another
+		}
+		return name + "(" + another + ")"
+	}
+	return name
 }
 
 func departmentValues(departments []*pbentities.Department) []*pbentities.Department {

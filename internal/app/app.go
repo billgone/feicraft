@@ -124,6 +124,8 @@ type nativeState struct {
 	hasChat        bool
 	canLoadEarlier bool
 	chats          []uimodel.ChatEntry
+	// flagCount 是服务端标记条目总数（cmd 2484），供分组面板「标记」计数。
+	flagCount int
 	// peerRead/peerReadKnown 是活动会话的对端已读水位快照（iter-010，
 	// State.ActivePeerRead* 投影），供视图写入 messageList 两态判据。
 	peerRead        int32
@@ -597,6 +599,7 @@ func (a *App) projectState(state uimodel.State) nativeState {
 		connected: state.Connection == model.Connected, hasChat: state.ActiveChatID != "",
 		canLoadEarlier:  state.CanLoadEarlier,
 		chats:           state.Chats,
+		flagCount:       state.FlagCount,
 		peerRead:        state.ActivePeerReadPosition,
 		peerReadKnown:   state.ActivePeerReadKnown,
 		activeReactions: state.ActiveReactions,
@@ -1049,7 +1052,7 @@ func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 		if a.groupPanelOpen || panelWidth > 0 {
 			clip := ui.Column(c).Width(panelWidth).FillHeight().Shrink(0).ClipX()
 			clip.Children(func() {
-				a.viewGroupPanel(c, chats)
+				a.viewGroupPanelWithFlags(c, chats, state.flagCount)
 			})
 		}
 		a.chatList.ToggleOpen = a.groupPanelOpen

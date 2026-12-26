@@ -216,3 +216,36 @@ func TestGroupCountsFromChats(t *testing.T) {
 		}
 	}
 }
+
+// TestGroupPanelFlagCountAndFilter 钉住分组面板「标记」数据源接通
+// （iter-023，cmd 2484）：标记行计数来自服务端标记总数，不再恒 0；
+// 「标记」过滤按 ChatEntry.Flagged 列出命中会话（非空）。
+func TestGroupPanelFlagCountAndFilter(t *testing.T) {
+	chats := []uimodel.ChatEntry{
+		{ID: "oc_flag", Name: "被标记群", Flagged: true},
+		{ID: "oc_plain", Name: "普通群"},
+	}
+	got := filterChats(chats, groupFilterFlagged)
+	assertIDSlice(t, "标记过滤", idsOf(got), []string{"oc_flag"})
+	counts := groupCountsWithFlags(chats, 2)
+	if counts[groupFilterFlagged] != 2 {
+		t.Fatalf("标记计数 = %d，want 2", counts[groupFilterFlagged])
+	}
+	if counts[groupFilterAtMe] != 0 || counts[groupFilterAll] != 0 {
+		t.Fatalf("其余计数不应受影响: %v", counts)
+	}
+
+	a := &App{groupFilter: groupFilterFlagged}
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Column(c).Fill().Background(pal(c).BgRail).Children(func() {
+			a.viewGroupPanelWithFlags(c, chats, 2)
+		})
+	}, GroupPanelWidth, 700, ui.TesterOptions{Dark: true, Now: chatListNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if !tester.HasText("2") {
+		t.Fatalf("分组面板缺少标记计数 2: %v", tester.Texts())
+	}
+	if _, ok := tester.Access("标记 2"); !ok {
+		t.Fatalf("标记行无障碍名应带计数（标记 2）: %v", tester.Texts())
+	}
+}

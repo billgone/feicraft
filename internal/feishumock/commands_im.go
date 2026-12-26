@@ -16,6 +16,7 @@ import (
 	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
 	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
+	feedv1 "github.com/qiangyt/FeiCraft/internal/pb/feed/v1"
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
@@ -542,6 +543,12 @@ func (s *Server) cmdPullFeedCards(req *proto.Packet) (goproto.Message, error) {
 		}
 	}
 	return resp, nil
+}
+
+// cmdGetFlags 处理 cmd 2484 GET_FLAGS：Mock 状态未持有标记数据，返回空
+// 标记列表（官方同形响应）；有标记场景由测试钩子覆盖。
+func (s *Server) cmdGetFlags(_ *proto.Packet) (goproto.Message, error) {
+	return &feedv1.GetFlagsResponse{}, nil
 }
 
 // tailMessage 返回会话 position 最大的消息。

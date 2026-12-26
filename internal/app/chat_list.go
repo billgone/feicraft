@@ -164,6 +164,8 @@ func groupKindKeeps(kind groupFilterKind, chat uimodel.ChatEntry) bool {
 		return chat.Unread > 0
 	case groupFilterAtMe:
 		return chat.AtMe
+	case groupFilterFlagged:
+		return chat.Flagged
 	case groupFilterP2P:
 		return chat.ChatType == 1
 	case groupFilterGroup:
@@ -171,7 +173,7 @@ func groupKindKeeps(kind groupFilterKind, chat uimodel.ChatEntry) bool {
 	case groupFilterTopic:
 		return chat.ChatType == 3
 	}
-	// flagged/cloudDoc/done/tags 无数据源：恒不保留。
+	// cloudDoc/done/tags 无数据源：恒不保留。
 	return false
 }
 
@@ -187,6 +189,14 @@ func groupCounts(chats []uimodel.ChatEntry) map[groupFilterKind]int {
 			counts[groupFilterAtMe]++
 		}
 	}
+	return counts
+}
+
+// groupCountsWithFlags 在 groupCounts 基础上接入服务端标记总数（cmd 2484
+// GET_FLAGS；分组面板「标记」行显示标记条目数而非命中会话数）。
+func groupCountsWithFlags(chats []uimodel.ChatEntry, flagCount int) map[groupFilterKind]int {
+	counts := groupCounts(chats)
+	counts[groupFilterFlagged] = flagCount
 	return counts
 }
 
@@ -372,7 +382,12 @@ func (s *chatListState) viewFolded(c *ui.Context, chats, folded []uimodel.ChatEn
 // 0.45，官方点击弹设置面板非目标）；条目行见 viewGroupRow，标签父项展开后
 // 当前无标签数据，不渲染任何子项（如实暴露）。
 func (a *App) viewGroupPanel(c *ui.Context, chats []uimodel.ChatEntry) {
-	counts := groupCounts(chats)
+	a.viewGroupPanelWithFlags(c, chats, 0)
+}
+
+// viewGroupPanelWithFlags 渲染分组面板并传入服务端标记总数（「标记」计数）。
+func (a *App) viewGroupPanelWithFlags(c *ui.Context, chats []uimodel.ChatEntry, flagCount int) {
+	counts := groupCountsWithFlags(chats, flagCount)
 	// 列级水平内边 7：行药丸真实占宽 164（178 − 2×7，官方实测），避免
 	// ButtonBase MarginX 与 FillWidth 组合的边距盒语义偏差。
 	ui.Column(c).Width(GroupPanelWidth).FillHeight().Shrink(0).Background(pal(c).BgRail).Gap(0).Padding(10, 7, 4, 7).Children(func() {

@@ -157,6 +157,7 @@ const (
 	cmdPatchChatSetting   int32 = 60
 	cmdPullChattersResign int32 = 71
 	cmdPullFeedCards      int32 = 1000
+	cmdGetFlags           int32 = 2484
 )
 
 // gatewayCommands 是网关命令注册表（M3b IM 核心；联系人/日历由 M3c 扩展）。
@@ -177,6 +178,7 @@ var gatewayCommands = map[int32]commandHandler{
 	proto.CommandPullChatsByIds:    (*Server).cmdPullChats,
 	cmdPullChattersResign:          (*Server).cmdPullChattersResignStatus,
 	cmdPullFeedCards:               (*Server).cmdPullFeedCards,
+	cmdGetFlags:                    (*Server).cmdGetFlags,
 	proto.CommandPullPacketsBySids: (*Server).cmdPullPacketsBySids,
 }
 

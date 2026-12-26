@@ -123,6 +123,12 @@ type ChattersClient interface {
 	PullChattersByIds(context.Context, []string) ([]feishu.Profile, error)
 }
 
+// FlagsClient 是可选的标记列表能力（cmd 2484 GET_FLAGS）；分组面板「标记」
+// 计数与过滤的数据源。基础 Client 不强制实现（mock/旧客户端缺省 0）。
+type FlagsClient interface {
+	PullFlags(context.Context) (feishu.FlagSummary, error)
+}
+
 // ControllerConfig accepts explicit adapters. NewServiceController supplies the
 // production auth and protocol clients used by the desktop application.
 type ControllerConfig struct {
@@ -161,6 +167,9 @@ type State struct {
 	ActivePeerReadKnown    bool
 	// Chats 是会话列表快照（按最近活动排序），供原生聊天列表栏渲染。
 	Chats []ChatEntry
+	// FlagCount 是服务端标记（收藏/旗标，cmd 2484 GET_FLAGS）条目总数，
+	// 供分组面板「标记」计数渲染（iter-023）。
+	FlagCount int
 	// ActiveReactions 按消息 ID 派生回应 pill；ActionStatus/ActionBusy 反馈动作结果。
 	ActiveReactions map[string][]ReactionView
 	ActionStatus    string
@@ -200,6 +209,9 @@ type ChatEntry struct {
 	// PreviewSelfSent 表示尾条为自己发送（iter-009 #4，AC-5 绿勾显示条件）。
 	// 渲染层按它在预览行首绘勾。
 	PreviewSelfSent bool
+	// Flagged 表示该会话被服务端标记（cmd 2484 的 feed 级标记或会话内
+	// 消息级标记命中），供分组面板「标记」过滤（iter-023）。
+	Flagged bool
 	// PreviewRead 是已读态派生槽位（iter-010 判据）：P2P 下取"未知水位保守
 	// 已读，或尾条自己 position ≤ 对端已读水位（cursors kind=peer_read）"；
 	// 非 P2P 保持恒已读现状。槽位结构沿用 iter-009，判据修正依据
@@ -349,6 +361,10 @@ type Controller struct {
 	// emojiKeys 是 UI 注入的默认表情占位名→官方 EMOTION key 映射。
 	// 控制器不依赖 app 的雪碧图资源，避免 model→app 反向依赖。
 	emojiKeys map[string]string
+	// flagCount/flaggedChats 是 cmd 2484 标记列表的内存投影（不落库，重启
+	// 后连接时重拉）：条目总数与命中的会话 id 集。
+	flagCount    int
+	flaggedChats map[string]bool
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -375,6 +391,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		muteBusy:                map[string]bool{},
 		muteAtAllBusy:           map[string]bool{},
 		selfReactionVersions:    map[string]int64{},
+		flaggedChats:            map[string]bool{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
 	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
@@ -539,8 +556,8 @@ func (c *Controller) commitLocked() {
 		ranked = append(ranked, rankedEntry{rank: rec.rankTime, entry: ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
-			ChatType: int32(rec.chatType),
-			Bot:      entryBot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
+			ChatType: int32(rec.chatType), Flagged: c.flaggedChats[id],
+			Bot: entryBot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
 			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read}})
 	}
 	// 排序（iter-023 会话列表保真）：优先 rankTime 降序（官方 feed 默认
@@ -557,6 +574,7 @@ func (c *Controller) commitLocked() {
 		entries = append(entries, item.entry)
 	}
 	c.state.Chats = entries
+	c.state.FlagCount = c.flagCount
 }
 
 // noteChatTailLocked 记录尾条消息及其预览派生输入。lastMessage 赋值的 4 处
@@ -700,6 +718,9 @@ func (c *Controller) resetChatsLocked() {
 	c.forwardBusy = map[string]bool{}
 	c.muteBusy = map[string]bool{}
 	c.muteAtAllBusy = map[string]bool{}
+	c.flagCount = 0
+	c.flaggedChats = map[string]bool{}
+	c.state.FlagCount = 0
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
 	c.state.SelfAvatarKey = ""
@@ -1529,6 +1550,63 @@ func (c *Controller) ConnectionReady(client Client) {
 	accountID, generation, downAt := c.accountID, c.generation, c.downAt
 	c.catchupWG.Add(1)
 	go c.coordinateCatchup(ctx, client, accountID, generation, downAt)
+	// 标记列表（cmd 2484）与会话数据独立，连接就绪即并行拉取。
+	c.catchupWG.Add(1)
+	go c.refreshFlags(ctx, client, accountID, generation)
+}
+
+// refreshFlags 拉取服务端标记列表（cmd 2484 GET_FLAGS）并更新分组面板
+// 「标记」计数与会话过滤命中集；失败可见（Warn），不阻塞会话主流程。
+func (c *Controller) refreshFlags(ctx context.Context, client Client, accountID string, generation uint64) {
+	defer c.catchupWG.Done()
+	flagsClient, ok := client.(FlagsClient)
+	if !ok {
+		return
+	}
+	summary, err := flagsClient.PullFlags(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.logger.Warn("标记列表拉取失败", "error", logging.RedactText(err.Error()))
+		}
+		return
+	}
+	c.mu.Lock()
+	if !c.catchupCurrentLocked(client, accountID, generation) {
+		c.mu.Unlock()
+		return
+	}
+	c.applyFlagSummaryLocked(summary)
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
+}
+
+// applyFlagSummaryLocked 把标记摘要映射为会话命中集：feed 级标记按会话 id
+// 直接命中；消息级标记按消息 id（十进制字符串）匹配已登记会话消息。
+// 调用方必须持有 c.mu。
+func (c *Controller) applyFlagSummaryLocked(summary feishu.FlagSummary) {
+	flagged := make(map[string]bool, len(summary.FeedIDs)+len(summary.MessageIDs))
+	for _, feedID := range summary.FeedIDs {
+		if _, ok := c.chats[feedID]; ok {
+			flagged[feedID] = true
+		}
+	}
+	if len(summary.MessageIDs) > 0 {
+		ids := make(map[string]bool, len(summary.MessageIDs))
+		for _, id := range summary.MessageIDs {
+			ids[id] = true
+		}
+		for chatID, rec := range c.chats {
+			for i := range rec.log {
+				if ids[rec.log[i].ID] {
+					flagged[chatID] = true
+					break
+				}
+			}
+		}
+	}
+	c.flagCount = summary.Count
+	c.flaggedChats = flagged
 }
 
 func (c *Controller) catchupCurrentLocked(client Client, accountID string, generation uint64) bool {
@@ -1772,9 +1850,11 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 		var userUpserts []store.UserCache
 		if current {
 			names := make(map[string]string, len(profiles))
+			preferred := make(map[string]string, len(profiles))
 			profilesByID := make(map[string]feishu.Profile, len(profiles))
 			for _, profile := range profiles {
 				names[profile.ID] = strings.TrimSpace(profile.Name)
+				preferred[profile.ID] = profile.PreferredName()
 				profilesByID[profile.ID] = profile
 			}
 			// 资料展示字段完整写入用户缓存；空资料不写，避免覆盖已有头像。
@@ -1817,13 +1897,21 @@ func (c *Controller) resolveMemberNames(client Client, accountID string, generat
 				}
 				c.rebuildChatLinesLocked(rec, accountID)
 				// R1/T8：单聊（P2P）会话名空缺时，对端发送者名即会话名；
-				// 直接补名（对端名与发送者名共用 resolvedNames）。
-				if rec.chatType == coremodel.ChatTypeP2P && c.resolvedNames[chatID] == "" {
+				// 直接补名（对端名与发送者名共用 resolvedNames）。iter-023：
+				// 单聊行显示名取官方优先级 PreferredName（alias 优先），已有
+				// 持久化旧名时也在拿到含 alias 的资料后刷新。
+				if rec.chatType == coremodel.ChatTypeP2P {
 					if peer := p2pPeerIDForChat(coremodel.ChatInfo{}, rec.log, accountID); peer != "" {
-						if peerName := c.resolvedNames[peer]; peerName != "" {
-							c.resolvedNames[chatID] = peerName
-							rec.name = peerName
-							renamed = append(renamed, chatNameUpdate{id: chatID, name: peerName, chatType: rec.chatType})
+						peerName := preferred[peer]
+						if peerName == "" {
+							peerName = c.resolvedNames[peer]
+						}
+						if peerName != "" && (c.resolvedNames[chatID] == "" || peerName != rec.name) {
+							if c.resolvedNames[chatID] == "" || preferred[peer] != "" {
+								c.resolvedNames[chatID] = peerName
+								rec.name = peerName
+								renamed = append(renamed, chatNameUpdate{id: chatID, name: peerName, chatType: rec.chatType})
+							}
 						}
 					}
 				}
@@ -2110,6 +2198,13 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 		if current {
 			for _, peer := range batch {
 				name := names[peer]
+				// 单聊会话行名取官方显示名优先级（alias 优先，官方 getDisplayName
+				// 按 alias→nameWithAnotherName→localizedName，2026-12-26 REA）。
+				if profile, ok := profilesByID[peer]; ok {
+					if preferred := profile.PreferredName(); preferred != "" {
+						name = preferred
+					}
+				}
 				// 空名也缓存（注销或不可见用户），避免重复请求。
 				c.resolvedNames[peer] = name
 				if profile, ok := profilesByID[peer]; ok {
