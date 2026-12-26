@@ -51,14 +51,14 @@ func TestCatchupDiscoversBoxChatsAndFillsGapsInOrder(t *testing.T) {
 		switch i {
 		case 0:
 			resp.Cards = []*pbentities.FeedCard{
-				{Id: goproto.String("oc_a"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(downAt.Add(-time.Minute).Unix())},
+				{Id: goproto.String("oc_a"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(downAt.Add(-time.Minute).Unix()), RankTime: goproto.Int64(300)},
 				{Id: goproto.String("box"), Type: pbentities.FeedCard_BOX.Enum(), UpdateTime: goproto.Int64(downAt.Unix())},
 			}
 			resp.Chats = map[string]*pbentities.Chat{"oc_a": {Id: goproto.String("oc_a"), Name: goproto.String("甲")}}
 		case 1:
-			resp.Cards = []*pbentities.FeedCard{{Id: goproto.String("oc_b"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTimeMs: goproto.Int64(downAt.Add(-time.Minute).UnixMilli())}}
+			resp.Cards = []*pbentities.FeedCard{{Id: goproto.String("oc_b"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTimeMs: goproto.Int64(downAt.Add(-time.Minute).UnixMilli()), RankTime: goproto.Int64(200)}}
 		case 2:
-			resp.Cards = []*pbentities.FeedCard{{Id: goproto.String("oc_c"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(downAt.Add(-time.Minute).Unix())}}
+			resp.Cards = []*pbentities.FeedCard{{Id: goproto.String("oc_c"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(downAt.Add(-time.Minute).Unix()), RankTime: goproto.Int64(100)}}
 		}
 		replies = append(replies, actionReply{command: 1000, message: resp})
 	}
@@ -105,6 +105,14 @@ func TestCatchupDiscoversBoxChatsAndFillsGapsInOrder(t *testing.T) {
 	}
 	if len(result.DiscoveredChats) != 3 || len(result.UpdatedChats) != 3 || result.NextCursor != 60 {
 		t.Fatalf("会话/游标结果不符: %+v", result)
+	}
+	// 服务端 feed 排序键 rank_time 必须透传到发现会话（官方会话列表按
+	// rankTime 降序；oc_a 的 Chat 实体覆盖不能丢失卡片上的 rankTime）。
+	wantRank := map[string]int64{"oc_a": 300, "oc_b": 200, "oc_c": 100}
+	for _, discovered := range result.DiscoveredChats {
+		if got := discovered.RankTime; got != wantRank[discovered.ID] {
+			t.Fatalf("%s RankTime = %d，want %d（完整发现列表 %+v）", discovered.ID, got, wantRank[discovered.ID], result.DiscoveredChats)
+		}
 	}
 	if len(result.MissingMessages) != 4 {
 		t.Fatalf("补收消息 = %+v", result.MissingMessages)
@@ -429,5 +437,36 @@ func TestCatchupAndLiveReconnectRace(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run 未退出")
+	}
+}
+
+// TestCatchupCapturesFeedRankForOldCards 钉住排序键观察：早于补收截止时间、
+// 无需补洞的旧会话卡片仍要记录 rank_time（FeedRanks），供控制器让会话列表
+// 按官方 feed rank 排序；它们不进入 DiscoveredChats。
+func TestCatchupCapturesFeedRankForOldCards(t *testing.T) {
+	downAt := time.Unix(1700000000, 0)
+	client := actionGateway(t, []actionExchange{
+		{command: 1000, validate: func(*testing.T, []byte) {}},
+		{command: 64, validate: func(*testing.T, []byte) {}},
+	}, []actionReply{
+		{command: 1000, message: &pbfeed.PullFeedCardsResponse{Cards: []*pbentities.FeedCard{
+			{Id: goproto.String("oc_recent"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(downAt.Add(time.Minute).Unix()), RankTime: goproto.Int64(900)},
+			{Id: goproto.String("oc_old"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTime: goproto.Int64(downAt.Add(-48 * time.Hour).Unix()), RankTime: goproto.Int64(100)},
+		}}},
+		{command: 64, message: &pbchats.PullChatsByIdsResponse{Chats: map[string]*pbentities.Chat{
+			"oc_recent": {Id: goproto.String("oc_recent"), LastMessagePosition: goproto.Int32(0)},
+		}}},
+	})
+	result, err := client.CatchUp(context.Background(), CatchUpInput{
+		DownAt: downAt, LocalMaxPositions: map[string]int32{"oc_old": 5},
+	}, DefaultCatchupOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.DiscoveredChats) != 1 || result.DiscoveredChats[0].ID != "oc_recent" {
+		t.Fatalf("DiscoveredChats = %+v，旧卡片不应进入补收发现", result.DiscoveredChats)
+	}
+	if result.FeedRanks["oc_old"] != 100 || result.FeedRanks["oc_recent"] != 900 {
+		t.Fatalf("FeedRanks = %v，应含新旧全部会话 rank_time", result.FeedRanks)
 	}
 }

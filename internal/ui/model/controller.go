@@ -245,6 +245,10 @@ type chatRecord struct {
 	peerReadKnown bool
 	// memberCount 是 cmd 64 解析出的群成员数（派生展示字段）。
 	memberCount int32
+	// rankTime 是服务端 feed 排序键（iter-023 会话列表排序，官方
+	// sortListItem 按 rankTime 降序；补收发现的会话从 FeedCard.rank_time
+	// 写入）。0 表示本代尚未取得 rankTime，排序回退尾条时间。
+	rankTime int64
 	// bot/allMembers/muted 是行徽标的协议接线状态（iter-009 M5）：bot 由
 	// cmd 46 资料 Type==BOT 派生（成员入库与 P2P 对端链路时单向置位）；
 	// allMembers/muted 由 cmd 64 会话概要透传（GroupType[TENANT] 固化形状 /
@@ -517,7 +521,11 @@ func (c *Controller) commitLocked() {
 			c.state.ActiveReactions[message.ID] = c.reactionViewsLocked(message)
 		}
 	}
-	entries := make([]ChatEntry, 0, len(c.chatOrder))
+	type rankedEntry struct {
+		entry ChatEntry
+		rank  int64
+	}
+	ranked := make([]rankedEntry, 0, len(c.chatOrder))
 	for _, id := range c.chatOrder {
 		rec, ok := c.chats[id]
 		if !ok {
@@ -528,16 +536,26 @@ func (c *Controller) commitLocked() {
 		// （如华瑞知识库poc 含智能纪要助手、方舟群含答疑助手）或旧系统
 		// 发送者也不显示该徽标（2026-12-26 官方窗口对照）。
 		entryBot := rec.bot && rec.chatType == coremodel.ChatTypeP2P
-		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
+		ranked = append(ranked, rankedEntry{rank: rec.rankTime, entry: ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
 			ChatType: int32(rec.chatType),
 			Bot:      entryBot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
-			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read})
+			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read}})
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		return entries[i].LastActive.After(entries[j].LastActive)
+	// 排序（iter-023 会话列表保真）：优先 rankTime 降序（官方 feed 默认
+	// 消息过滤按 rankTime 排序），同 rank 或均未取得 rankTime 时回退尾条
+	// 最近消息时间（保持既有行为与零时间戳稳定序）。
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].rank != ranked[j].rank {
+			return ranked[i].rank > ranked[j].rank
+		}
+		return ranked[i].entry.LastActive.After(ranked[j].entry.LastActive)
 	})
+	entries := make([]ChatEntry, 0, len(ranked))
+	for _, item := range ranked {
+		entries = append(entries, item.entry)
+	}
 	c.state.Chats = entries
 }
 
@@ -555,6 +573,23 @@ func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message,
 	if accountID != "" && last.SenderID == accountID {
 		rec.tailSelfPosition = last.Position
 	}
+}
+
+// bumpChatRankLocked 在收到实时新消息（或发送成功）后把会话 rankTime 提升
+// 到当前最大 rankTime+1，复刻服务端随新消息下发新 rankTime 后会话置顶的
+// 官方行为（rankTime 降序排序）。本代未取得 rankTime（<=0）时不做提升，
+// 排序继续回退尾条时间。调用方必须持有 c.mu。
+func (c *Controller) bumpChatRankLocked(rec *chatRecord) {
+	if rec == nil || rec.rankTime <= 0 {
+		return
+	}
+	var maxRank int64
+	for _, other := range c.chats {
+		if other.rankTime > maxRank {
+			maxRank = other.rankTime
+		}
+	}
+	rec.rankTime = maxRank + 1
 }
 
 // chatTailPreviewText 返回会话列表尾条预览文本。官方会话列表对卡片消息
@@ -1629,8 +1664,22 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		}
 	}
 	for _, chat := range result.DiscoveredChats {
-		if rec := c.chats[chat.ID]; rec != nil && strings.TrimSpace(chat.Name) != "" {
+		rec := c.chats[chat.ID]
+		if rec == nil {
+			continue
+		}
+		if strings.TrimSpace(chat.Name) != "" {
 			rec.name = chat.Name
+		}
+		if chat.RankTime > 0 {
+			rec.rankTime = chat.RankTime
+		}
+	}
+	// feed 翻页观察到的全部会话排序键（含早于截止时间的旧会话）写入已登记
+	// 会话，保证 hydrate 的会话列表整体按官方 feed rank 排序。
+	for chatID, rankTime := range result.FeedRanks {
+		if rec := c.chats[chatID]; rec != nil && rankTime > 0 {
+			rec.rankTime = rankTime
 		}
 	}
 	c.commitLocked()
@@ -2245,6 +2294,7 @@ func (c *Controller) consume(client Client) {
 				}
 				rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, false), rec.limit())
 				c.noteChatTailLocked(rec, stored, accountID)
+				c.bumpChatRankLocked(rec)
 				rec.atMe = stored.AtMe
 				c.touchChatLocked(stored.ChatID)
 				// 首条消息或当前会话的新消息：跟随为活动会话并渲染；其余
@@ -3200,6 +3250,7 @@ func (c *Controller) Send(ctx context.Context) error {
 		rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, true), rec.limit())
 	}
 	c.noteChatTailLocked(rec, stored, accountID)
+	c.bumpChatRankLocked(rec)
 	rec.atMe = false
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)

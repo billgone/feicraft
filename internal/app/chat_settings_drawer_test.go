@@ -329,6 +329,13 @@ func TestChatSettingsDrawerMuteCheckboxWiring(t *testing.T) {
 	if !ok || !info.Checked {
 		t.Fatalf("免打扰勾选态未翻转: ok=%v info=%+v", ok, info)
 	}
+	// 群聊开启免打扰后在主列表进入“折叠的会话”（官方形态，iter-023 列表
+	// 保真）：展开折叠入口以继续校验行右侧铃铛。
+	if !h.tester.HasText("折叠的会话") {
+		t.Fatalf("免打扰群聊应进入折叠的会话入口: %v", h.tester.Texts())
+	}
+	h.a.foldedChatsOpen = true
+	h.tester.Frame()
 	timeRect, ok = h.tester.Find(h.timeText)
 	if !ok {
 		t.Fatalf("免打扰后时间未渲染: %v", h.tester.Texts())
@@ -356,6 +363,12 @@ func TestChatSettingsDrawerMuteCheckboxWiring(t *testing.T) {
 	})
 	if info, ok := h.tester.Access("消息免打扰"); !ok || info.Checked {
 		t.Fatalf("二次点击后勾选态未恢复: %+v", info)
+	}
+	// 恢复提醒后群聊退出折叠，直接回主列表。
+	h.a.foldedChatsOpen = false
+	h.tester.Frame()
+	if h.tester.HasText("折叠的会话") {
+		t.Fatalf("恢复提醒后不应再有折叠的会话入口: %v", h.tester.Texts())
 	}
 	timeRect, ok = h.tester.Find(h.timeText)
 	if !ok {

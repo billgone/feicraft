@@ -32,14 +32,14 @@ func TestPullFeedCardsPagingAndMapping(t *testing.T) {
 			}
 		}},
 	}, []actionReply{
-		{command: 1000, message: &pbfeed.PullFeedCardsResponse{Cards: []*pbentities.FeedCard{{Id: goproto.String("card"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTimeMs: goproto.Int64(11), ParentCardId: goproto.Int64(12)}}, Chats: map[string]*pbentities.Chat{"chat": chat}, Messages: map[string]*pbentities.Message{"message": message}, NextCursor: goproto.Int64(99)}},
+		{command: 1000, message: &pbfeed.PullFeedCardsResponse{Cards: []*pbentities.FeedCard{{Id: goproto.String("card"), Type: pbentities.FeedCard_CHAT.Enum(), UpdateTimeMs: goproto.Int64(11), ParentCardId: goproto.Int64(12), RankTime: goproto.Int64(777)}}, Chats: map[string]*pbentities.Chat{"chat": chat}, Messages: map[string]*pbentities.Message{"message": message}, NextCursor: goproto.Int64(99)}},
 		{command: 1000, message: &pbfeed.PullFeedCardsResponse{NextCursor: goproto.Int64(100)}},
 	})
 	first, err := client.PullFeedCards(context.Background(), 0, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.NextCursor != 99 || len(first.Cards) != 1 || len(first.Chats) != 1 || len(first.Messages) != 1 || first.Cards[0].ParentCardID != 12 {
+	if first.NextCursor != 99 || len(first.Cards) != 1 || len(first.Chats) != 1 || len(first.Messages) != 1 || first.Cards[0].ParentCardID != 12 || first.Cards[0].RankTime != 777 {
 		t.Fatalf("首屏映射不符: %+v", first)
 	}
 	if first.Chats[0].Name != "会话" || first.Chats[0].LastMessagePosition != 9 || first.Messages[0].FromID != "user" || first.Messages[0].Position != 9 || string(first.Messages[0].Content) != "text" {

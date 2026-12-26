@@ -74,6 +74,9 @@ type CatchUpChat struct {
 	Name                string
 	Type                pbentities.Chat_Type
 	LastMessagePosition int32
+	// RankTime 是服务端 feed 排序键（FeedCard.rank_time）；控制器按它复刻
+	// 官方会话列表默认排序（rankTime 降序）。
+	RankTime int64
 }
 
 // CatchUpMessage 显式标记来源与 stale；控制器可据此跳过 cmd 40 和通知。
@@ -102,6 +105,10 @@ type CatchUpResult struct {
 	MissingPositions map[string][]int32
 	NextCursor       int64
 	Stats            CatchUpStats
+	// FeedRanks 是本次 feed 翻页中观察到的全部会话卡片排序键（chat id →
+	// rank_time，含早于补收截止时间、无需补洞的会话）；控制器据此为已登记
+	// 会话写入 rankTime，使会话列表排序与官方 feed 顺序一致。
+	FeedRanks map[string]int64
 }
 
 // CatchUp 执行 feed → 会话最新 position → 按 position 补洞。网络重试在调用方
@@ -120,7 +127,7 @@ func (c *Client) CatchUp(ctx context.Context, input CatchUpInput, opts CatchupOp
 	if input.Cursor < 0 {
 		return nil, errors.New("catch-up cursor must not be negative")
 	}
-	result := &CatchUpResult{UpdatedChats: map[string]int32{}, MissingPositions: map[string][]int32{}}
+	result := &CatchUpResult{UpdatedChats: map[string]int32{}, MissingPositions: map[string][]int32{}, FeedRanks: map[string]int64{}}
 	normalized.retryStats = &result.Stats
 	cutoff := input.DownAt.Add(-normalized.ClockSlack)
 	discovered, cursor, err := c.discoverCatchupChats(ctx, input.Cursor, cutoff, normalized, result)
@@ -139,7 +146,7 @@ func (c *Client) CatchUp(ctx context.Context, input CatchUpInput, opts CatchupOp
 	result.DiscoveredChats = make([]CatchUpChat, 0, len(ids))
 	for _, id := range ids {
 		chat := discovered[id]
-		result.DiscoveredChats = append(result.DiscoveredChats, CatchUpChat{ID: id, Name: chat.Name, Type: chat.Type, LastMessagePosition: chat.LastMessagePosition})
+		result.DiscoveredChats = append(result.DiscoveredChats, CatchUpChat{ID: id, Name: chat.Name, Type: chat.Type, LastMessagePosition: chat.LastMessagePosition, RankTime: chat.RankTime})
 	}
 	for start := 0; start < len(ids); start += normalized.ChatBatchSize {
 		end := min(start+normalized.ChatBatchSize, len(ids))
@@ -353,12 +360,16 @@ func (c *Client) discoverCatchupChats(ctx context.Context, cursor int64, cutoff 
 				if updated == 0 {
 					updated = card.UpdateTimeMs / 1000
 				}
+				// 排序键观察不依赖补收截止时间：旧卡片也要记下 rank_time。
+				if card.Type == pbentities.FeedCard_CHAT && card.RankTime > 0 {
+					result.FeedRanks[card.ID] = card.RankTime
+				}
 				if updated < cutoff.Unix() {
 					continue
 				}
 				oldest = false
 				if card.Type == pbentities.FeedCard_CHAT {
-					discovered[card.ID] = FeedChat{ID: card.ID}
+					discovered[card.ID] = FeedChat{ID: card.ID, RankTime: card.RankTime}
 				}
 				if card.Type == pbentities.FeedCard_BOX {
 					boxes = append(boxes, parseCatchupCardID(card.ID))
@@ -376,6 +387,9 @@ func (c *Client) discoverCatchupChats(ctx context.Context, cursor int64, cutoff 
 					if !found {
 						continue
 					}
+				}
+				if prior, ok := discovered[chat.ID]; ok && chat.RankTime == 0 {
+					chat.RankTime = prior.RankTime
 				}
 				discovered[chat.ID] = chat
 			}
@@ -427,7 +441,7 @@ func (c *Client) pullCatchupFeed(ctx context.Context, parent, cursor int64, coun
 	page := &FeedPage{NextCursor: response.(*pbfeed.PullFeedCardsResponse).GetNextCursor()}
 	feed := response.(*pbfeed.PullFeedCardsResponse)
 	for _, card := range feed.GetCards() {
-		page.Cards = append(page.Cards, FeedCard{ID: card.GetId(), Type: card.GetType(), UpdateTime: card.GetUpdateTime(), UpdateTimeMs: card.GetUpdateTimeMs(), ParentCardID: card.GetParentCardId()})
+		page.Cards = append(page.Cards, FeedCard{ID: card.GetId(), Type: card.GetType(), UpdateTime: card.GetUpdateTime(), UpdateTimeMs: card.GetUpdateTimeMs(), ParentCardID: card.GetParentCardId(), RankTime: card.GetRankTime()})
 	}
 	for id, chat := range feed.GetChats() {
 		page.Chats = append(page.Chats, FeedChat{ID: id, Name: chat.GetName(), Type: chat.GetType(), LastMessagePosition: chat.GetLastMessagePosition()})

@@ -30,6 +30,12 @@ type chatListState struct {
 	// OnTogglePanel 是头部切换按钮的点击回调（宿主 App 注入）；nil 时不渲染
 	// 切换按钮（独立组件调用兼容，头部仅标题）。
 	OnTogglePanel func()
+	// FoldedOpen 是“折叠的会话”入口行展开态（宿主 App 每帧写入）；展开时
+	// 在被折叠群聊在入口行下方逐行显示。
+	FoldedOpen bool
+	// OnToggleFolded 是“折叠的会话”入口行点击回调（宿主 App 注入）；nil 时
+	// 入口行仍可渲染但点击不切换（独立组件调用兼容）。
+	OnToggleFolded func()
 }
 
 func (s *chatListState) clock() time.Time {
@@ -243,9 +249,94 @@ func (s *chatListState) viewHeader(c *ui.Context) {
 	})
 }
 
+// isFoldableChat 判断会话是否进入“折叠的会话”：官方把免打扰群聊折叠为一行
+// （2026-12-26 官方窗口对照：方舟 Coding/方舟 Agent/火山引擎 3 个免打扰群
+// 折叠；免打扰单聊 ops 不折叠）。ChatSetting 协议无折叠字段（descriptor 已
+// 核对），按可见行为采用“免打扰 + 群聊/话题群”规则（推断，待官方设置项复核）。
+func isFoldableChat(chat uimodel.ChatEntry) bool {
+	return chat.Muted && chatEntryIsGroup(chat)
+}
+
+// splitFoldedChats 把会话拆成主列表可见集与被折叠集：保持输入顺序不变；
+// 被折叠行不带时间列，聚合成“折叠的会话”入口行展示（官方形态）。
+func splitFoldedChats(chats []uimodel.ChatEntry) (visible, folded []uimodel.ChatEntry) {
+	visible = make([]uimodel.ChatEntry, 0, len(chats))
+	for _, chat := range chats {
+		if isFoldableChat(chat) {
+			folded = append(folded, chat)
+			continue
+		}
+		visible = append(visible, chat)
+	}
+	return visible, folded
+}
+
+// foldedPreviewText 派生“折叠的会话”入口行预览：代表会话取有 @我优先、其次
+// 有未读、最后首个折叠会话；含 @我 时附“有人@你”，有未读时附“N个会话有新
+// 消息”，全部已读仅报“N个会话”（官方预览示例："[方舟 Agent 开发者交流群]
+// 有人@你 3个会话有新消息"）。空折叠集返回空串。
+func foldedPreviewText(folded []uimodel.ChatEntry) string {
+	if len(folded) == 0 {
+		return ""
+	}
+	var rep *uimodel.ChatEntry
+	atMe, unread := false, false
+	for i := range folded {
+		chat := &folded[i]
+		if chat.AtMe {
+			atMe = true
+		}
+		if chat.Unread > 0 {
+			unread = true
+		}
+		if rep == nil || (chat.Unread > 0 && rep.Unread == 0) || (chat.AtMe && !rep.AtMe) {
+			rep = chat
+		}
+	}
+	prefix := ""
+	if rep != nil && rep.Name != "" {
+		prefix = "[" + rep.Name + "] "
+	}
+	if atMe {
+		prefix += "有人@你 "
+	}
+	if unread {
+		return fmt.Sprintf("%s%d个会话有新消息", prefix, len(folded))
+	}
+	return fmt.Sprintf("%s%d个会话", prefix, len(folded))
+}
+
+// viewFoldedChatsRow 渲染“折叠的会话”入口行：40px 品牌蓝圆形收纳盒图标 +
+// 标题 + 聚合预览；无时间与未读数徽标（官方无）；点击经 OnToggleFolded 展开/
+// 收起被折叠会话。
+func viewFoldedChatsRow(c *ui.Context, folded []uimodel.ChatEntry, onToggle func()) {
+	row := ui.ButtonBase(c).Height(64).FillWidth().MarginY(2).Radius(RadiusRow).Shrink(0).Label("折叠的会话")
+	applyHoverBackground(c, row, ui.Transparent, true)
+	row.Children(func() {
+		ui.Row(c).FillWidth().PaddingX(12).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(ChatAvatarSize, ChatAvatarSize).Radius(ChatAvatarSize / 2).Background(pal(c).Accent).Center().Shrink(0).Children(func() {
+				ui.Icon(c, IconFoldedTray).FontSize(22).TextColor(ui.Hex("#FFFFFF"))
+			})
+			ui.Column(c).Grow(1).Gap(3).Children(func() {
+				ui.Text(c, "折叠的会话").FontSize(FontListTitle).TextColor(pal(c).TextPrimary).SingleLine()
+				ui.Text(c, foldedPreviewText(folded)).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
+			})
+		})
+	})
+	if onToggle != nil && row.Clicked() {
+		onToggle()
+	}
+}
+
 // viewChatList 渲染会话列表列：头部标题 + 滚动行列表（需求 R4）。
 // 未传宽度时使用默认 ChatListWidth，保持既有独立组件调用兼容。
 func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect func(chatID string), width ...float32) {
+	s.viewFolded(c, chats, nil, onSelect, width...)
+}
+
+// viewFolded 是带“折叠的会话”入口的列表渲染（iter-023 会话列表保真）：主
+// 列表行之后渲染入口行；FoldedOpen 时在入口行下方展开被折叠会话（可点选）。
+func (s *chatListState) viewFolded(c *ui.Context, chats, folded []uimodel.ChatEntry, onSelect func(chatID string), width ...float32) {
 	columnWidth := float32(ChatListWidth)
 	if len(width) > 0 && width[0] > 0 {
 		columnWidth = width[0]
@@ -253,7 +344,7 @@ func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect 
 	now := s.clock()
 	ui.Column(c).Width(columnWidth).FillHeight().Shrink(0).Background(pal(c).BgList).Gap(0).Padding(10, 8, 4, 8).Children(func() {
 		s.viewHeader(c)
-		if len(chats) == 0 {
+		if len(chats) == 0 && len(folded) == 0 {
 			ui.Text(c, "暂无会话").FontSize(FontAux).TextColor(pal(c).TextMuted).Padding(12, 6)
 			return
 		}
@@ -261,6 +352,14 @@ func (s *chatListState) view(c *ui.Context, chats []uimodel.ChatEntry, onSelect 
 			ui.Column(c).FillWidth().Gap(0).Children(func() {
 				for _, chat := range chats {
 					viewChatRow(c, now, chat, onSelect)
+				}
+				if len(folded) > 0 {
+					viewFoldedChatsRow(c, folded, s.OnToggleFolded)
+					if s.FoldedOpen {
+						for _, chat := range folded {
+							viewChatRow(c, now, chat, onSelect)
+						}
+					}
 				}
 			})
 		})

@@ -216,6 +216,9 @@ type App struct {
 	groupPanelOpen bool
 	groupFilter    groupFilterKind
 	groupTagsOpen  bool
+	// foldedChatsOpen 是消息列表“折叠的会话”入口行的展开态（iter-023 会话
+	// 列表保真；仅视图线程读写，重启复位为收起，官方持久化未实证）。
+	foldedChatsOpen bool
 	// groupPanelApplied 是已计入 chatColumnWidth 的面板宽（复验 D1：随收展
 	// 动画逐帧推进，展开收尾为 GroupPanelWidth、收起收尾为 0，见
 	// viewChatColumn 的逐帧增量回写）。
@@ -1023,6 +1026,12 @@ func (a *App) currentSection() nativeSection {
 // ——已知小限制（报告 iter-017 §9）。
 func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 	chats := filterChats(state.chats, a.groupFilter)
+	// 消息（全部）视图折叠免打扰群聊为“折叠的会话”行（官方形态）；其他
+	// 分组过滤如实列出全部会话，不做折叠。
+	var foldedChats []uimodel.ChatEntry
+	if a.groupFilter == groupFilterAll {
+		chats, foldedChats = splitFoldedChats(chats)
+	}
 	row := ui.Row(c).FillHeight().Shrink(0).Gap(0)
 	panelWidth := row.Animate("group-panel-width", groupPanelOpenTarget(a.groupPanelOpen), GroupPanelAnimDuration) * float32(GroupPanelWidth)
 	if delta := panelWidth - a.groupPanelApplied; delta != 0 {
@@ -1045,7 +1054,9 @@ func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 		}
 		a.chatList.ToggleOpen = a.groupPanelOpen
 		a.chatList.OnTogglePanel = a.toggleGroupPanel
-		a.chatList.view(c, chats, a.selectChatNow, listWidth)
+		a.chatList.FoldedOpen = a.foldedChatsOpen && len(foldedChats) > 0
+		a.chatList.OnToggleFolded = a.toggleFoldedChats
+		a.chatList.viewFolded(c, chats, foldedChats, a.selectChatNow, listWidth)
 	})
 }
 
@@ -1055,6 +1066,13 @@ func (a *App) viewChatColumn(c *ui.Context, state nativeState) {
 // 瞬时 ±178 路径，ReduceMotion 下的既有 E2E 行为不变）。
 func (a *App) toggleGroupPanel() {
 	a.groupPanelOpen = !a.groupPanelOpen
+	a.invalidateWindow()
+}
+
+// toggleFoldedChats 切换“折叠的会话”入口行展开/收起（iter-023；仅视图
+// 线程读写，重启复位为收起）。
+func (a *App) toggleFoldedChats() {
+	a.foldedChatsOpen = !a.foldedChatsOpen
 	a.invalidateWindow()
 }
 

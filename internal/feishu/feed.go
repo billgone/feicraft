@@ -22,6 +22,9 @@ type FeedCard struct {
 	UpdateTime   int64
 	UpdateTimeMs int64
 	ParentCardID int64
+	// RankTime 是服务端 feed 排序键（rank_time=6）：官方会话列表默认按
+	// rankTime 降序排序（另有 onTopRankTime 置顶优先级，本拉取接口无该字段）。
+	RankTime int64
 }
 
 // FeedChat 是补收流程需要的会话摘要。
@@ -32,6 +35,8 @@ type FeedChat struct {
 	AvatarKey           string
 	LastMessagePosition int32
 	ReadPosition        int32
+	// RankTime 来自同页/同卡片 FeedCard.RankTime（卡片携带、Chat 实体不携带）。
+	RankTime int64
 }
 
 // FeedMessage 保留消息元数据与原始 content，便于复用媒体解码器。
@@ -86,7 +91,7 @@ func (c *Client) PullFeedCards(ctx context.Context, cursor int64, count int) (*F
 		if id == "" {
 			return nil, errors.New("Feishu feed response contains a card without ID")
 		}
-		page.Cards = append(page.Cards, FeedCard{ID: id, Type: card.GetType(), UpdateTime: card.GetUpdateTime(), UpdateTimeMs: card.GetUpdateTimeMs(), ParentCardID: card.GetParentCardId()})
+		page.Cards = append(page.Cards, FeedCard{ID: id, Type: card.GetType(), UpdateTime: card.GetUpdateTime(), UpdateTimeMs: card.GetUpdateTimeMs(), ParentCardID: card.GetParentCardId(), RankTime: card.GetRankTime()})
 	}
 	for _, id := range sortedEntityIDs(feed.GetChats()) {
 		chat := feed.GetChats()[id]

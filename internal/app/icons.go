@@ -148,6 +148,9 @@ var (
 	// 去掉外圈细圆。官方未读形态无证据的推断占位，校准只改此 SVG。
 	IconSentCheck = iconSVG(`<path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
 	IconBellOff   = iconSVG(`<path d="M6 16 v-5 a6 6 0 0 1 12 0 v5 l1.5 2.5 H4.5 z"/><path d="M10.5 21 a1.8 1.8 0 0 0 3 0"/><path d="M4 4 l16 16"/>`)
+	// IconFoldedTray 是“折叠的会话”入口行的收纳盒图标（iter-023 会话列表
+	// 保真，24px 网格自绘；官方为蓝底白色收纳盒）。
+	IconFoldedTray = iconSVG(`<path d="M5 6.5 a2 2 0 0 1 2 -2 h10 a2 2 0 0 1 2 2 v11 a2 2 0 0 1 -2 2 H7 a2 2 0 0 1 -2 -2 z"/><path d="M5 12 h4.2 l1.3 2 h2.9 l1.3 -2 H19"/>`)
 
 	// 文件卡图标（spec §5：文档页/文件夹，iter-009 #14，官方白色文档页
 	// + 折角与文件夹双图标布局，几何近似自绘）。
@@ -219,6 +222,7 @@ func allIcons() map[string]*ui.SVG {
 		"status.readcheck":     IconReadCheck,
 		"status.sentcheck":     IconSentCheck,
 		"status.belloff":       IconBellOff,
+		"chat.folded":          IconFoldedTray,
 		"file.doc":             IconFileDoc,
 		"file.folder":          IconFileFolder,
 		"hover.like":           IconHoverLike,
