@@ -17,7 +17,7 @@ func TestPullChattersByIdsProjectsProfileCardFields(t *testing.T) {
 		"ou_full": {Id: goproto.String("ou_full"), Name: goproto.String("余强"),
 			Alias:           goproto.String("yuqiang"),
 			AnotherName:     goproto.String("阿强"),
-			DisplayName:     &pbentities.I18NVal{DefaultVal: goproto.String("余强强"), I18NVals: map[string]string{"zh-CN": "余强(京)"}},
+			DisplayName:     &pbentities.I18NVal{DefaultVal: goproto.String("余强强"), I18NVals: map[string]string{"zh_cn": "余强(京)"}},
 			Email:           goproto.String("yuqiang@example.com"),
 			EnterpriseEmail: goproto.String("yuqiang@corp.example.com"),
 			Description:     goproto.String("平台研发"),
@@ -75,6 +75,30 @@ func TestProfilePreferredNamePriority(t *testing.T) {
 	for _, tc := range cases {
 		if got := tc.profile.PreferredName(); got != tc.want {
 			t.Errorf("%s: PreferredName = %q，want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestChatterLocalizedNameAcceptsRealServerLocaleKeys 钉住真机 cmd 46
+// 响应里的 I18NVal key 是小写下划线（zh_cn/en_us/ja_jp，见 2026-12-26 诊断
+// 日志：name=于先生, default_val=于先生, zh_cn=于禹洋），并兼容 zh-CN/zh_CN
+// 与缺失时回退 default_val。
+func TestChatterLocalizedNameAcceptsRealServerLocaleKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		dn   *pbentities.I18NVal
+		want string
+	}{
+		{"真实 zh_cn", &pbentities.I18NVal{DefaultVal: goproto.String("于先生"), I18NVals: map[string]string{"en_us": "", "ja_jp": "", "zh_cn": "于禹洋"}}, "于禹洋"},
+		{"带连字符 zh-CN", &pbentities.I18NVal{I18NVals: map[string]string{"zh-CN": "余强(京)"}}, "余强(京)"},
+		{"下划线 zh_CN", &pbentities.I18NVal{I18NVals: map[string]string{"zh_CN": "余强(沪)"}}, "余强(沪)"},
+		{"缺失回落 default_val", &pbentities.I18NVal{DefaultVal: goproto.String("余强强")}, "余强强"},
+		{"nil display_name", nil, ""},
+	}
+	for _, tc := range cases {
+		got := chatterLocalizedName(&pbentities.Chatter{DisplayName: tc.dn})
+		if got != tc.want {
+			t.Errorf("%s: chatterLocalizedName = %q，want %q", tc.name, got, tc.want)
 		}
 	}
 }

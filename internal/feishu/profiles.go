@@ -104,15 +104,21 @@ func (c *Client) PullChattersByIds(ctx context.Context, chatterIDs []string) ([]
 	return profiles, nil
 }
 
-// chatterLocalizedName 取 Chatter.display_name（I18NVal）的本地化展示名：
-// 先 zh-CN/zh_CN 变体，再 default_val；缺失回退空串（由调用方回退 Name）。
+// chatterLocalizedName 取 Chatter.display_name（I18NVal）的本地化展示名。
+// 真机响应里的 locale key 是小写下划线（zh_cn/en_us/ja_jp），键名大小写与
+// 连字符/下划线归一化后优先 zh_cn，再回退 default_val；缺失返回空串。
 func chatterLocalizedName(chatter *pbentities.Chatter) string {
 	displayName := chatter.GetDisplayName()
 	if displayName == nil {
 		return ""
 	}
-	for _, locale := range []string{"zh-CN", "zh_CN"} {
-		if value := strings.TrimSpace(displayName.GetI18NVals()[locale]); value != "" {
+	normalized := make(map[string]string, len(displayName.GetI18NVals()))
+	for locale, value := range displayName.GetI18NVals() {
+		key := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(locale)), "-", "_")
+		normalized[key] = value
+	}
+	for _, locale := range []string{"zh_cn"} {
+		if value := strings.TrimSpace(normalized[locale]); value != "" {
 			return value
 		}
 	}
