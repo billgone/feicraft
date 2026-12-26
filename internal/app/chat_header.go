@@ -95,6 +95,22 @@ func activeChatEntry(state nativeState) (uimodel.ChatEntry, bool) {
 	return uimodel.ChatEntry{}, false
 }
 
+// chatHeaderDataFromEntry 从会话条目派生头部展示数据：成员数只在群聊
+// （群组/话题群）显示——P2P 的 cmd 64 member_count 恒为 2，官方单聊头部
+// 不显示成员数（2026-12-25 官方窗口对照："飞书智能顾问 机器人"无数字）。
+func chatHeaderDataFromEntry(entry uimodel.ChatEntry) chatHeaderData {
+	count := int32(0)
+	if chatEntryIsGroup(entry) {
+		count = entry.MemberCount
+	}
+	return chatHeaderData{
+		name:        entry.Name,
+		memberCount: count,
+		allMembers:  entry.AllMembers,
+		bot:         entry.Bot,
+	}
+}
+
 // viewChatHeader 渲染详情头部。
 func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 	ui.Column(c).FillWidth().Shrink(0).Gap(0).Padding(8, 12, 0, 12).Children(func() {

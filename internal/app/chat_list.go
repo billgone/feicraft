@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
@@ -79,6 +80,42 @@ func chatPreviewText(chat uimodel.ChatEntry) string {
 		return chat.LastMessage
 	}
 	return chat.PreviewSender + "：" + chat.LastMessage
+}
+
+// chatPreviewContent 渲染会话行预览的单行内容：已收录默认表情 [xxx] 显示为
+// 官方雪碧图表情（16px，与预览字号同高；官方列表预览显示表情图而非占位
+// 文本），普通段单行省略，未收录占位保留原文本（禁静默兜底）。文本段用
+// Shrink(1)+MinWidth(0) 让长预览在行内省略，不挤占右侧时间列。
+func chatPreviewContent(c *ui.Context, text string) {
+	if !strings.Contains(text, "[") {
+		ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
+		return
+	}
+	ui.Row(c).Grow(1).Gap(0).AlignItems(ui.Center).Children(func() {
+		for i := 0; i < len(text); {
+			if text[i] == '[' {
+				if j := strings.IndexByte(text[i:], ']'); j > 1 {
+					name := text[i+1 : i+j]
+					if src := emojiSpriteSource(name); src != nil {
+						ui.Image(c, src).Fit(ui.Contain).Size(16, 16).Shrink(0).Label("表情" + name)
+						i += j + 1
+						continue
+					}
+				}
+			}
+			next := strings.IndexByte(text[i+1:], '[')
+			if next < 0 {
+				next = len(text) - i
+			} else {
+				next++
+			}
+			segment := text[i : i+next]
+			if segment != "" {
+				ui.Text(c, segment).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			}
+			i += next
+		}
+	})
 }
 
 // groupFilterKind 是分组面板的一个条目（iter-017，官方 10 条目集合）。
@@ -384,7 +421,7 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 					case chat.PreviewSelfSent:
 						ui.Icon(c, IconSentCheck).FontSize(14).TextColor(pal(c).ReadCheckUnread)
 					}
-					ui.Text(c, chatPreviewText(chat)).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine().Ellipsis("…")
+					chatPreviewContent(c, chatPreviewText(chat))
 				})
 			})
 			ui.Column(c).Gap(4).AlignItems(ui.End).Shrink(0).Children(func() {

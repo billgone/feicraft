@@ -221,6 +221,66 @@ func TestChatEntryPreviewSelfSentAfterSend(t *testing.T) {
 	}
 }
 
+// TestChatEntryCardTailPreviewUsesCardSummary 钉住官方会话预览：卡片尾条
+// 显示卡片标题/正文摘要（官方窗口 假勤 "打卡周报(12/14-12/20)"、日历助手
+// "一键记录…"），而不是 "[卡片]" 占位；摘要缺失才保留 "[卡片]"（禁静默兜底）。
+func TestChatEntryCardTailPreviewUsesCardSummary(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  coremodel.Message
+		want string
+	}{
+		{
+			name: "卡片标题优先",
+			msg: coremodel.Message{ID: "om_card1", ChatID: "oc_card", SenderID: "ou_bot",
+				Kind: coremodel.MessageKindCard, Text: "[卡片]", CardSummary: "打卡周报(12/14-12/20)",
+				Position: 1, ChatType: coremodel.ChatTypeP2P},
+			want: "打卡周报(12/14-12/20)",
+		},
+		{
+			name: "无标题回退首段非空正文",
+			msg: coremodel.Message{ID: "om_card2", ChatID: "oc_card2", SenderID: "ou_bot",
+				Kind: coremodel.MessageKindCard, Text: "[卡片]",
+				Card:     &coremodel.CardView{Body: []coremodel.Segment{{Text: "  "}, {Text: "一键记录“华瑞poc内部准备及交流”"}}},
+				Position: 1, ChatType: coremodel.ChatTypeP2P},
+			want: "一键记录“华瑞poc内部准备及交流”",
+		},
+		{
+			name: "无摘要保持占位",
+			msg: coremodel.Message{ID: "om_card3", ChatID: "oc_card3", SenderID: "ou_bot",
+				Kind: coremodel.MessageKindCard, Text: "[卡片]",
+				Position: 1, ChatType: coremodel.ChatTypeP2P},
+			want: "[卡片]",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			chat := newFakeChat()
+			c := NewController(ControllerConfig{Authenticator: &fakeAuth{data: validSession()},
+				NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})
+			defer c.Close()
+			if err := c.Restore(ctx); err != nil {
+				t.Fatal(err)
+			}
+			chat.messages <- tc.msg
+			waitFor(t, c, func(s State) bool {
+				for _, entry := range s.Chats {
+					if entry.ID == tc.msg.ChatID {
+						return true
+					}
+				}
+				return false
+			})
+			for _, entry := range c.State().Chats {
+				if entry.ID == tc.msg.ChatID && entry.LastMessage != tc.want {
+					t.Fatalf("卡片尾条预览 = %q，want %q", entry.LastMessage, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // TestChatEntryPreviewFromHydratedStore 持久化恢复路径：store 尾条（含
 // SenderName 快照与本人消息）hydrate 后条目预览字段直接可用，重启不回退。
 func TestChatEntryPreviewFromHydratedStore(t *testing.T) {

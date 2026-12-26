@@ -83,6 +83,16 @@ func TestCardBackfillFillsLegacyPlaceholderRowsOnChatOpen(t *testing.T) {
 	if log[0].Card.Header.Theme != "blue" || len(log[0].Card.Actions) != 1 {
 		t.Fatalf("回填后 Card 结构缺失: %+v", log[0].Card)
 	}
+	// 会话列表尾条预览随回填刷新：回填前 hydrate 为 "[卡片]"，回填后必须
+	// 显示卡片标题（官方会话列表预览为卡片标题，如假勤"打卡周报"）。
+	waitFor(t, controller, func(s State) bool {
+		for _, entry := range s.Chats {
+			if entry.ID == "oc_card" {
+				return entry.LastMessage == "Clock-out Reminder"
+			}
+		}
+		return false
+	})
 	// cmd 43 只请求占位行位置。
 	calls := chat.historyCallsSnapshot()
 	if len(calls) != 1 || calls[0].chatID != "oc_card" || len(calls[0].positions) != 1 || calls[0].positions[0] != 40 {

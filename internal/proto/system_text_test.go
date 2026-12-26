@@ -20,10 +20,10 @@ func TestSystemEventTextLocalizedTemplates(t *testing.T) {
 		want string
 	}{
 		{"样本 A typeNum=7 邀请", &model.SystemEvent{
-			TypeNum: 7,
+			TypeNum:  7,
 			Contents: map[string]string{"from_user": "沈志凯", "to_chatters": "王雨蓉"},
 			Values: map[string]model.SystemValue{
-				"from_user":  {Kind: "CHATTER", IDs: []string{"7532828886712909825"}, Clickable: true},
+				"from_user":   {Kind: "CHATTER", IDs: []string{"7532828886712909825"}, Clickable: true},
 				"to_chatters": {Kind: "CHATTER", IDs: []string{"7695704667660651522"}, Clickable: true},
 			},
 		}, "沈志凯 邀请 王雨蓉 加入群组，新成员可查看全部历史消息"},
@@ -41,6 +41,17 @@ func TestSystemEventTextLocalizedTemplates(t *testing.T) {
 				"numSec":  {Kind: "TEXT", Text: "44"},
 			},
 		}, "会议已结束，时长 0 小时 47 分 44 秒"},
+		// 样本 D（2026-12-26 会话列表真机数据）：typeNum=208 USER_LEAVE_CIRCLE，
+		// 服务端模板 "{from_user} left the group."；官方中文端显示中文（同
+		// 通用官方文案），Values 为 kind=USER（无 clickable）。
+		{"样本 D typeNum=208 退出群聊", &model.SystemEvent{
+			TypeNum:  208,
+			Template: "{from_user} left the group.",
+			Contents: map[string]string{"from_user": "赵延明"},
+			Values: map[string]model.SystemValue{
+				"from_user": {Kind: "USER", IDs: []string{"7071165534468833284"}},
+			},
+		}, "赵延明 退出了群聊"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

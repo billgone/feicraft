@@ -185,9 +185,9 @@ type ChatEntry struct {
 	// 取自登记项的权威 rec.chatType（cmd 64 修正链路），供分组面板按形态过滤。
 	ChatType int32
 	// Muted/Bot/AllMembers 是行徽标的派生展示字段（iter-009 M5 已接线）：
-	// Muted 来自 cmd 64 IsRemind=false（缺省 true=非静音）；Bot 来自 cmd 46
-	// 资料 Type==BOT（群内成员与 P2P 对端）；AllMembers 按固化形状取 cmd 64
-	// GroupType[TENANT]。三项均为推断置信度，待真机复验固化。
+	// Muted 来自 cmd 64 IsRemind=false（缺省 true=非静音）；Bot 仅 P2P 机器人
+	// 单聊置位（官方群聊行即使含机器人成员也不显示机器人徽标，2026-12-26
+	// 官方窗口对照）；AllMembers 按固化形状取 cmd 64 GroupType[TENANT]。
 	Muted      bool
 	Bot        bool
 	AllMembers bool
@@ -524,11 +524,15 @@ func (c *Controller) commitLocked() {
 			continue
 		}
 		preview := c.chatPreview(rec, accountID)
+		// 机器人徽标只属于机器人单聊（P2P）。官方群聊行即使含机器人成员
+		// （如华瑞知识库poc 含智能纪要助手、方舟群含答疑助手）或旧系统
+		// 发送者也不显示该徽标（2026-12-26 官方窗口对照）。
+		entryBot := rec.bot && rec.chatType == coremodel.ChatTypeP2P
 		entries = append(entries, ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
 			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
 			ChatType: int32(rec.chatType),
-			Bot:      rec.bot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
+			Bot:      entryBot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
 			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read})
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
@@ -543,7 +547,7 @@ func (c *Controller) commitLocked() {
 // 供尾条自己 position 派生（iter-010：tailSelfPosition，预览已读判据输入）。
 // 调用方必须持有 c.mu。
 func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message, accountID string) {
-	rec.lastMessage = last.Text
+	rec.lastMessage = chatTailPreviewText(last)
 	rec.tailSenderID = last.SenderID
 	rec.tailSenderName = last.SenderName
 	rec.tailKind = last.Kind
@@ -551,6 +555,28 @@ func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message,
 	if accountID != "" && last.SenderID == accountID {
 		rec.tailSelfPosition = last.Position
 	}
+}
+
+// chatTailPreviewText 返回会话列表尾条预览文本。官方会话列表对卡片消息
+// 展示卡片标题/正文摘要（官方窗口：假勤"打卡周报(12/14-12/20)"、日历助手
+// "一键记录…"），这里优先 CardSummary，再回退首段非空正文；两者皆缺保留
+// "[卡片]" 占位（禁静默兜底）。其余消息沿用投影文本（表情占位由渲染层转
+// 官方表情图）。
+func chatTailPreviewText(last coremodel.Message) string {
+	if last.Kind != coremodel.MessageKindCard {
+		return last.Text
+	}
+	if summary := strings.TrimSpace(last.CardSummary); summary != "" {
+		return summary
+	}
+	if last.Card != nil {
+		for _, segment := range last.Card.Body {
+			if text := strings.TrimSpace(segment.Text); text != "" {
+				return text
+			}
+		}
+	}
+	return last.Text
 }
 
 // chatPreview 是会话列表预览标记的统一派生结果（iter-009 #3/#4，AC-4/AC-5；
@@ -1027,12 +1053,13 @@ func messageIsSystem(message coremodel.Message) bool {
 	return message.Kind == coremodel.MessageKindSystem
 }
 
-// refreshChatBotLocked 按当前资料解析缓存重算会话的机器人徽标（iter-009
-// #1，AC-1）：会话消息的任一发送者资料 Type==BOT 即置位（群 bot 成员；
-// P2P 对端经 owner→cmd 46 链路解析后同样落在 resolvedProfiles）。系统消息
-// 发送者豁免（D3 修复）：其缓存资料可能 Type=BOT（真机 user_cache 里系统
-// 发送者 user_type=2），但它不代表会话成员构成，按它置位会把真人会话整行
-// 误标机器人。置位单向：会话含机器人成员后不回退。调用方必须持有 c.mu。
+// refreshChatBotLocked 按当前资料解析缓存重算会话的机器人发送者标记：
+// 会话消息的任一发送者资料 Type==BOT 即置位（原始数据，供 P2P 单聊行徽标
+// 使用；commitLocked 仅对 P2P 暴露 ChatEntry.Bot，群聊行不显示机器人徽标
+// ——2026-12-26 官方窗口对照）。系统消息发送者豁免（D3 修复）：其缓存资料
+// 可能 Type=BOT（真机 user_cache 里系统发送者 user_type=2），但它不代表
+// 会话成员构成，按它置位会把真人会话整行误标机器人。置位单向：会话含
+// 机器人成员后不回退。调用方必须持有 c.mu。
 func (c *Controller) refreshChatBotLocked(rec *chatRecord) {
 	if rec == nil || rec.bot {
 		return
@@ -2628,6 +2655,17 @@ func (c *Controller) mentionBackfillCandidatesLocked(rec *chatRecord) []coremode
 			}
 			continue
 		}
+		// 旧文件占位行（真机库实证：text_summary="[文件]"、无文件名、
+		// content_json 仅 chat_type；官方会话列表显示 "[文件]文件名"）：
+		// 重拉服务端投影以恢复文件名。置于 Kind 守卫前，兼容未来 Kind=file
+		// 但无文件名的旧行。
+		if message.Text == legacyFilePlaceholderText && strings.TrimSpace(message.FileName) == "" {
+			candidates = append(candidates, message)
+			if len(candidates) >= maxMentionBackfillBatch {
+				break
+			}
+			continue
+		}
 		if message.Kind != coremodel.MessageKind("") && message.Kind != coremodel.MessageKindText && message.Kind != coremodel.MessageKindPost {
 			continue
 		}
@@ -2660,6 +2698,10 @@ const legacyCardPlaceholderText = "[卡片]"
 // legacyImagePlaceholderText 是 022 解码前 IMAGE 消息的入库占位文本（真机
 // 库实证）；022 后正常投影行 Text 同为该值，候选判定叠加 Kind!=image。
 const legacyImagePlaceholderText = "[图片]"
+
+// legacyFilePlaceholderText 是旧 FILE 消息的入库占位文本（真机库实证：
+// 2026-12-18 入库文件尾条 text_summary="[文件]"、无文件名）。
+const legacyFilePlaceholderText = "[文件]"
 
 // mergeMentionBackfillMessage 以服务端投影为事实源合并内存行（M4a）：Text/
 // Mentions/Position/Status/RootID 等服务端解码字段取回拉结果；reactions 三
@@ -2782,6 +2824,11 @@ func (c *Controller) ensureMentionBackfill(client Client, accountID string, gene
 	if len(updated) == 0 {
 		c.mu.Unlock()
 		return
+	}
+	// 尾条被回填（卡片/文件/系统占位行）后刷新会话列表尾条预览与派生输入，
+	// 否则会话列表仍停留在旧占位文本（"[卡片]"/"[文件]"）。
+	if len(rec.log) > 0 {
+		c.noteChatTailLocked(rec, rec.log[len(rec.log)-1], accountID)
 	}
 	c.rebuildChatLinesLocked(rec, accountID)
 	if c.state.ActiveChatID == chatID {

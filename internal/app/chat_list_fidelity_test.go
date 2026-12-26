@@ -2,6 +2,7 @@ package app
 
 import (
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,41 @@ func TestChatListPreviewRendersSelfSentCheckAndPrefix(t *testing.T) {
 	}
 	if selfRect.X-otherRect.X < 14 {
 		t.Fatalf("有勾行预览文本应被行首图标右移: %v vs %v", selfRect.X, otherRect.X)
+	}
+}
+
+// TestChatListPreviewRendersEmojiSprites 钉住官方会话预览（2026-12-26
+// 用户截图对照）：已收录的 [赞] 占位在列表预览中渲染为官方表情图，不再
+// 显示字面 "[赞]" 文本；混排消息保留文本段；未收录占位原样显示（禁静默兜底）。
+func TestChatListPreviewRendersEmojiSprites(t *testing.T) {
+	chats := []uimodel.ChatEntry{
+		{ID: "oc_emoji", Name: "飞书智能顾问", LastMessage: "[赞]", LastActive: chatListNow.Add(-time.Minute)},
+		{ID: "oc_mixed", Name: "混排会话", LastMessage: "看[赞]啦", LastActive: chatListNow.Add(-2 * time.Minute)},
+		{ID: "oc_unknown", Name: "未知占位", LastMessage: "[未知表情xyz]", LastActive: chatListNow.Add(-3 * time.Minute)},
+		// 长混排预览：验证文本段收缩省略，不把右侧时间列挤出可见区域。
+		{ID: "oc_long", Name: "长消息", LastMessage: strings.Repeat("很长", 30) + "[赞]结尾", LastActive: chatListNow.Add(-4 * time.Minute)},
+	}
+	state := chatListState{Now: func() time.Time { return chatListNow }}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, chats, nil) }, ChatListWidth, 320,
+		ui.TesterOptions{Dark: true, Now: chatListNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if tester.HasText("[赞]") {
+		t.Fatalf("已收录表情占位应渲染为官方表情图，不应显示字面文本: %v", tester.Texts())
+	}
+	if _, ok := tester.Find("表情赞"); !ok {
+		t.Fatalf("预览中的 [赞] 未渲染为官方表情图（缺无障碍标签 表情赞）: %v", tester.Texts())
+	}
+	for _, want := range []string{"看", "啦"} {
+		if !tester.HasText(want) {
+			t.Fatalf("混排预览缺少文本段 %q: %v", want, tester.Texts())
+		}
+	}
+	if !tester.HasText("[未知表情xyz]") {
+		t.Fatalf("未收录占位应原样显示: %v", tester.Texts())
+	}
+	// 长混排预览不得把右侧时间列挤出列表宽度（文本段收缩省略生效）。
+	if rect, ok := tester.Find("10:16"); !ok || rect.X+rect.W > ChatListWidth {
+		t.Fatalf("长混排预览挤压时间列: ok=%v rect=%+v width=%v", ok, rect, ChatListWidth)
 	}
 }
 

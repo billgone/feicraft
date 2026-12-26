@@ -20,6 +20,9 @@ var localizedSystemTemplates = map[int32]string{
 	7:   "{from_user} 邀请 {to_chatters} 加入群组，新成员可查看全部历史消息",
 	911: "会议已开始。新消息将同步至群聊与会中聊天",
 	902: "会议已结束，时长 {numHour} 小时 {numMin} 分 {numSec} 秒",
+	// 208 USER_LEAVE_CIRCLE（2026-12-26 会话列表真机数据：模板
+	// "{from_user} left the group."）；中文为官方通用文案，待官方端复核。
+	208: "{from_user} 退出了群聊",
 }
 
 // SystemTemplateVarsMissing 是模板变量缺失的显式上报钩子（AGENTS.md #19

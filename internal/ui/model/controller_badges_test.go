@@ -37,9 +37,11 @@ func TestEntryIsBotMapsChatterType(t *testing.T) {
 	}
 }
 
-// AC-1（群内 bot 成员）：假 cmd 46 返回群消息发送者 Type=BOT 的资料 → 该
-// 会话行 Bot=true；同批 Type=USER 的发送者所在群 Bot=false（对照）。
-func TestCatchupBotSenderMarksChatBotBadge(t *testing.T) {
+// 群聊含机器人发送者不得显示“机器人”行徽标（2026-12-26 官方窗口对照：
+// 华瑞知识库poc 含智能纪要助手消息、华鑫证券/方舟群均无机器人徽标；官方
+// 只对机器人单聊显示该徽标）。假 cmd 46 返回群消息发送者 Type=BOT 时，
+// 群聊条目 Bot 必须保持 false；P2P 对端 BOT 的对照组见下一条测试。
+func TestGroupBotSenderDoesNotMarkChatBotBadge(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
 	seedSelfProfileCache(t, messageStore)
@@ -66,20 +68,22 @@ func TestCatchupBotSenderMarksChatBotBadge(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller.ConnectionReady(chat)
+	// 等发送者名字解析完成（徽标派生发生在同一轮成员解析中），再断言徽标。
 	waitFor(t, controller, func(s State) bool {
+		botNamed, humanNamed := false, false
 		for _, entry := range s.Chats {
-			if entry.ID == "oc_botgroup" {
-				return entry.Bot
+			if entry.ID == "oc_botgroup" && entry.PreviewSender == "审批助手" {
+				botNamed = true
+			}
+			if entry.ID == "oc_humangroup" && entry.PreviewSender == "张三" {
+				humanNamed = true
 			}
 		}
-		return false
+		return botNamed && humanNamed
 	})
 	for _, entry := range controller.State().Chats {
-		if entry.ID == "oc_humangroup" && entry.Bot {
-			t.Fatalf("Type=USER 发送者所在群不应出现机器人徽标: %+v", entry)
-		}
-		if entry.ID == "oc_botgroup" && !entry.Bot {
-			t.Fatalf("机器人徽标又回退为 false: %+v", entry)
+		if entry.Bot {
+			t.Fatalf("群聊行不应显示机器人徽标: %+v", entry)
 		}
 	}
 }
@@ -166,7 +170,7 @@ func TestChatSummaryBadgesWireIntoChatEntry(t *testing.T) {
 }
 
 // AC-1（重启不回退）：用户缓存（UserType=BOT）预填的发送者资料同样接线
-// 机器人徽标；离线 hydrate 即可见，不必等连接后的 cmd 46。
+// 机器人徽标（仅 P2P 单聊）；群聊即使缓存发送者 Type=BOT 也不显示徽标。
 func TestHydratedBotUserCacheMarksChatBotBadge(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
@@ -176,9 +180,21 @@ func TestHydratedBotUserCacheMarksChatBotBadge(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_cached", "缓存机器人", int(coremodel.ChatTypeP2P)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := messageStore.Append(ctx, store.Message{
 		AccountID: "ou_self", ChatID: "oc_cached", MessageID: "om_c1", SenderID: "ou_cachedbot",
 		TextSummary: "离线提醒", Position: 1, Origin: store.OriginLive, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_cached_group", "缓存机器人所在群", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messageStore.Append(ctx, store.Message{
+		AccountID: "ou_self", ChatID: "oc_cached_group", MessageID: "om_c2", SenderID: "ou_cachedbot",
+		TextSummary: "群提醒", Position: 1, Origin: store.OriginLive, CreatedAt: time.Now().UTC().Add(-time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,11 +208,20 @@ func TestHydratedBotUserCacheMarksChatBotBadge(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, controller, func(s State) bool {
+		p2pBot, groupNamed := false, false
 		for _, entry := range s.Chats {
-			if entry.ID == "oc_cached" {
-				return entry.Bot
+			if entry.ID == "oc_cached" && entry.Bot {
+				p2pBot = true
+			}
+			if entry.ID == "oc_cached_group" && entry.PreviewSender == "缓存机器人" {
+				groupNamed = true
 			}
 		}
-		return false
+		return p2pBot && groupNamed
 	})
+	for _, entry := range controller.State().Chats {
+		if entry.ID == "oc_cached_group" && entry.Bot {
+			t.Fatalf("群聊缓存的机器人发送者不得产生行徽标: %+v", entry)
+		}
+	}
 }

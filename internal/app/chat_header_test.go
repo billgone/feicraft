@@ -39,6 +39,43 @@ func TestChatHeaderRendersTitleMemberCountAndTabs(t *testing.T) {
 	}
 }
 
+// TestChatHeaderDataFromEntryMemberCountOnlyForGroups 钉住官方头部形态
+// （2026-12-25 官方窗口对照）：成员数只属于群聊/话题群；P2P 的 cmd 64
+// member_count 恒为 2，但官方单聊头部不显示成员数（如"飞书智能顾问 机器人"）。
+func TestChatHeaderDataFromEntryMemberCountOnlyForGroups(t *testing.T) {
+	group := chatHeaderDataFromEntry(uimodel.ChatEntry{Name: "研发群", ChatType: 2, MemberCount: 12, AllMembers: true})
+	if group.memberCount != 12 || !group.allMembers {
+		t.Fatalf("群聊头部数据 = %+v", group)
+	}
+	topic := chatHeaderDataFromEntry(uimodel.ChatEntry{Name: "话题群", ChatType: 3, MemberCount: 5})
+	if topic.memberCount != 5 {
+		t.Fatalf("话题群头部成员数 = %d，want 5", topic.memberCount)
+	}
+	p2pEntry := uimodel.ChatEntry{Name: "飞书智能顾问", ChatType: 1, MemberCount: 2, Bot: true}
+	p2p := chatHeaderDataFromEntry(p2pEntry)
+	if p2p.memberCount != 0 {
+		t.Fatalf("P2P 头部不应携带成员数: %+v", p2p)
+	}
+	if !p2p.bot {
+		t.Fatalf("P2P 机器人单聊头部应保留机器人徽标: %+v", p2p)
+	}
+	if unknown := chatHeaderDataFromEntry(uimodel.ChatEntry{Name: "未知", ChatType: 0, MemberCount: 2}); unknown.memberCount != 0 {
+		t.Fatalf("未知形态头部不应显示成员数: %+v", unknown)
+	}
+	// 渲染层：单聊头部渲染不出成员数文本。
+	a, err := New(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Controller().Close()
+	tester := ui.NewTesterWith(func(c *ui.Context) { a.viewChatHeader(c, p2p) }, 660, 200,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if tester.HasText("2") {
+		t.Fatalf("P2P 头部不应渲染成员数 2: %v", tester.Texts())
+	}
+}
+
 // TestChatHeaderMenuReplicatesOfficial 断言一级"…"菜单按 REA 取证原样复刻
 // （iter-020 M2，research §3）：P2P 为 添加标签页/查看任务/设置（3 项），
 // 群为 添加群公告/添加标签页/查看任务/设置（4 项，添加群公告居首）；本轮

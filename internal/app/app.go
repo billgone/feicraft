@@ -1308,12 +1308,7 @@ func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
 		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟
 		// 结构，保证其内摘要 live region 的节点身份稳定、宣告可靠。
 		if state.hasChat && hasEntry {
-			a.viewChatHeader(c, chatHeaderData{
-				name:        entry.Name,
-				memberCount: entry.MemberCount,
-				allMembers:  entry.AllMembers,
-				bot:         entry.Bot,
-			})
+			a.viewChatHeader(c, chatHeaderDataFromEntry(entry))
 		} else {
 			ui.Row(c).Height(44).PaddingX(12).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, "选择一个会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary)
