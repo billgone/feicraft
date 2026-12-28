@@ -184,6 +184,12 @@ func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Mes
 			if source != nil {
 				ui.Image(c, source).FillWidth()
 			}
+			// 官方 --fill-img-mask：悬停遮罩叠在图片上方（Box 背景会被图片
+			// 盖住不可见）。暗色 rgba(0,0,0,.12) 官方 CSS 实测；明色官方无
+			// 截图，按同族半透明遮罩推断黑 6%（待真机校准）。
+			if source != nil && inner.Hovered() {
+				ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Background(linkPreviewImageMask(c))
+			}
 		})
 		box = inner
 	})
@@ -210,6 +216,15 @@ func linkPreviewTitleColor(c *ui.Context) ui.Color {
 		return ui.Hex("#4C88FF")
 	}
 	return pal(c).Accent
+}
+
+// linkPreviewImageMask 返回预览图悬停遮罩：暗色 rgba(0,0,0,.12) 官方 CSS
+// （--fill-img-mask）实测；明色官方无截图，按同族半透明遮罩推断黑 6%。
+func linkPreviewImageMask(c *ui.Context) ui.Color {
+	if c.Theme().Dark {
+		return ui.RGBA(0, 0, 0, 0.12)
+	}
+	return ui.RGBA(0, 0, 0, 0.06)
 }
 
 // previewImageCacheKey 是链接预览缩略图的稳定缓存键：优先 preview_id，

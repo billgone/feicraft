@@ -880,3 +880,23 @@ func TestIconSetParses(t *testing.T) {
 		}
 	}
 }
+
+// TestUIThemesInverseTipColors 钉住 tooltip 反转配色（真机 2026-12-28 缺陷：
+// vendor buildTooltips 用 t.inverse()，零值回退 Text/Background，暗色主题
+// 气泡变成浅底深字）：四张主题单例都必须是官方深气泡 #3A3A3C + 浅字
+// #EBEBEB（spec §1.1 HoverTip/TextOnTip 双主题同值）。
+func TestUIThemesInverseTipColors(t *testing.T) {
+	for name, theme := range map[string]*ui.Theme{
+		"dark":          darkUITheme,
+		"light":         lightUITheme,
+		"officialDark":  officialDarkUITheme,
+		"officialLight": officialLightUITheme,
+	} {
+		if theme.Inverse != ui.Hex("#3A3A3C") {
+			t.Errorf("%s: Inverse = %+v，want #3A3A3C（深气泡双主题同值）", name, theme.Inverse)
+		}
+		if theme.InverseText != ui.Hex("#EBEBEB") {
+			t.Errorf("%s: InverseText = %+v，want #EBEBEB", name, theme.InverseText)
+		}
+	}
+}

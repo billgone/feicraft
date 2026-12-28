@@ -588,6 +588,11 @@ func buildFeishuTheme(p palette, dark bool) *ui.Theme {
 	t.InactiveAccent = p.BgSelected
 	t.Danger = p.Danger
 	t.DisableAutoDimming = true
+	// Tooltip/Toast 反转配色（vendor buildTooltips 用 t.inverse()）：零值会
+	// 回退 Text/Background，暗色主题气泡变成浅底深字（真机缺陷）。spec §1.1
+	// HoverTip/TextOnTip：深色小气泡双主题同值（明色白底上深气泡为官方惯例）。
+	t.Inverse = p.HoverTip
+	t.InverseText = p.TextOnTip
 	return t
 }
 

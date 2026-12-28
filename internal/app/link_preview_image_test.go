@@ -328,6 +328,24 @@ func TestMessageListLinkPreviewCardInteractions(t *testing.T) {
 	if len(opened) != 1 || opened[0] != link {
 		t.Fatalf("点击预览图应经系统浏览器打开链接: %v", opened)
 	}
+	// 预览图悬停遮罩（官方 --fill-img-mask，暗色 rgba(0,0,0,.12)）：悬停
+	// 时图片中心像素应变暗（白底 255 → ~224）。遮罩必须叠在图片上方——
+	// 画在 Box 背景会被图片盖住（真机不可见缺陷）。
+	centerX, centerY := int(imageBox.X+imageBox.W/2), int(imageBox.Y+imageBox.H/2)
+	tester.Move(float32(centerX)+8, float32(centerY)) // 先移出按钮再回图中心
+	tester.Move(float32(centerX), float32(centerY))
+	tester.Frame()
+	img := tester.Image()
+	hoveredPixel := img.RGBAAt(centerX, centerY)
+	tester.Move(copyButton.X+copyButton.W/2, copyButton.Y+copyButton.H/2)
+	tester.Frame()
+	idlePixel := tester.Image().RGBAAt(centerX, centerY)
+	if int(hoveredPixel.R) >= int(idlePixel.R) {
+		t.Fatalf("预览图悬停遮罩未生效（悬停 R=%d 未悬停 R=%d）", hoveredPixel.R, idlePixel.R)
+	}
+	if idlePixel.R < 250 {
+		t.Fatalf("未悬停时图片不应被遮罩（R=%d）", idlePixel.R)
+	}
 	// 复制按钮悬停背景：对比悬停前后按钮框内像素（HoverFill 白 8% 叠加在
 	// 深底上应整体变亮，前后同帧位图必有差异）。
 	sumPixels := func(img *image.RGBA, rect ui.Rect) int {
