@@ -27,6 +27,8 @@ type storedMessageContent struct {
 	// Card 是 CARD 消息三段渲染投影（迭代 016）；旧消息无该字段回退空
 	// （渲染层回退 "[卡片]" 占位既有行为）。
 	Card *coremodel.CardView `json:"card,omitempty"`
+	// URLPreviews 是链接预览挂点投影（iter-023 方案 C）；旧消息回退空。
+	URLPreviews []coremodel.URLPreview `json:"url_previews,omitempty"`
 }
 
 // storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
@@ -48,6 +50,7 @@ func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
 		Mentions: message.Mentions, SystemEvent: message.SystemEvent, Card: message.Card,
+		URLPreviews: message.URLPreviews,
 	})
 }
 
@@ -104,6 +107,7 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		message.Mentions = content.Mentions
 		message.SystemEvent = content.SystemEvent
 		message.Card = content.Card
+		message.URLPreviews = content.URLPreviews
 	}
 	if row.MediaJSON != "" {
 		var media storedMessageMedia

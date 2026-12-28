@@ -46,9 +46,11 @@ func TestBuildDisplayRowsP2PSuppressesSenderHeaders(t *testing.T) {
 // TestBuildDisplayRowsGroupChatKeepsSenderHeaders 验证 #11 的群聊不回退
 // （AC-6 后半）：群聊组首条仍显示发送者名，连续消息与自己消息不显示。
 func TestBuildDisplayRowsGroupChatKeepsSenderHeaders(t *testing.T) {
+	// g1/g2 相差 1 分钟（官方 ≤5 分钟合并窗口内，同一组）；g3 与 g2 相差
+	// 2 小时（新组）；超时分组的边界由 TestBuildDisplayRowsOfficialMergeRules 钉住。
 	messages := []coremodel.Message{
 		{ID: "om_g1", SenderID: "ou_a", SenderName: "张三", ChatType: coremodel.ChatTypeGroup, Text: "早上好", CreatedAt: fidelityNow.Add(-3 * time.Hour)},
-		{ID: "om_g2", SenderID: "ou_a", SenderName: "张三", ChatType: coremodel.ChatTypeGroup, Text: "吃了吗", CreatedAt: fidelityNow.Add(-2 * time.Hour)},
+		{ID: "om_g2", SenderID: "ou_a", SenderName: "张三", ChatType: coremodel.ChatTypeGroup, Text: "吃了吗", CreatedAt: fidelityNow.Add(-3*time.Hour + time.Minute)},
 		{ID: "om_g3", SenderID: "ou_b", SenderName: "李四", ChatType: coremodel.ChatTypeGroup, Text: "吃饭去", CreatedAt: fidelityNow.Add(-time.Hour)},
 		{ID: "om_g4", SenderID: "ou_me", ChatType: coremodel.ChatTypeGroup, Text: "好的", CreatedAt: fidelityNow.Add(-30 * time.Minute)},
 	}

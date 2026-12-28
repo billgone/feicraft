@@ -483,6 +483,31 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 			}
 		}
 	}
+	// 链接预览挂点（iter-023 方案 C）：entities.Message.
+	// url_preview_hang_point_map=55 的 URL→PreviewID 投影，按 URL 升序稳定
+	// 排序；空键/空 URL 条目丢弃（服务端样本外形态，不投影占位）。预览
+	// 内容实体（标题/图标/previewBody）待拉取命令号确认后接入，UI 以 URL
+	// 渲染占位链接卡。
+	if len(m.GetUrlPreviewHangPointMap()) > 0 {
+		links := make([]model.URLPreview, 0, len(m.GetUrlPreviewHangPointMap()))
+		for key, hangPoint := range m.GetUrlPreviewHangPointMap() {
+			if key == "" || hangPoint == nil {
+				continue
+			}
+			url := hangPoint.GetUrl()
+			if url == "" {
+				url = key
+			}
+			if url == "" {
+				continue
+			}
+			links = append(links, model.URLPreview{URL: url, PreviewID: hangPoint.GetPreviewId()})
+		}
+		sort.Slice(links, func(i, j int) bool { return links[i].URL < links[j].URL })
+		if len(links) > 0 {
+			out.URLPreviews = links
+		}
+	}
 	// 表情贴纸（迭代 023）：STICKER 是图片贴纸（StickerContent.key=4），复用
 	// 图片渲染链路（imageCard Contain 紧凑卡）；key 缺失保持既有占位形态。
 	if m.GetType() == pbentities.Message_STICKER {

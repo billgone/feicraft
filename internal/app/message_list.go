@@ -99,34 +99,73 @@ func messageListRelativeDateText(at, now time.Time) string {
 	}
 }
 
+// messageGroupMaxGap 是官方同一发送者连续消息合并的最大间隔（2026-12-28
+// REA 官方调研：messenger.asar 模块 900519 谓词 3e5>=abs(deltaMs)，闭区间，
+// 比较对象是组内最后一条而非组首，链式相邻消息可累加成组）。
+const messageGroupMaxGap = 5 * time.Minute
+
+// messageGroupable 判断 cur 能否并入 prev 所在的合并组（官方规则）：同一
+// 发送者、同一本地日历日（官方 isSameDay 本地零点比较）、相邻时间差
+// ≤ messageGroupMaxGap，且双方非系统消息、非撤回消息（官方
+// canMergeIntoBlock 系统消息子类恒 false；isRecalled 使谓词失败）。零值
+// 时间不合并：官方消息总带 createTime，本地旧行显式保守（确定性测试钉住）。
+// loc 取注入时钟的时区，保证跨午夜边界可测。
+func messageGroupable(prev, cur coremodel.Message, loc *time.Location) bool {
+	if prev.Kind == coremodel.MessageKindSystem || cur.Kind == coremodel.MessageKindSystem {
+		return false
+	}
+	if messageIsRecall(prev) || messageIsRecall(cur) {
+		return false
+	}
+	if prev.SenderID == "" || prev.SenderID != cur.SenderID {
+		return false
+	}
+	if prev.CreatedAt.IsZero() || cur.CreatedAt.IsZero() {
+		return false
+	}
+	a, b := prev.CreatedAt.In(loc), cur.CreatedAt.In(loc)
+	if a.Year() != b.Year() || a.Month() != b.Month() || a.Day() != b.Day() {
+		return false
+	}
+	diff := b.Sub(a)
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= messageGroupMaxGap
+}
+
 // buildDisplayRows 生成消息流行模型：日期分隔行 + 消息行（组首与 self 标记）。
 // 无 CreatedAt 的消息不产生分隔行，行序与消息切片一一对应；now 为注入时钟
-// （相对日期分隔文案的判定基准）。同一发送者连续消息合并为一组：仅组首
-// 显示头像与发送者名，后续消息以等宽占位保持缩进对齐（2026-12-28 用户
-// 纠正：连续消息要合并，与官方消息流一致）；撤回状态行与系统消息仍为
-// 居中灰字行，无头像与名字，并打断前后分组。
+// （相对日期分隔文案与合并时区的判定基准）。同一发送者连续消息按官方规则
+// 合并为一组（messageGroupable）：仅组首显示头像与发送者名，后续消息以
+// 等宽占位保持缩进对齐；撤回状态行与系统消息仍为居中灰字行（无头像与
+// 名字），并打断前后分组（官方语义）。
 func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time) []displayRow {
 	rows := make([]displayRow, 0, len(messages)+4)
 	var lastDate time.Time
-	lastSender := ""
-	lastSelf := false
-	started := false
+	var prev *coremodel.Message
 	sameDay := func(a, b time.Time) bool {
 		ay, am, ad := a.Date()
 		by, bm, bd := b.Date()
 		return ay == by && am == bm && ad == bd
 	}
-	for i, message := range messages {
+	for i := range messages {
+		message := messages[i]
 		if !message.CreatedAt.IsZero() {
 			if lastDate.IsZero() || !sameDay(message.CreatedAt, lastDate) {
 				rows = append(rows, displayRow{separator: true, dateText: messageListRelativeDateText(message.CreatedAt, now)})
-				started = false
+				prev = nil
 			}
 			lastDate = message.CreatedAt
 		}
 		self := selfID != "" && message.SenderID == selfID
-		isSpecial := message.Kind == coremodel.MessageKindSystem || messageIsRecall(message)
-		groupStart := !isSpecial && (!started || message.SenderID != lastSender || self != lastSelf)
+		if message.Kind == coremodel.MessageKindSystem || messageIsRecall(message) {
+			// 系统消息与撤回消息：居中灰字行，无头像/名字，打断前后分组。
+			rows = append(rows, displayRow{index: i, self: self})
+			prev = nil
+			continue
+		}
+		groupStart := prev == nil || !messageGroupable(*prev, message, now.Location())
 		// #11（AC-6）：P2P 会话对方消息不渲染名字标签（官方"头像+气泡"，
 		// 头像保留）；群聊与话题群维持组首名字。
 		isGroupChat := message.ChatType != coremodel.ChatTypeP2P
@@ -134,8 +173,7 @@ func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time
 			index: i, avatar: groupStart, self: self,
 			header: groupStart && !self && isGroupChat,
 		})
-		started = true
-		lastSender, lastSelf = message.SenderID, self
+		prev = &messages[i]
 	}
 	return rows
 }
@@ -767,7 +805,7 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 	if len(message.Mentions) == 0 {
 		if !strings.Contains(text, "```") {
 			// 官方艺术字表情（雪碧图子图）渲染；未收录占位回退 Unicode/原文本。
-			renderBodyWithEmoji(c, text)
+			renderBodyWithEmoji(c, text, message.URLPreviews)
 			return
 		}
 		for _, segment := range splitFenceSegments(text) {
@@ -790,7 +828,7 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 	ui.Row(c).Wrap().Gap(0).FillWidth().AlignItems(ui.Center).Children(func() {
 		for _, segment := range segments {
 			if segment.mention == nil {
-				renderInlineBody(c, segment.text)
+				renderInlineBody(c, segment.text, message.URLPreviews)
 				continue
 			}
 			// 传递提及在 Mentions 里的真实下标（段序号 ≠ 提及序号）。

@@ -125,11 +125,24 @@ type Message struct {
 	// SystemEvent 是 SYSTEM 消息 SystemContent 九字段投影（迭代 015）：
 	// 仅 type=SYSTEM 的消息携带；随 content_json 持久化，旧消息回退空。
 	SystemEvent *SystemEvent `json:"system_event,omitempty"`
+	// URLPreviews 是链接预览挂点投影（entities.Message.
+	// url_preview_hang_point_map=55，iter-023 方案 C）：URL→PreviewID 占位，
+	// 按 URL 升序稳定排序。预览内容实体（UrlPreviewEntityV2：标题/图标/
+	// previewBody）待拉取命令号真机确认后接入；当前 UI 以 URL 本身渲染
+	// 占位链接卡，不伪造标题。
+	URLPreviews []URLPreview `json:"url_previews,omitempty"`
 	// Card 是 CARD 消息 CardContent 的三段渲染投影（迭代 016 Phase A）：
 	// 横幅 header + 正文段 + 按钮 actions。解析失败回退 "[卡片]" 占位
 	// （既有行为）并经 proto.CardDecodeFailed 上报；随 content_json 持久化，
 	// 旧消息回退空。
 	Card *CardView `json:"card,omitempty"`
+}
+
+// URLPreview 是一个链接预览挂点（entities.UrlPreviewHangPoint：url=1、
+// preview_id=2、need_local_preview=3、is_lazy_load=4）的轻量投影。
+type URLPreview struct {
+	URL       string `json:"url"`
+	PreviewID string `json:"preview_id,omitempty"`
 }
 
 // Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询

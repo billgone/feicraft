@@ -3,6 +3,8 @@ package app
 import (
 	"strings"
 
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,13 +70,13 @@ func replaceEmojiPlaceholders(text string) string {
 // 子图 24x24 DIP），未收录的占位回退 Unicode emoji 字符（系统字体），未收录
 // 且无映射保留原文本；http(s) 链接按官方样式以品牌蓝渲染并可点击经系统
 // 浏览器打开（官方窗口对照：URL 为蓝色可点击文本）。
-func renderBodyWithEmoji(c *ui.Context, text string) {
+func renderBodyWithEmoji(c *ui.Context, text string, previews []coremodel.URLPreview) {
 	if !hasInlineSpecial(text) {
 		ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
 		return
 	}
 	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
-		renderInlineBody(c, text)
+		renderInlineBody(c, text, previews)
 	})
 }
 
@@ -86,7 +88,7 @@ func hasInlineSpecial(text string) bool {
 // renderInlineBody 把文本按官方富文本顺序直接发射到当前容器（表情图/文本/
 // 蓝色链接按钮），供普通正文 Row.Wrap 与 @提及分段复用。未知 [占位] 与
 // 未收录表情保留原文本（可见错误态，不吞内容）。
-func renderInlineBody(c *ui.Context, text string) {
+func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPreview) {
 	for i := 0; i < len(text); {
 		if strings.HasPrefix(text[i:], "http://") || strings.HasPrefix(text[i:], "https://") {
 			end := i
@@ -96,7 +98,14 @@ func renderInlineBody(c *ui.Context, text string) {
 			raw := text[i:end]
 			url := strings.TrimRight(raw, ".,;:!?)]}")
 			if url != "" {
-				emitLink(c, url)
+				if hasURLPreview(previews, url) {
+					// 挂点命中：渲染"链接预览"占位卡（官方卡片形态骨架；
+					// 标题/预览图在预览实体链路，接入前以 URL 本身展示，
+					// 不伪造标题）。
+					emitLinkCard(c, url)
+				} else {
+					emitLink(c, url)
+				}
 				i += len(url)
 				continue
 			}
@@ -145,6 +154,31 @@ func nextInlineSpecial(text string, from int) int {
 		}
 	}
 	return best
+}
+
+// hasURLPreview 判断 url 是否命中消息的链接预览挂点（URL 精确匹配；协议
+// 挂点键即消息中的 URL）。
+func hasURLPreview(previews []coremodel.URLPreview, url string) bool {
+	for _, preview := range previews {
+		if preview.URL == url {
+			return true
+		}
+	}
+	return false
+}
+
+// emitLinkCard 渲染挂点命中的"链接预览"占位卡：圆角容器 + 蓝色 URL 文本，
+// 可点击经系统浏览器打开。官方卡片标题/图标/预览图来自预览实体（拉取命令
+// 号待真机确认），占位形态不伪造标题（禁静默兜底：URL 是唯一可得事实）。
+func emitLinkCard(c *ui.Context, url string) {
+	card := ui.ButtonBase(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgDetail).Label("链接预览")
+	card.Children(func() {
+		ui.Text(c, url).FontSize(FontBody).TextColor(pal(c).Accent)
+	})
+	if card.Clicked() {
+		c.OpenURL(strings.TrimSpace(url))
+		c.Invalidate()
+	}
 }
 
 // emitLink 渲染一个 http(s) 链接：品牌蓝文本、可点击经系统浏览器打开；悬停

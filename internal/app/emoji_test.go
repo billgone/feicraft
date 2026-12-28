@@ -36,9 +36,9 @@ func TestEmojiRenderUnknownPlaceholderTerminates(t *testing.T) {
 		name   string
 		render func(*ui.Context)
 	}{
-		{name: "消息正文", render: func(c *ui.Context) { renderBodyWithEmoji(c, "前缀[未收录表情xyz]后缀") }},
+		{name: "消息正文", render: func(c *ui.Context) { renderBodyWithEmoji(c, "前缀[未收录表情xyz]后缀", nil) }},
 		{name: "输入框", render: func(c *ui.Context) { renderComposerInput(c, "前缀[未收录表情xyz]后缀") }},
-		{name: "单边括号", render: func(c *ui.Context) { renderBodyWithEmoji(c, "单边[括号") }},
+		{name: "单边括号", render: func(c *ui.Context) { renderBodyWithEmoji(c, "单边[括号", nil) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tester := ui.NewTesterWith(tc.render, 320, 100, ui.TesterOptions{})
