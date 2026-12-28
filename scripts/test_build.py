@@ -199,6 +199,24 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(call.args[0], build.build_command(target, artifact))
                 self.assertTrue(artifact.parent.is_dir())
 
+    @mock.patch("build.gen_windows_resources.ensure_default")
+    @mock.patch("build.subprocess.run")
+    def test_windows_build_embeds_icon_and_version_resources(self, run, ensure_default):
+        run.return_value = subprocess.CompletedProcess([], 0)
+        with tempfile.TemporaryDirectory() as directory:
+            with contextlib.redirect_stdout(io.StringIO()):
+                build.build_targets("windows", Path(directory), "feicraft")
+            ensure_default.assert_called_once_with()
+
+    @mock.patch("build.gen_windows_resources.ensure_default")
+    @mock.patch("build.subprocess.run")
+    def test_non_windows_build_skips_windows_resources(self, run, ensure_default):
+        run.return_value = subprocess.CompletedProcess([], 0)
+        with tempfile.TemporaryDirectory() as directory:
+            with contextlib.redirect_stdout(io.StringIO()):
+                build.build_targets("linux", Path(directory), "feicraft")
+            ensure_default.assert_not_called()
+
     @mock.patch("build.subprocess.run")
     def test_nonzero_build_exit_stops_all_platforms(self, run):
         run.return_value = subprocess.CompletedProcess([], 7)

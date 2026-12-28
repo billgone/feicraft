@@ -15,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 
+import gen_windows_resources
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TARGET_MATRIX = {
@@ -209,6 +211,9 @@ def build_targets(name: str, output_dir: Path, executable: str) -> list[Path]:
                 "GOARCH": target.goarch,
             }
         )
+        if target.goos == "windows":
+            # 嵌入图标与版本信息（任务栏右键菜单显示 FeiCraft 与品牌图标）。
+            gen_windows_resources.ensure_default()
         command = build_command(target, artifact)
         try:
             result = subprocess.run(
