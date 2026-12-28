@@ -246,23 +246,27 @@ func TestHoverTimeLabelFirstFullFormat(t *testing.T) {
 	}
 }
 
-// TestHoverTimeLabelSubsequentGutter 每条消息独立行（不再合并连续同一发送
-// 者消息）：第二条消息悬停时同样在气泡上方显示完整时间标签。
+// TestHoverTimeLabelSubsequentGutter 分组内后续消息悬停：时间标签出现在
+// 头像侧 gutter、与本行垂直对齐，短格式“HH:MM”。
 func TestHoverTimeLabelSubsequentGutter(t *testing.T) {
 	messages := hoverMessages()
 	tester, _ := newHoverTester(messages, nil)
 	tester.Frame()
 	hoverTextCenter(t, tester, "吃了吗")
-	label, ok := tester.Find("12月18日 11:16")
+	label, ok := tester.Find("11:16")
 	if !ok {
-		t.Fatalf("第二条消息时间标签未渲染: %v", tester.Texts())
+		t.Fatalf("后续消息时间标签未渲染: %v", tester.Texts())
 	}
 	bubble, ok := tester.Find("吃了吗")
 	if !ok {
 		t.Fatalf("气泡文本消失: %v", tester.Texts())
 	}
-	if label.Y+label.H > bubble.Y+2 {
-		t.Fatalf("时间标签应在气泡上方: 标签底=%.1f 气泡顶=%.1f", label.Y+label.H, bubble.Y)
+	if label.X+label.W > bubble.X+2 {
+		t.Fatalf("时间标签应在气泡左侧 gutter: 标签右缘=%.1f 气泡左缘=%.1f", label.X+label.W, bubble.X)
+	}
+	delta := (label.Y + label.H/2) - (bubble.Y + bubble.H/2)
+	if delta < -6 || delta > 6 {
+		t.Fatalf("时间标签应与本行垂直对齐: 偏差 %.1f", delta)
 	}
 }
 
@@ -325,11 +329,11 @@ func TestHoverTimeTooltipPreciseAndFlip(t *testing.T) {
 	tester, _ := newHoverTester(messages, nil)
 	tester.Frame()
 	hoverTextCenter(t, tester, "吃了吗")
-	label2, ok := tester.Find("12月18日 11:16")
+	label2, ok := tester.Find("11:16")
 	if !ok {
-		t.Fatalf("第二条消息时间标签未渲染: %v", tester.Texts())
+		t.Fatalf("后续时间标签未渲染: %v", tester.Texts())
 	}
-	hoverTextCenter(t, tester, "12月18日 11:16")
+	hoverTextCenter(t, tester, "11:16")
 	tester.Advance(2 * time.Second)
 	tester.Frame()
 	tip2, ok := tester.Find("2026年12月18日 11:16:30")
@@ -402,11 +406,11 @@ func TestHoverActionsKeepAndDismiss(t *testing.T) {
 	}
 
 	// 工具条 → 时间标签：保持。
-	hoverTextCenter(t, tester, "12月18日 11:16")
+	hoverTextCenter(t, tester, "11:16")
 	if _, ok := tester.Find("消息操作"); !ok {
 		t.Fatalf("指针移到时间标签上后工具条消失: %v", tester.Texts())
 	}
-	if _, ok := tester.Find("12月18日 11:16"); !ok {
+	if _, ok := tester.Find("11:16"); !ok {
 		t.Fatalf("指针移到时间标签上后标签消失: %v", tester.Texts())
 	}
 
@@ -416,7 +420,7 @@ func TestHoverActionsKeepAndDismiss(t *testing.T) {
 	if _, ok := tester.Find("消息操作"); ok {
 		t.Fatalf("指针移出后工具条应消失: %v", tester.Texts())
 	}
-	if _, ok := tester.Find("12月18日 11:16"); ok {
+	if _, ok := tester.Find("11:16"); ok {
 		t.Fatalf("指针移出后时间标签应消失: %v", tester.Texts())
 	}
 }

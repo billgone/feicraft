@@ -99,14 +99,18 @@ func messageListRelativeDateText(at, now time.Time) string {
 	}
 }
 
-// buildDisplayRows 生成消息流行模型：日期分隔行 + 消息行（头像与 self 标记）。
+// buildDisplayRows 生成消息流行模型：日期分隔行 + 消息行（组首与 self 标记）。
 // 无 CreatedAt 的消息不产生分隔行，行序与消息切片一一对应；now 为注入时钟
-// （相对日期分隔文案的判定基准）。2026-12-26 官方窗口对照：飞书消息流
-// 不对同一发送者连续消息做合并——每条消息独立展示头像/名字/气泡（撤回
-// 状态行与系统消息仍为居中灰字行，无头像与名字）。
+// （相对日期分隔文案的判定基准）。同一发送者连续消息合并为一组：仅组首
+// 显示头像与发送者名，后续消息以等宽占位保持缩进对齐（2026-12-28 用户
+// 纠正：连续消息要合并，与官方消息流一致）；撤回状态行与系统消息仍为
+// 居中灰字行，无头像与名字，并打断前后分组。
 func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time) []displayRow {
 	rows := make([]displayRow, 0, len(messages)+4)
 	var lastDate time.Time
+	lastSender := ""
+	lastSelf := false
+	started := false
 	sameDay := func(a, b time.Time) bool {
 		ay, am, ad := a.Date()
 		by, bm, bd := b.Date()
@@ -116,18 +120,22 @@ func buildDisplayRows(messages []coremodel.Message, selfID string, now time.Time
 		if !message.CreatedAt.IsZero() {
 			if lastDate.IsZero() || !sameDay(message.CreatedAt, lastDate) {
 				rows = append(rows, displayRow{separator: true, dateText: messageListRelativeDateText(message.CreatedAt, now)})
+				started = false
 			}
 			lastDate = message.CreatedAt
 		}
 		self := selfID != "" && message.SenderID == selfID
 		isSpecial := message.Kind == coremodel.MessageKindSystem || messageIsRecall(message)
+		groupStart := !isSpecial && (!started || message.SenderID != lastSender || self != lastSelf)
 		// #11（AC-6）：P2P 会话对方消息不渲染名字标签（官方"头像+气泡"，
-		// 头像保留）；群聊与话题群逐条显示发送者名。
+		// 头像保留）；群聊与话题群维持组首名字。
 		isGroupChat := message.ChatType != coremodel.ChatTypeP2P
 		rows = append(rows, displayRow{
-			index: i, avatar: !isSpecial, self: self,
-			header: !isSpecial && !self && isGroupChat,
+			index: i, avatar: groupStart, self: self,
+			header: groupStart && !self && isGroupChat,
 		})
+		started = true
+		lastSender, lastSelf = message.SenderID, self
 	}
 	return rows
 }

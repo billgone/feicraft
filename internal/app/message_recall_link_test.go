@@ -38,27 +38,36 @@ func TestMessageListRendersRecalledMessageAsCenteredText(t *testing.T) {
 	}
 }
 
-func TestMessageListConsecutiveMessagesKeepAvatarAndHeader(t *testing.T) {
+func TestMessageListConsecutiveMessagesMergeIntoSingleGroup(t *testing.T) {
 	messages := []coremodel.Message{
 		{ID: "om_c1", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup, Text: "南京银行", CreatedAt: bubbleNow},
 		{ID: "om_c2", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup, Text: "刚胥总私下提醒我", CreatedAt: bubbleNow.Add(time.Second)},
 		{ID: "om_c3", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup, Text: "还有这个", CreatedAt: bubbleNow.Add(2 * time.Second)},
 	}
 	rows := buildDisplayRows(messages, "ou_me", bubbleNow)
+	messageRows := make([]displayRow, 0, len(messages))
 	for _, row := range rows {
-		if row.separator {
-			continue
+		if !row.separator {
+			messageRows = append(messageRows, row)
 		}
-		if !row.avatar || !row.header {
-			t.Fatalf("同一发送者连续消息每条都应带头像与名字: %+v", row)
+	}
+	if len(messageRows) != 3 {
+		t.Fatalf("应生成 3 行消息，实际 %d: %+v", len(messageRows), rows)
+	}
+	if !messageRows[0].avatar || !messageRows[0].header {
+		t.Fatalf("组首应带头像与名字: %+v", messageRows[0])
+	}
+	for _, row := range messageRows[1:] {
+		if row.avatar || row.header {
+			t.Fatalf("同一发送者连续消息后续行应合并（无头像/名字）: %+v", row)
 		}
 	}
 	state := messageListState{chatID: "oc_1", selfID: "ou_me", Now: func() time.Time { return bubbleNow }}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
 		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	if got := countExactText(tester.Texts(), "陈金强"); got != 3 {
-		t.Fatalf("连续 3 条消息应显示 3 次名字，实际 %d: %v", got, tester.Texts())
+	if got := countExactText(tester.Texts(), "陈金强"); got != 1 {
+		t.Fatalf("合并的连续 3 条消息只应显示 1 次名字，实际 %d: %v", got, tester.Texts())
 	}
 }
 

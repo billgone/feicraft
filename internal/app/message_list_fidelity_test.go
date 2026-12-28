@@ -43,8 +43,8 @@ func TestBuildDisplayRowsP2PSuppressesSenderHeaders(t *testing.T) {
 	}
 }
 
-// TestBuildDisplayRowsGroupChatKeepsSenderHeaders 验证群聊逐条显示发送者名
-// （2026-12-26 官方窗口对照：不合并同一发送者连续消息；自己消息不显示）。
+// TestBuildDisplayRowsGroupChatKeepsSenderHeaders 验证 #11 的群聊不回退
+// （AC-6 后半）：群聊组首条仍显示发送者名，连续消息与自己消息不显示。
 func TestBuildDisplayRowsGroupChatKeepsSenderHeaders(t *testing.T) {
 	messages := []coremodel.Message{
 		{ID: "om_g1", SenderID: "ou_a", SenderName: "张三", ChatType: coremodel.ChatTypeGroup, Text: "早上好", CreatedAt: fidelityNow.Add(-3 * time.Hour)},
@@ -62,8 +62,8 @@ func TestBuildDisplayRowsGroupChatKeepsSenderHeaders(t *testing.T) {
 			headers = append(headers, messages[row.index].SenderName)
 		}
 	}
-	// 每条非自己消息：张三(g1,g2)、李四(g3)；自己 g4 不显示名字。
-	if len(headers) != 3 || headers[0] != "张三" || headers[1] != "张三" || headers[2] != "李四" {
+	// 组首条：张三(g1)、李四(g3)；张三 g2 连续消息与自己 g4 不显示名字。
+	if len(headers) != 2 || headers[0] != "张三" || headers[1] != "李四" {
 		t.Fatalf("群聊发送者名字标记错误: %v", headers)
 	}
 }
