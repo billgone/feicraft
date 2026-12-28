@@ -3184,6 +3184,11 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 		merged.ImageKey = server.ImageKey
 	}
 	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
+	// 链接预览挂点：cmd 43 实体携带挂点时以服务端为准；未携带时保留本地
+	// 已回填的预览数据（3845 标题/预览图，URL-only 直查产物），不得清空。
+	if len(merged.URLPreviews) == 0 {
+		merged.URLPreviews = local.URLPreviews
+	}
 	if profile, ok := c.resolvedProfiles[merged.SenderID]; ok {
 		if name := strings.TrimSpace(profile.MessageDisplayName()); name != "" {
 			merged.SenderName = name

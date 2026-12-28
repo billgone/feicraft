@@ -188,3 +188,68 @@ func TestSelectChatURLPreviewFailureRetriable(t *testing.T) {
 		t.Fatalf("失败后应可重试，calls = %d", got)
 	}
 }
+
+// TestSelectChatBackfillsLegacyURLMessagePreview 钉住旧链接消息闭环（真机
+// 2026-12-28 缺陷：本地库旧行无挂点投影，链接消息永远渲染为蓝色文本而不是
+// 卡片）。旧行（无 URLPreviews、URL 文本）打开会话后必须以 URL-only 挂点
+// 直查 cmd 3845，成功后构造挂点（URL/PreviewID/标题/图/底行）挂到消息并
+// 落库，渲染层据此出卡。
+func TestSelectChatBackfillsLegacyURLMessagePreview(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "华瑞知识库poc", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	const link = "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
+	if _, err := messageStore.Append(ctx, store.Message{
+		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_legacy_link", SenderID: "ou_chen",
+		TextSummary: link, Position: 147, Origin: store.OriginHistory,
+		ContentJSON: seededGroupMessageContent(t, "陈金强", link, nil),
+		CreatedAt:   time.Date(2026, 12, 23, 8, 13, 17, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "附件3：供应商签字确认单v1.0"}
+	chat.state = coremodel.Connected
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, controller, func(State) bool {
+		log := controller.ChatMessages("oc_group")
+		return len(log) == 1 && len(log[0].URLPreviews) == 1 &&
+			log[0].URLPreviews[0].Title == "附件3：供应商签字确认单v1.0"
+	})
+	// 落库：content_json 携带构造的挂点（含标题）。
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_legacy_link")
+		if err == nil && ok {
+			reloaded, err := messageFromStore(row)
+			if err == nil && len(reloaded.URLPreviews) == 1 && reloaded.URLPreviews[0].Title == "附件3：供应商签字确认单v1.0" {
+				break
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_legacy_link")
+	if err != nil || !ok {
+		t.Fatalf("存储行读取失败: ok=%v err=%v", ok, err)
+	}
+	reloaded, err := messageFromStore(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.URLPreviews) != 1 || reloaded.URLPreviews[0].URL != link || reloaded.URLPreviews[0].Title == "" {
+		t.Fatalf("旧链接消息未回填挂点: %+v", reloaded.URLPreviews)
+	}
+}
