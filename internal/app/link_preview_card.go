@@ -1,9 +1,12 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 
+	"github.com/qiangyt/FeiCraft/internal/media"
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
@@ -37,8 +40,9 @@ func errorsNewImageCorrupted() error { return errors.New("图片缓存损坏") }
 //     直接坐在消息区背景上）；
 //  2. 标题行：蓝色文档图标（自绘 IconFileDoc，Accent）+ 蓝色标题
 //     （ServerTitle，无标题回退 URL），整行可点击经系统浏览器打开；
-//  3. 预览图：服务端下发的 ImageSet key（与聊天图片同体系）经既有 media
-//     管线加载（懒加载 InView），满卡片内宽 Contain 显示；未下发不占位；
+//  3. 预览图：服务端预览实体 DOC_IMAGE 组件的加密缩略图（cmd 1310 拉取，
+//     密文下载+解密走 media 管线，按 preview_id 缓存）经 InView 懒加载，
+//     满卡片内宽 Contain 显示；未下发不占位；
 //  4. 分隔线（HoverLine）与底部行：FooterText（正文色，官方样本
 //     "你可编辑"）+ 撑开 + 复制图标（点击复制原始链接到剪贴板）；
 //  5. 标题/图/底行均缺失时退化为简易形态（仅标题行）。
@@ -68,8 +72,8 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 			c.Invalidate()
 		}
 		// 预览图：仅服务端下发 image key 时渲染（media 懒加载管线）。
-		imageKey := strings.TrimSpace(preview.PreviewImageKey)
-		if imageKey != "" && s.Media != nil {
+		hasImage := strings.TrimSpace(preview.PreviewImageURL) != "" || strings.TrimSpace(preview.PreviewImageKey) != ""
+		if hasImage && s.Media != nil {
 			s.linkPreviewImage(c, message, preview)
 		}
 		// 底部行：仅服务端下发文本时渲染（官方样本 "你可编辑" + 复制按钮）。
@@ -108,7 +112,7 @@ func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Mes
 		ID:       message.ID + "#link:" + preview.URL,
 		ChatID:   message.ChatID,
 		Kind:     coremodel.MessageKindImage,
-		ImageKey: preview.PreviewImageKey,
+		ImageKey: previewImageCacheKey(preview),
 	}
 	row := s.Media.row(pseudo)
 	row.mu.Lock()
@@ -135,11 +139,38 @@ func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Mes
 		box = box.Background(c.Theme().SurfaceHover)
 	}
 	if box.InViewMargin(240) {
-		s.Media.load(c, pseudo, row)
+		if strings.TrimSpace(preview.PreviewImageURL) != "" {
+			chatID := strings.TrimSpace(message.ChatID)
+			if chatID == "" {
+				chatID = strings.TrimSpace(s.chatID)
+			}
+			metadata, err := media.PreviewImageMetadata(message.ID, chatID, previewImageCacheKey(preview),
+				preview.PreviewImageURL, preview.PreviewImageSecretKey, preview.PreviewImageSecretType, preview.PreviewImageSecretNonce)
+			if err != nil {
+				appLogger.Error("链接预览图元数据不可用", "message_id", message.ID, "err", err.Error())
+				row.mu.Lock()
+				row.err = errors.New("预览图信息不可用")
+				row.mu.Unlock()
+			} else {
+				s.Media.loadPreview(message.ID, metadata, row)
+			}
+		} else {
+			s.Media.load(c, pseudo, row)
+		}
 	}
 	box.Children(func() {
 		if source != nil {
 			ui.Image(c, source).Fit(ui.Contain).Fill()
 		}
 	})
+}
+
+// previewImageCacheKey 是链接预览缩略图的稳定缓存键：优先 preview_id，
+// 缺失时用 URL 哈希（安全路径段，避免 URL 的斜杠进入磁盘缓存键）。
+func previewImageCacheKey(preview coremodel.URLPreview) string {
+	if id := strings.TrimSpace(preview.PreviewID); id != "" {
+		return id
+	}
+	sum := sha256.Sum256([]byte(preview.URL))
+	return "url_" + hex.EncodeToString(sum[:8])
 }

@@ -8,104 +8,86 @@ import (
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
 )
 
-// 链接预览标题拉取（iter-023 方案 C 第二阶段，cmd 3845）：会话激活时对
-// 窗口内"带挂点且无标题"的消息批量拉取预览实体，更新内存行、转录并落库。
-// 官方命令号与结构见 internal/feishu/url_preview.go；失败可重试（不登记
-// 防重，与历史回填失败语义一致，AGENTS.md #19 禁静默兜底）。
+// 链接预览拉取（iter-023 方案 C 第三阶段，cmd 1310 PULL_MESSAGE_PREVIEWS，
+// 2026-12-28 官方 JS 实证）：会话激活/连接就绪/补收完成后对窗口内"带挂点
+// 且无标题"或"旧链接文本行"的消息，按 messageId → 挂点批量拉取预览实体，
+// 更新内存行、转录并落库。服务端命令空间为 improto.Command + pb_server schema（message_preview_map +
+// locale；HTTP locale 头控制组件文本本地化）。失败可重试（不登记防重）并留 Warn 日志
+// （AGENTS.md #19 禁静默兜底）。
 
 // URLPreviewClient 是可选的预览实体拉取能力；生产 feishu.Client 实现，
-// 旧测试替身缺省跳过。chatID 用于客户端侧日志与未来校验，协议请求不携带。
+// 旧测试替身缺省跳过。requests 键为消息 id，值为该消息待拉取挂点；返回
+// 同结构、回填标题/预览图/底行与 Matched 标记的挂点列表。
 type URLPreviewClient interface {
-	PullURLPreviews(context.Context, string, []coremodel.URLPreview) ([]coremodel.URLPreview, error)
+	PullMessagePreviews(context.Context, string, map[string][]coremodel.URLPreview) (map[string][]coremodel.URLPreview, error)
 }
 
-// scheduleURLPreviewRefresh 非锁版批量触发：连接就绪/补收完成后对相关会
-// 话安排预览拉取（恢复态的活动会话不经 SelectChat，真机 2026-12-28 实证
-// 3845 从未发出——标题永远缺失）。对 candidates 为空的会话内部自动跳过。
-func (c *Controller) scheduleURLPreviewRefresh(client Client, accountID string, generation uint64, chatIDs []string) {
-	c.mu.Lock()
-	for _, chatID := range chatIDs {
-		c.scheduleURLPreviewRefreshLocked(chatID, client, accountID, generation)
-	}
-	c.mu.Unlock()
-}
-
-// chatIDsNeedingURLPreviewLocked 收集登记表中需要预览刷新的会话（任一消息
-// 带挂点无标题，或为无挂点的链接文本行）。调用方必须持有 c.mu。
-func (c *Controller) chatIDsNeedingURLPreviewLocked() []string {
-	var out []string
-	for chatID, rec := range c.chats {
-		if rec == nil {
-			continue
-		}
-		for i := range rec.log {
-			message := &rec.log[i]
-			if len(message.URLPreviews) > 0 {
-				for j := range message.URLPreviews {
-					if strings.TrimSpace(message.URLPreviews[j].Title) == "" && message.URLPreviews[j].URL != "" {
-						out = append(out, chatID)
-						break
-					}
-				}
-			} else if message.ID != "" && len(coremodel.ExtractMessageURLs(message.Text)) > 0 {
-				out = append(out, chatID)
-			}
-			if len(out) > 0 && out[len(out)-1] == chatID {
-				break
-			}
-		}
-	}
-	return out
-}
-
-// urlPreviewCandidatesLocked 收集会话窗口内待拉取的预览挂点：a) 已有挂点
-// 但无标题（cmd 3845 回填标题）；b) 旧链接行（无挂点、文本含 http(s) URL，
-// 真机 2026-12-28 缺陷：本地旧行无挂点投影，链接消息永远渲染为蓝色文本）
-// 以 URL-only 挂点直查。按 URL 全局去重，返回去重挂点与需要刷新的消息 ID。
-// 调用方必须持有 c.mu。
-func (c *Controller) urlPreviewCandidatesLocked(chatID string, rec *chatRecord) ([]coremodel.URLPreview, []string) {
-	var points []coremodel.URLPreview
-	seen := make(map[string]struct{})
-	var messageIDs []string
+// urlPreviewCandidatesLocked 收集会话窗口内待拉取的消息挂点（messageId →
+// 挂点列表）：a) 已有挂点但无标题；b) 旧链接行（无挂点、文本含 http(s)
+// URL，真机 2026-12-28 缺陷：本地旧行无挂点投影，链接消息永远渲染为蓝色
+// 文本）以 URL-only 挂点直查。按消息内 URL 去重并跳过已尝试项。调用方必须
+// 持有 c.mu。
+func (c *Controller) urlPreviewCandidatesLocked(chatID string, rec *chatRecord) map[string][]coremodel.URLPreview {
+	requests := make(map[string][]coremodel.URLPreview)
 	for i := range rec.log {
 		message := &rec.log[i]
 		if message.ID == "" {
 			continue
 		}
-		needs := false
-		for j := range message.URLPreviews {
-			preview := &message.URLPreviews[j]
-			if strings.TrimSpace(preview.Title) != "" || preview.URL == "" {
-				continue
-			}
-			key := chatID + "/" + message.ID + "/" + preview.URL
-			if _, attempted := c.urlPreviewAttempts[key]; attempted {
-				continue
-			}
-			if _, dup := seen[preview.URL]; !dup {
-				seen[preview.URL] = struct{}{}
-				points = append(points, *preview)
-			}
-			needs = true
-		}
-		if len(message.URLPreviews) == 0 {
-			for _, url := range coremodel.ExtractMessageURLs(message.Text) {
-				key := chatID + "/" + message.ID + "/" + url
-				if _, attempted := c.urlPreviewAttempts[key]; attempted {
+		var points []coremodel.URLPreview
+		seen := make(map[string]struct{})
+		if len(message.URLPreviews) > 0 {
+			for j := range message.URLPreviews {
+				preview := message.URLPreviews[j]
+				if strings.TrimSpace(preview.Title) != "" || preview.URL == "" {
 					continue
 				}
-				if _, dup := seen[url]; !dup {
-					seen[url] = struct{}{}
-					points = append(points, coremodel.URLPreview{URL: url})
+				if _, dup := seen[preview.URL]; dup {
+					continue
 				}
-				needs = true
+				if _, attempted := c.urlPreviewAttempts[chatID+"/"+message.ID+"/"+preview.URL]; attempted {
+					continue
+				}
+				seen[preview.URL] = struct{}{}
+				points = append(points, preview)
+			}
+		} else {
+			for _, url := range coremodel.ExtractMessageURLs(message.Text) {
+				if _, dup := seen[url]; dup {
+					continue
+				}
+				if _, attempted := c.urlPreviewAttempts[chatID+"/"+message.ID+"/"+url]; attempted {
+					continue
+				}
+				seen[url] = struct{}{}
+				points = append(points, coremodel.URLPreview{URL: url})
 			}
 		}
-		if needs {
-			messageIDs = append(messageIDs, message.ID)
+		if len(points) > 0 {
+			requests[message.ID] = points
 		}
 	}
-	return points, messageIDs
+	return requests
+}
+
+// chatIDsNeedingURLPreviewLocked 返回连接就绪时需要预览刷新的会话：仅活动
+// 会话（恢复态直接展示的对话），其余会话在 SelectChat 时按需拉取。真机
+// 2026-12-28 实证：启动即对全部登记会话并发 1329 会触发服务端
+// "limit is not allow" 限流；官方同样只对可见会话懒加载预览。
+// 调用方必须持有 c.mu。
+func (c *Controller) chatIDsNeedingURLPreviewLocked() []string {
+	active := c.state.ActiveChatID
+	if active == "" {
+		return nil
+	}
+	rec := c.chats[active]
+	if rec == nil {
+		return nil
+	}
+	if len(c.urlPreviewCandidatesLocked(active, rec)) == 0 {
+		return nil
+	}
+	return []string{active}
 }
 
 // scheduleURLPreviewRefreshLocked 为会话窗口安排一次预览拉取（会话级
@@ -125,21 +107,31 @@ func (c *Controller) scheduleURLPreviewRefreshLocked(chatID string, client Clien
 	if rec == nil {
 		return
 	}
-	points, messageIDs := c.urlPreviewCandidatesLocked(chatID, rec)
-	if len(points) == 0 {
+	requests := c.urlPreviewCandidatesLocked(chatID, rec)
+	if len(requests) == 0 {
 		return
 	}
 	c.urlPreviewInFlight[chatID] = true
-	c.logger.Info("链接预览拉取开始", "chat_id", chatID, "points", len(points), "messages", len(messageIDs))
-	go c.refreshURLPreviewTitles(client, accountID, generation, chatID, points, messageIDs)
+	c.logger.Info("链接预览拉取开始", "chat_id", chatID, "messages", len(requests))
+	go c.refreshURLPreviewTitles(client, accountID, generation, chatID, requests)
 }
 
-// refreshURLPreviewTitles 执行 cmd 3845 拉取并合并：已有挂点更新标题/图/
+// scheduleURLPreviewRefresh 非锁版批量触发：连接就绪/补收完成后对相关会话
+// 安排预览拉取（恢复态的活动会话不经 SelectChat，真机 2026-12-28 实证
+// 连接就绪触发缺失——标题永远缺失）。对无候选会话内部自动跳过。
+func (c *Controller) scheduleURLPreviewRefresh(client Client, accountID string, generation uint64, chatIDs []string) {
+	c.mu.Lock()
+	for _, chatID := range chatIDs {
+		c.scheduleURLPreviewRefreshLocked(chatID, client, accountID, generation)
+	}
+	c.mu.Unlock()
+}
+
+// refreshURLPreviewTitles 执行 cmd 1310/1329 拉取并合并：已有挂点更新标题/图/
 // 底行；旧链接行（无挂点、文本含 URL 且服务端返回该 URL 实体）构造挂点
-// （URL/PreviewID/标题/图/底行）。拉取成功即登记 attempts（服务端无数据
-// 也是权威答案，防止每次激活重复拉取）；失败不登记（下次激活重试）并留
-// Warn 日志（AGENTS.md #19）。
-func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, generation uint64, chatID string, points []coremodel.URLPreview, messageIDs []string) {
+// （URL/PreviewID/标题/图/底行）。命中（Matched）登记 attempts 防重（服务
+// 端无实体不算权威答案，保留重试资格）；失败留 Warn 日志。
+func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, generation uint64, chatID string, requests map[string][]coremodel.URLPreview) {
 	defer func() {
 		c.mu.Lock()
 		delete(c.urlPreviewInFlight, chatID)
@@ -149,23 +141,24 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 	if !ok {
 		return
 	}
-	updated, err := previewClient.PullURLPreviews(c.ctx, chatID, points)
+	updated, err := previewClient.PullMessagePreviews(c.ctx, chatID, requests)
 	if err != nil {
 		if c.ctx.Err() == nil {
-			c.logger.Warn("链接预览标题拉取失败", "chat_id", chatID, "count", len(points),
+			c.logger.Warn("链接预览拉取失败", "chat_id", chatID, "messages", len(requests),
 				"error", logging.RedactText(err.Error()))
 		}
 		return
 	}
-	byURL := make(map[string]coremodel.URLPreview, len(updated))
-	byPreviewID := make(map[string]coremodel.URLPreview, len(updated))
-	for _, point := range updated {
-		if point.URL != "" {
-			byURL[point.URL] = point
+	// 按消息与 URL 索引响应（客户端契约：返回结构同请求，回填字段）。
+	byMessage := make(map[string]map[string]coremodel.URLPreview, len(updated))
+	for messageID, points := range updated {
+		byURL := make(map[string]coremodel.URLPreview, len(points))
+		for _, point := range points {
+			if point.URL != "" {
+				byURL[point.URL] = point
+			}
 		}
-		if point.PreviewID != "" {
-			byPreviewID[point.PreviewID] = point
-		}
+		byMessage[messageID] = byURL
 	}
 	c.mu.Lock()
 	if !c.connectionCurrentLocked(client, accountID, generation) {
@@ -177,30 +170,40 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 		c.mu.Unlock()
 		return
 	}
-	idSet := make(map[string]struct{}, len(messageIDs))
-	for _, id := range messageIDs {
-		idSet[id] = struct{}{}
-	}
 	var updatedMessages []coremodel.Message
-	registerAttempt := func(messageID, url string) {
-		c.urlPreviewAttempts[chatID+"/"+messageID+"/"+url] = struct{}{}
-	}
+	matchedCount := 0
 	for i := range rec.log {
 		message := &rec.log[i]
-		if _, ok := idSet[message.ID]; !ok {
+		byURL, ok := byMessage[message.ID]
+		if !ok {
 			continue
 		}
 		changed := false
-		for j := range message.URLPreviews {
-			preview := &message.URLPreviews[j]
-			server, found := byURL[preview.URL]
-			if !found {
-				server, found = byPreviewID[preview.PreviewID]
-			}
-			if !found {
+		for url, server := range byURL {
+			if !server.Matched {
 				continue
 			}
-			registerAttempt(message.ID, preview.URL)
+			matchedCount++
+			c.urlPreviewAttempts[chatID+"/"+message.ID+"/"+url] = struct{}{}
+			index := -1
+			for j := range message.URLPreviews {
+				if message.URLPreviews[j].URL == url {
+					index = j
+					break
+				}
+			}
+			if index < 0 {
+				// 旧链接行：服务端返回该 URL 实体时构造挂点。
+				message.URLPreviews = append(message.URLPreviews, coremodel.URLPreview{
+					URL: url, PreviewID: server.PreviewID, Title: server.Title,
+					PreviewImageKey: server.PreviewImageKey, FooterText: server.FooterText,
+					PreviewImageURL: server.PreviewImageURL, PreviewImageSecretKey: server.PreviewImageSecretKey,
+					PreviewImageSecretType: server.PreviewImageSecretType, PreviewImageSecretNonce: server.PreviewImageSecretNonce,
+				})
+				changed = true
+				continue
+			}
+			preview := &message.URLPreviews[index]
 			if server.Title != "" && server.Title != preview.Title {
 				preview.Title = server.Title
 				changed = true
@@ -213,39 +216,23 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 				preview.FooterText = server.FooterText
 				changed = true
 			}
+			if server.PreviewImageURL != "" && server.PreviewImageURL != preview.PreviewImageURL {
+				preview.PreviewImageURL = server.PreviewImageURL
+				preview.PreviewImageSecretKey = server.PreviewImageSecretKey
+				preview.PreviewImageSecretType = server.PreviewImageSecretType
+				preview.PreviewImageSecretNonce = server.PreviewImageSecretNonce
+				changed = true
+			}
 			if preview.PreviewID == "" && server.PreviewID != "" {
 				preview.PreviewID = server.PreviewID
 				changed = true
 			}
 		}
-		// 旧链接行：文本含 URL 但无挂点——服务端返回该 URL 实体时构造挂点。
-		for _, url := range coremodel.ExtractMessageURLs(message.Text) {
-			existing := false
-			for j := range message.URLPreviews {
-				if message.URLPreviews[j].URL == url {
-					existing = true
-					break
-				}
-			}
-			if existing {
-				continue
-			}
-			server, found := byURL[url]
-			if !found {
-				continue
-			}
-			message.URLPreviews = append(message.URLPreviews, coremodel.URLPreview{
-				URL: url, PreviewID: server.PreviewID, Title: server.Title,
-				PreviewImageKey: server.PreviewImageKey, FooterText: server.FooterText,
-			})
-			registerAttempt(message.ID, url)
-			changed = true
-		}
 		if changed {
 			updatedMessages = append(updatedMessages, *message)
 		}
 	}
-	c.logger.Info("链接预览拉取完成", "chat_id", chatID, "points", len(points), "matched", len(byURL)+len(byPreviewID), "updated_messages", len(updatedMessages))
+	c.logger.Info("链接预览拉取完成", "chat_id", chatID, "messages", len(requests), "matched", matchedCount, "updated_messages", len(updatedMessages))
 	if len(updatedMessages) == 0 {
 		c.mu.Unlock()
 		return
@@ -264,4 +251,67 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 			c.updateStoredMessage(c.ctx, accountID, message)
 		}
 	}
+}
+
+// urlPreviewsEqual 比较消息链接预览挂点列表（长度 + 逐项关键字段）：状态
+// 刷新据此判断服务端是否带来新的挂点信息（preview_id/标题/图/底行）。
+func urlPreviewsEqual(a, b []coremodel.URLPreview) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !urlPreviewEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func urlPreviewEqual(a, b coremodel.URLPreview) bool {
+	return a.URL == b.URL && a.PreviewID == b.PreviewID &&
+		a.Title == b.Title && a.PreviewImageKey == b.PreviewImageKey &&
+		a.FooterText == b.FooterText &&
+		a.PreviewImageURL == b.PreviewImageURL &&
+		a.PreviewImageSecretKey == b.PreviewImageSecretKey &&
+		a.PreviewImageSecretType == b.PreviewImageSecretType &&
+		a.PreviewImageSecretNonce == b.PreviewImageSecretNonce
+}
+
+// mergeURLPreviews 合并服务端挂点与本地已回填的预览实体：服务端挂点列表
+// 为准，但同 URL 的本地预览实体内容（标题/底行/预览图凭据）不得被 cmd 43
+// 仅含 URL/PreviewID 的挂点投影清空（2026-12-28 真机缺陷：状态刷新把
+// 已拉取标题清回空）。服务端为空时整体保留本地。
+func mergeURLPreviews(server, local []coremodel.URLPreview) []coremodel.URLPreview {
+	if len(server) == 0 {
+		return local
+	}
+	out := make([]coremodel.URLPreview, len(server))
+	copy(out, server)
+	for i := range out {
+		for _, existing := range local {
+			if existing.URL != out[i].URL {
+				continue
+			}
+			if out[i].PreviewID == "" {
+				out[i].PreviewID = existing.PreviewID
+			}
+			if out[i].Title == "" {
+				out[i].Title = existing.Title
+			}
+			if out[i].PreviewImageKey == "" {
+				out[i].PreviewImageKey = existing.PreviewImageKey
+			}
+			if out[i].FooterText == "" {
+				out[i].FooterText = existing.FooterText
+			}
+			if out[i].PreviewImageURL == "" {
+				out[i].PreviewImageURL = existing.PreviewImageURL
+				out[i].PreviewImageSecretKey = existing.PreviewImageSecretKey
+				out[i].PreviewImageSecretType = existing.PreviewImageSecretType
+				out[i].PreviewImageSecretNonce = existing.PreviewImageSecretNonce
+			}
+			break
+		}
+	}
+	return out
 }

@@ -294,8 +294,11 @@ class GateTests(unittest.TestCase):
 
 class DefaultAllowTests(unittest.TestCase):
     def test_default_allow_files_contains_native_glue_only(self):
+        # desktop/app.go 是生产装配与原生平台胶水（OS 凭据库、MyGo Run），
+        # 与 webview_native.go 同属 headless 不可测的内置豁免。
         self.assertEqual(
-            set(build.DEFAULT_ALLOW_FILES), {"internal/app/webview_native.go"}
+            set(build.DEFAULT_ALLOW_FILES),
+            {"internal/app/webview_native.go", "internal/desktop/app.go"},
         )
 
     def test_gate_applies_default_allow_files_without_explicit_flag(self):

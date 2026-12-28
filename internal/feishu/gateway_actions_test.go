@@ -23,9 +23,10 @@ import (
 )
 
 type actionExchange struct {
-	command  int32
-	payload  []byte
-	validate func(*testing.T, []byte)
+	command      int32
+	payload      []byte
+	validate     func(*testing.T, []byte)
+	checkRequest func(*testing.T, *http.Request)
 }
 
 type actionReply struct {
@@ -48,6 +49,9 @@ func actionGateway(t *testing.T, exchanges []actionExchange, replies []actionRep
 		want := exchanges[index]
 		reply := replies[index]
 		index++
+		if want.checkRequest != nil {
+			want.checkRequest(t, r)
+		}
 		if got := r.Header.Get("X-Command"); got != fmt.Sprint(want.command) {
 			t.Errorf("X-Command = %q, 期望 %d", got, want.command)
 		}

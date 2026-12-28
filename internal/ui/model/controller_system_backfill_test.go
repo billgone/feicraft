@@ -7,6 +7,7 @@ import (
 	"time"
 
 	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
 )
 
 // 迭代 015：旧系统消息占位行回填。015 解码前 SYSTEM 消息以"[系统消息]"
@@ -54,8 +55,8 @@ func systemBackfillMessage() coremodel.Message {
 				"to_chatters": {Kind: "CHATTER", IDs: []string{"ou_wang"}, Clickable: true},
 			},
 		},
-		Mentions:  []coremodel.Mention{{UserID: "ou_shen", Text: "沈志凯"}, {UserID: "ou_wang", Text: "王雨蓉"}},
-		Position:  100, ChatType: coremodel.ChatTypeGroup,
+		Mentions: []coremodel.Mention{{UserID: "ou_shen", Text: "沈志凯"}, {UserID: "ou_wang", Text: "王雨蓉"}},
+		Position: 100, ChatType: coremodel.ChatTypeGroup,
 		CreatedAt: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC),
 	}
 }
@@ -114,13 +115,24 @@ func TestSystemBackfillFillsLegacyPlaceholderRowsOnChatOpen(t *testing.T) {
 	if len(calls) != 1 || calls[0].chatID != "oc_legacy" || len(calls[0].positions) != 1 || calls[0].positions[0] != 100 {
 		t.Fatalf("cmd 43 应只请求占位行位置 100: %+v", calls)
 	}
-	// store 行 content_json 已写回 kind 与 system_event。
-	row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_legacy", "om_sys_legacy")
-	if err != nil || !ok {
-		t.Fatalf("占位行缺失: ok=%v err=%v", ok, err)
-	}
-	if !strings.Contains(row.ContentJSON, `"kind":"system"`) || !strings.Contains(row.ContentJSON, `"system_event"`) {
-		t.Fatalf("store 行未写回 kind/system_event: %q", row.ContentJSON)
+	// store 行 content_json 已写回 kind 与 system_event（落库在解锁后异步
+	// 执行，轮询等待避免与内存更新的时序竞态）。
+	var row store.Message
+	var ok bool
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var err error
+		row, ok, err = messageStore.GetMessage(ctx, "ou_self", "oc_legacy", "om_sys_legacy")
+		if err != nil || !ok {
+			t.Fatalf("占位行缺失: ok=%v err=%v", ok, err)
+		}
+		if strings.Contains(row.ContentJSON, `"kind":"system"`) && strings.Contains(row.ContentJSON, `"system_event"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("store 行未写回 kind/system_event: %q", row.ContentJSON)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	decoded, err := messageFromStore(row)
 	if err != nil || decoded.Kind != coremodel.MessageKindSystem || decoded.SystemEvent == nil || decoded.SystemEvent.TypeNum != 7 {

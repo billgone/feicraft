@@ -20,7 +20,7 @@ import (
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
-	urlv1 "github.com/qiangyt/FeiCraft/internal/pb/url/v1"
+	pburlpreview "github.com/qiangyt/FeiCraft/internal/pb/url_preview"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -552,11 +552,17 @@ func (s *Server) cmdGetFlags(_ *proto.Packet) (goproto.Message, error) {
 	return &feedv1.GetFlagsResponse{}, nil
 }
 
-// cmdGetPreviewByHangPoints 处理 cmd 3845 GET_PREVIEWS_BY_HANG_POINTS：Mock
-// 未持有预览实体数据，返回空 preview_entity_map（官方同形响应）；带标题的
-// 预览场景由测试钩子覆盖。
-func (s *Server) cmdGetPreviewByHangPoints(_ *proto.Packet) (goproto.Message, error) {
-	return &urlv1.GetPreviewByHangPointsResponse{}, nil
+// cmdPullMessagePreviews 处理 cmd 1310 PULL_MESSAGE_PREVIEWS（HTTP 网关
+// 服务端 schema 预览拉取路径）：Mock 未持有预览实体数据，返回空
+// preview_entities（官方同形响应）；带标题的预览场景由测试钩子覆盖。
+func (s *Server) cmdPullMessagePreviews(_ *proto.Packet) (goproto.Message, error) {
+	return &pbmessages.PullMessagePreviewResponse{}, nil
+}
+
+// cmdGetTempPreviewByBatch 处理 cmd 1329 GET_TEMP_PREVIEW_BY_BATCH（旧链接
+// 无 preview_id 的 URL-only 预览拉取）：Mock 返回空实体映射（官方同形）。
+func (s *Server) cmdGetTempPreviewByBatch(_ *proto.Packet) (goproto.Message, error) {
+	return &pburlpreview.GetTempPreviewByBatchResponse{}, nil
 }
 
 // tailMessage 返回会话 position 最大的消息。

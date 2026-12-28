@@ -139,20 +139,32 @@ type Message struct {
 }
 
 // URLPreview 是一个链接预览挂点（entities.UrlPreviewHangPoint：url=1、
-// preview_id=2、need_local_preview=3、is_lazy_load=4）的轻量投影。Title 是
-// cmd 3845 拉取的卡片显示名（locale_i18n_templates zh_cn 模板），空表示
-// 尚未拉取/服务端无标题，UI 回退显示 URL。
+// preview_id=2、need_local_preview=3、is_lazy_load=4）及其预览实体投影。
+// Title 来自 cmd 1310 PULL_MESSAGE_PREVIEWS 预览实体 locale_i18n_templates
+// 标题模板（服务端按 HTTP locale 头本地化），空表示尚未拉取/服务端无标题，
+// UI 回退显示 URL。
 type URLPreview struct {
 	URL       string `json:"url"`
 	PreviewID string `json:"preview_id,omitempty"`
 	Title     string `json:"title,omitempty"`
-	// PreviewImageKey 是卡片预览图（cmd 3845 previewBody 组件树 Image 组件
-	// 的 ImageSet.key，与聊天图片 image_key 同体系，走既有 media 下载管线）；
-	// 空表示服务端未下发预览图。
+	// PreviewImageKey 是普通 IMAGE 组件（previewBody Image 组件的
+	// ImageSetV2.image_key，与聊天图片同体系）；空表示未下发。
 	PreviewImageKey string `json:"preview_image_key,omitempty"`
-	// FooterText 是卡片底行文本（previewBody Text 组件，官方样本
-	// "你可编辑"）；空表示服务端未下发，底行不渲染。
+	// PreviewImageURL/SecretKey/SecretType/SecretNonce 是 DOC_IMAGE 组件
+	// （云文档缩略图）的加密缩略图凭据：URL 为服务端缩略图地址（需登录
+	// Cookie 与 locale/use-new-default-thumbnail 请求头），SecretType=2 为
+	// AES-CBC（无 nonce 时 IV 取密文前 16 字节、密钥为 SHA-256(SecretKey)），
+	// 0 为明文，1 为 AES-GCM。仅在本地持久化用于重渲染，不进入日志。
+	PreviewImageURL         string `json:"preview_image_url,omitempty"`
+	PreviewImageSecretKey   string `json:"preview_image_secret_key,omitempty"`
+	PreviewImageSecretType  int32  `json:"preview_image_secret_type,omitempty"`
+	PreviewImageSecretNonce string `json:"preview_image_secret_nonce,omitempty"`
+	// FooterText 是卡片底行文本（previewBody Text 组件，服务端按 locale
+	// 本地化，中文样本"你可编辑"）；空表示服务端未下发，底行不渲染。
 	FooterText string `json:"footer_text,omitempty"`
+	// Matched 仅内存使用（不持久化）：本次预览拉取是否命中服务端实体，
+	// 供控制器决定是否登记防重（命中才登记，未命中留待下次重试）。
+	Matched bool `json:"-"`
 }
 
 // Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询

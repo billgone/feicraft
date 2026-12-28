@@ -100,7 +100,7 @@ func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPrevie
 			if url != "" {
 				if hasURLPreview(previews, url) {
 					// 挂点命中：渲染"链接预览"卡（官方卡片形态骨架）。
-					// 标题来自 cmd 3845 预览实体（控制器回填），未拉取/
+					// 标题来自 cmd 1310 预览实体（控制器回填），未拉取/
 					// 服务端无标题时以 URL 本身展示，不伪造标题。
 					emitLinkCard(c, url, urlPreviewTitleFor(previews, url))
 				} else {
@@ -167,7 +167,7 @@ func hasURLPreview(previews []coremodel.URLPreview, url string) bool {
 	return false
 }
 
-// urlPreviewTitleFor 返回挂点的卡片标题（cmd 3845 回填）；未命中或无标题
+// urlPreviewTitleFor 返回挂点的卡片标题（cmd 1310 回填）；未命中或无标题
 // 返回空串。
 func urlPreviewTitleFor(previews []coremodel.URLPreview, url string) string {
 	for _, preview := range previews {

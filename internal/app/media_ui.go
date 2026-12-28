@@ -188,6 +188,22 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowSt
 		row.mu.Unlock()
 		return
 	}
+	m.startLoad(message.ID, metadata, row)
+}
+
+// loadPreview 加载链接预览缩略图（DOC_IMAGE 密文下载与解密由下载层完成）。
+func (m *MediaUI) loadPreview(messageID string, metadata *feishu.MediaMetadata, row *mediaRowState) {
+	if metadata == nil || m.store == nil {
+		appLogger.Error("链接预览图元数据不可用", "message_id", messageID, "has_metadata", metadata != nil, "has_store", m.store != nil)
+		row.mu.Lock()
+		row.err = errors.New("预览图信息不可用")
+		row.mu.Unlock()
+		return
+	}
+	m.startLoad(messageID, metadata, row)
+}
+
+func (m *MediaUI) startLoad(messageID string, metadata *feishu.MediaMetadata, row *mediaRowState) {
 	row.mu.Lock()
 	if row.loading || row.loaded {
 		row.mu.Unlock()
@@ -200,7 +216,7 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowSt
 		if downloadErr != nil {
 			// 媒体下载失败必须留 Error 日志（AGENTS.md 第 19 条）：UI 灰框
 			// 是可见错误态，但根因（网络/凭据/解密）只有日志可查。
-			appLogger.Error("媒体下载失败", "message_id", message.ID, "key", metadata.Key,
+			appLogger.Error("媒体下载失败", "message_id", messageID, "kind", metadata.Kind, "key", metadata.Key,
 				"err", downloadErr.Error())
 		}
 		row.mu.Lock()

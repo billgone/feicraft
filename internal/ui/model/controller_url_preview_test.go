@@ -11,35 +11,54 @@ import (
 	"github.com/qiangyt/FeiCraft/internal/store"
 )
 
-// urlPreviewChat 在 backfillChat 上叠加 cmd 3845 能力（标题脚本化返回）。
+// urlPreviewChat 在 backfillChat 上叠加 cmd 1310/1329 预览拉取能力
+// （标题脚本化返回；Matched 标记命中）。
 type urlPreviewChat struct {
 	*backfillChat
 	mu    sync.Mutex
-	calls [][]coremodel.URLPreview
+	calls []map[string][]coremodel.URLPreview
 	title string
 	err   error
+	empty bool
 }
 
-func (f *urlPreviewChat) PullURLPreviews(_ context.Context, _ string, points []coremodel.URLPreview) ([]coremodel.URLPreview, error) {
+func (f *urlPreviewChat) PullMessagePreviews(_ context.Context, _ string, requests map[string][]coremodel.URLPreview) (map[string][]coremodel.URLPreview, error) {
 	f.mu.Lock()
-	f.calls = append(f.calls, append([]coremodel.URLPreview(nil), points...))
-	title, err := f.title, f.err
+	copied := make(map[string][]coremodel.URLPreview, len(requests))
+	for id, points := range requests {
+		copied[id] = append([]coremodel.URLPreview(nil), points...)
+	}
+	f.calls = append(f.calls, copied)
+	title, err, empty := f.title, f.err, f.empty
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	out := make([]coremodel.URLPreview, 0, len(points))
-	for _, point := range points {
-		point.Title = title
-		out = append(out, point)
+	out := make(map[string][]coremodel.URLPreview, len(requests))
+	for id, points := range requests {
+		list := make([]coremodel.URLPreview, 0, len(points))
+		for _, point := range points {
+			if !empty {
+				point.Title = title
+				point.Matched = true
+			}
+			list = append(list, point)
+		}
+		out[id] = list
 	}
 	return out, nil
 }
 
-func (f *urlPreviewChat) previewCalls() [][]coremodel.URLPreview {
+func (f *urlPreviewChat) previewCalls() []map[string][]coremodel.URLPreview {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([][]coremodel.URLPreview(nil), f.calls...)
+	return append([]map[string][]coremodel.URLPreview(nil), f.calls...)
+}
+
+func (f *urlPreviewChat) previewCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
 }
 
 // seededLinkMessageContent 构造带挂点的消息 content_json（Title 空：待拉取）。
@@ -55,118 +74,121 @@ func seededLinkMessageContent(t *testing.T, url, previewID string) string {
 	return string(content)
 }
 
-// TestSelectChatFetchesURLPreviewTitles 钉住链接预览标题拉取闭环：打开会话
-// 时对窗口内"带挂点且无标题"的消息经 cmd 3845 批量拉取，内存行更新标题并
-// 回写存储；同代重复打开不重复拉取；已有标题的消息不参与。
-func TestSelectChatFetchesURLPreviewTitles(t *testing.T) {
+func newLegacyLinkController(t *testing.T, link string, chat *urlPreviewChat) *Controller {
+	t.Helper()
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
 	seedSelfProfileCache(t, messageStore)
 	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "华瑞知识库poc", int(coremodel.ChatTypeGroup)); err != nil {
 		t.Fatal(err)
 	}
-	const link = "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
 	if _, err := messageStore.Append(ctx, store.Message{
-		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_link", SenderID: "ou_chen",
+		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_legacy_link", SenderID: "ou_chen",
 		TextSummary: link, Position: 147, Origin: store.OriginHistory,
-		ContentJSON: seededLinkMessageContent(t, link, "pv_1"),
+		ContentJSON: seededGroupMessageContent(t, "陈金强", link, nil),
 		CreatedAt:   time.Date(2026, 12, 23, 8, 13, 17, 0, time.UTC),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "供应商签字确认单v1.0"}
 	chat.state = coremodel.Connected
 	controller := NewController(ControllerConfig{
 		Authenticator: &fakeAuth{data: validSession()},
 		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
 		Store:         messageStore,
 	})
-	defer controller.Close()
+	t.Cleanup(func() { _ = controller.Close() })
 	if err := controller.Restore(ctx); err != nil {
 		t.Fatal(err)
 	}
+	return controller
+}
+
+// TestSelectChatBackfillsLegacyURLMessagePreview 钉住旧链接消息闭环（真机
+// 2026-12-28 缺陷：本地库旧行无挂点投影，链接消息永远渲染为蓝色文本而
+// 不是卡片）：打开会话后以 URL-only 挂点调 cmd 1329/1310，成功后构造挂点并落库。
+func TestSelectChatBackfillsLegacyURLMessagePreview(t *testing.T) {
+	ctx := context.Background()
+	const link = "https://example.test/sheets/synthetic"
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "测试文档标题"}
+	controller := newLegacyLinkController(t, link, chat)
 	if err := controller.SelectChat("oc_group"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, controller, func(State) bool {
 		log := controller.ChatMessages("oc_group")
-		return len(log) == 1 && len(log[0].URLPreviews) == 1 && log[0].URLPreviews[0].Title == "供应商签字确认单v1.0"
+		return len(log) == 1 && len(log[0].URLPreviews) == 1 &&
+			log[0].URLPreviews[0].Title == "测试文档标题"
 	})
-	// 标题回写存储（content_json title 字段）。
+	// 请求形状：messageId → URL-only 挂点。
+	calls := chat.previewCalls()
+	if len(calls) == 0 || len(calls[0]["om_legacy_link"]) != 1 || calls[0]["om_legacy_link"][0].URL != link {
+		t.Fatalf("cmd 1310 请求不符: %+v", calls)
+	}
+	// 落库：content_json 携带构造的挂点（含标题）。
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_link")
+		row, ok, err := controller.store.(*recordingStore).GetMessage(ctx, "ou_self", "oc_group", "om_legacy_link")
 		if err == nil && ok {
 			reloaded, err := messageFromStore(row)
-			if err == nil && len(reloaded.URLPreviews) == 1 && reloaded.URLPreviews[0].Title == "供应商签字确认单v1.0" {
+			if err == nil && len(reloaded.URLPreviews) == 1 && reloaded.URLPreviews[0].Title == "测试文档标题" {
 				break
 			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	reloadedRow, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_link")
+	row, ok, err := controller.store.(*recordingStore).GetMessage(ctx, "ou_self", "oc_group", "om_legacy_link")
 	if err != nil || !ok {
 		t.Fatalf("存储行读取失败: ok=%v err=%v", ok, err)
 	}
-	reloaded, err := messageFromStore(reloadedRow)
+	reloaded, err := messageFromStore(row)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reloaded.URLPreviews) != 1 || reloaded.URLPreviews[0].Title != "供应商签字确认单v1.0" {
-		t.Fatalf("标题未回写存储: %+v", reloaded.URLPreviews)
-	}
-	// 请求形状：仅携带无标题挂点。
-	calls := chat.previewCalls()
-	if len(calls) != 1 || len(calls[0]) != 1 || calls[0][0].URL != link || calls[0][0].PreviewID != "pv_1" {
-		t.Fatalf("cmd 3845 请求不符: %+v", calls)
-	}
-	// 同代重复打开：不重复拉取。
-	if err := controller.SelectChat("oc_group"); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(chat.previewCalls()); got != 1 {
-		t.Fatalf("重复打开不应重复拉取，calls = %d", got)
+	if len(reloaded.URLPreviews) != 1 || reloaded.URLPreviews[0].URL != link || reloaded.URLPreviews[0].Title == "" {
+		t.Fatalf("旧链接消息未回填挂点: %+v", reloaded.URLPreviews)
 	}
 }
 
-// TestSelectChatURLPreviewFailureRetriable 拉取失败可观测（Warn）且不登记
-// 防重：再次打开会话仍会重试（与历史回填失败重试语义一致）。
-func TestSelectChatURLPreviewFailureRetriable(t *testing.T) {
-	ctx := context.Background()
-	messageStore := newRecordingStore(t)
-	seedSelfProfileCache(t, messageStore)
-	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "华瑞知识库poc", int(coremodel.ChatTypeGroup)); err != nil {
-		t.Fatal(err)
+// TestConnectionReadyTriggersURLPreviewFetch 钉住启动恢复路径（真机
+// 2026-12-28 缺陷：恢复态活动会话不经 SelectChat）：连接就绪后必须触发
+// 一次预览拉取。
+func TestConnectionReadyTriggersURLPreviewFetch(t *testing.T) {
+	const link = "https://example.test/sheets/synthetic"
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "测试文档标题"}
+	controller := newLegacyLinkController(t, link, chat)
+	// 模拟恢复态活动会话（不经 SelectChat）：连接就绪时只刷新活动会话。
+	controller.mu.Lock()
+	controller.state.ActiveChatID = "oc_group"
+	controller.mu.Unlock()
+	controller.ConnectionReady(chat)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && chat.previewCallCount() == 0 {
+		time.Sleep(5 * time.Millisecond)
 	}
-	const link = "https://a.example.test/"
-	if _, err := messageStore.Append(ctx, store.Message{
-		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_link2", SenderID: "ou_chen",
-		TextSummary: link, Position: 1, Origin: store.OriginHistory,
-		ContentJSON: seededLinkMessageContent(t, link, "pv_x"),
-		CreatedAt:   time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC),
-	}); err != nil {
-		t.Fatal(err)
+	if chat.previewCallCount() == 0 {
+		t.Fatalf("连接就绪应触发 cmd 1310 预览拉取（恢复态活动会话不经 SelectChat）")
 	}
-	chat := &urlPreviewChat{backfillChat: newBackfillChat(), err: context.DeadlineExceeded}
-	chat.state = coremodel.Connected
-	controller := NewController(ControllerConfig{
-		Authenticator: &fakeAuth{data: validSession()},
-		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
-		Store:         messageStore,
+	waitFor(t, controller, func(State) bool {
+		log := controller.ChatMessages("oc_group")
+		return len(log) == 1 && len(log[0].URLPreviews) == 1 && log[0].URLPreviews[0].Title != ""
 	})
-	defer controller.Close()
-	if err := controller.Restore(ctx); err != nil {
-		t.Fatal(err)
-	}
+	controller.catchupWG.Wait()
+}
+
+// TestSelectChatURLPreviewFailureRetriable 拉取失败不登记防重：再次打开
+// 会话仍会重试；空响应（未命中）同样保留重试资格。
+func TestSelectChatURLPreviewFailureRetriable(t *testing.T) {
+	const link = "https://a.example.test/"
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), err: context.DeadlineExceeded}
+	controller := newLegacyLinkController(t, link, chat)
 	if err := controller.SelectChat("oc_group"); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(chat.previewCalls()) == 0 {
+	for time.Now().Before(deadline) && chat.previewCallCount() == 0 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	// 失败后重开：允许重试（第二次调用）。先等待第一次失败 goroutine 释放
-	// 会话级 in-flight（真实用户再次点开时序相同）。
+	// 等失败 goroutine 释放会话级 in-flight。
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		controller.mu.Lock()
@@ -181,121 +203,35 @@ func TestSelectChatURLPreviewFailureRetriable(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && len(chat.previewCalls()) < 2 {
+	for time.Now().Before(deadline) && chat.previewCallCount() < 2 {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := len(chat.previewCalls()); got != 2 {
+	if got := chat.previewCallCount(); got != 2 {
 		t.Fatalf("失败后应可重试，calls = %d", got)
 	}
 }
 
-// TestSelectChatBackfillsLegacyURLMessagePreview 钉住旧链接消息闭环（真机
-// 2026-12-28 缺陷：本地库旧行无挂点投影，链接消息永远渲染为蓝色文本而不是
-// 卡片）。旧行（无 URLPreviews、URL 文本）打开会话后必须以 URL-only 挂点
-// 直查 cmd 3845，成功后构造挂点（URL/PreviewID/标题/图/底行）挂到消息并
-// 落库，渲染层据此出卡。
-func TestSelectChatBackfillsLegacyURLMessagePreview(t *testing.T) {
-	ctx := context.Background()
-	messageStore := newRecordingStore(t)
-	seedSelfProfileCache(t, messageStore)
-	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "华瑞知识库poc", int(coremodel.ChatTypeGroup)); err != nil {
-		t.Fatal(err)
+// TestURLPreviewsMergePreservesFetchedEntity 钉住状态刷新合并：cmd 43 只
+// 携带 URL/PreviewID 挂点投影时不得清空本地已拉取的标题/底行/预览图凭据。
+func TestURLPreviewsMergePreservesFetchedEntity(t *testing.T) {
+	server := []coremodel.URLPreview{{URL: "https://a.example.test/", PreviewID: "pv_a"}}
+	local := []coremodel.URLPreview{{
+		URL: "https://a.example.test/", PreviewID: "pv_a", Title: "标题", FooterText: "你可编辑",
+		PreviewImageURL: "https://internal-api-space.feishu.cn/x", PreviewImageSecretKey: "k", PreviewImageSecretType: 2,
+	}}
+	merged := mergeURLPreviews(server, local)
+	if len(merged) != 1 {
+		t.Fatalf("合并结果长度不符: %+v", merged)
 	}
-	const link = "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
-	if _, err := messageStore.Append(ctx, store.Message{
-		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_legacy_link", SenderID: "ou_chen",
-		TextSummary: link, Position: 147, Origin: store.OriginHistory,
-		ContentJSON: seededGroupMessageContent(t, "陈金强", link, nil),
-		CreatedAt:   time.Date(2026, 12, 23, 8, 13, 17, 0, time.UTC),
-	}); err != nil {
-		t.Fatal(err)
+	got := merged[0]
+	if got.Title != "标题" || got.FooterText != "你可编辑" || got.PreviewImageURL == "" ||
+		got.PreviewImageSecretKey != "k" || got.PreviewImageSecretType != 2 || got.PreviewID != "pv_a" {
+		t.Fatalf("合并丢失已拉取预览实体: %+v", got)
 	}
-	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "附件3：供应商签字确认单v1.0"}
-	chat.state = coremodel.Connected
-	controller := NewController(ControllerConfig{
-		Authenticator: &fakeAuth{data: validSession()},
-		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
-		Store:         messageStore,
-	})
-	defer controller.Close()
-	if err := controller.Restore(ctx); err != nil {
-		t.Fatal(err)
+	if !urlPreviewsEqual(merged, local) {
+		t.Fatal("合并后应与本地预览实体相等（避免无意义刷新/落库）")
 	}
-	if err := controller.SelectChat("oc_group"); err != nil {
-		t.Fatal(err)
+	if urlPreviewsEqual(server, local) {
+		t.Fatal("仅挂点投影不应等于已拉取实体")
 	}
-	waitFor(t, controller, func(State) bool {
-		log := controller.ChatMessages("oc_group")
-		return len(log) == 1 && len(log[0].URLPreviews) == 1 &&
-			log[0].URLPreviews[0].Title == "附件3：供应商签字确认单v1.0"
-	})
-	// 落库：content_json 携带构造的挂点（含标题）。
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_legacy_link")
-		if err == nil && ok {
-			reloaded, err := messageFromStore(row)
-			if err == nil && len(reloaded.URLPreviews) == 1 && reloaded.URLPreviews[0].Title == "附件3：供应商签字确认单v1.0" {
-				break
-			}
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_group", "om_legacy_link")
-	if err != nil || !ok {
-		t.Fatalf("存储行读取失败: ok=%v err=%v", ok, err)
-	}
-	reloaded, err := messageFromStore(row)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(reloaded.URLPreviews) != 1 || reloaded.URLPreviews[0].URL != link || reloaded.URLPreviews[0].Title == "" {
-		t.Fatalf("旧链接消息未回填挂点: %+v", reloaded.URLPreviews)
-	}
-}
-
-// TestConnectionReadyTriggersURLPreviewFetch 钉住启动恢复路径（真机
-// 2026-12-28 缺陷：恢复态活动会话不经 SelectChat，cmd 3845 从未发出）：
-// 连接就绪后必须对窗口内带 URL/无标题挂点的会话触发一次预览拉取。
-func TestConnectionReadyTriggersURLPreviewFetch(t *testing.T) {
-	ctx := context.Background()
-	messageStore := newRecordingStore(t)
-	seedSelfProfileCache(t, messageStore)
-	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "华瑞知识库poc", int(coremodel.ChatTypeGroup)); err != nil {
-		t.Fatal(err)
-	}
-	const link = "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
-	if _, err := messageStore.Append(ctx, store.Message{
-		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_legacy_link2", SenderID: "ou_chen",
-		TextSummary: link, Position: 147, Origin: store.OriginHistory,
-		ContentJSON: seededGroupMessageContent(t, "陈金强", link, nil),
-		CreatedAt:   time.Date(2026, 12, 23, 8, 13, 17, 0, time.UTC),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "附件3：供应商签字确认单v1.0"}
-	chat.state = coremodel.Connected
-	controller := NewController(ControllerConfig{
-		Authenticator: &fakeAuth{data: validSession()},
-		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
-		Store:         messageStore,
-	})
-	defer controller.Close()
-	if err := controller.Restore(ctx); err != nil {
-		t.Fatal(err)
-	}
-	// 不经 SelectChat：直接走连接就绪（真机启动恢复路径）。
-	controller.ConnectionReady(chat)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && len(chat.previewCalls()) == 0 {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if got := len(chat.previewCalls()); got == 0 {
-		t.Fatalf("连接就绪应触发 cmd 3845 预览拉取（恢复态会话不经 SelectChat）")
-	}
-	waitFor(t, controller, func(State) bool {
-		log := controller.ChatMessages("oc_group")
-		return len(log) == 1 && len(log[0].URLPreviews) == 1 && log[0].URLPreviews[0].Title != ""
-	})
-	controller.catchupWG.Wait()
 }

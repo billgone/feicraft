@@ -445,11 +445,15 @@ func (c *Client) UploadFile(ctx context.Context, request UploadFileRequest) (*Up
 // 官方网关不回显请求命令，成败只以 status 判定；参照官方行为参照
 // refer/LarkAgentX/larkx/client.py 对响应不做命令回显校验。
 func (c *Client) gatewayProto(ctx context.Context, command int32, request, response goproto.Message) (goproto.Message, error) {
+	return c.gatewayProtoWithHeaders(ctx, command, request, response, nil)
+}
+
+func (c *Client) gatewayProtoWithHeaders(ctx context.Context, command int32, request, response goproto.Message, headers map[string]string) (goproto.Message, error) {
 	payload, err := marshalActionPayload(request)
 	if err != nil {
 		return nil, fmt.Errorf("encode Feishu action request: %w", err)
 	}
-	body, err := c.gatewayPost(ctx, command, payload)
+	body, err := c.gatewayPostWithHeaders(ctx, command, payload, headers)
 	if err != nil {
 		return nil, err
 	}

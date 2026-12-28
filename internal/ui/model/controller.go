@@ -371,7 +371,7 @@ type Controller struct {
 	// 后连接时重拉）：条目总数与命中的会话 id 集。
 	flagCount    int
 	flaggedChats map[string]bool
-	// urlPreviewAttempts/urlPreviewInFlight 是链接预览标题拉取（cmd 3845，
+	// urlPreviewAttempts/urlPreviewInFlight 是链接预览实体拉取（cmd 1310/1329，
 	// iter-023 方案 C）的防重与在途标记：attempts 键 chatID/messageID/url，
 	// 成功后登记（失败可重试）；in-flight 按会话防并发。不落库，重连后重拉。
 	urlPreviewAttempts map[string]struct{}
@@ -1607,8 +1607,9 @@ func (c *Controller) ConnectionReady(client Client) {
 	// 标记列表（cmd 2484）与会话数据独立，连接就绪即并行拉取。
 	c.catchupWG.Add(1)
 	go c.refreshFlags(ctx, client, accountID, generation)
-	// 链接预览（cmd 3845）：恢复态活动会话不经 SelectChat，连接就绪后对
-	// 全部需要刷新的会话触发一次（真机 2026-12-28 实证 3845 从未发出）。
+	// 链接预览（cmd 1310）：恢复态活动会话不经 SelectChat，连接就绪后对
+	// 活动会话触发一次（真机 2026-12-28 实证连接就绪触发缺失；其余会话
+	// 在 SelectChat 按需拉取，避免并发限流）。
 	if chatIDs := c.chatIDsNeedingURLPreviewLocked(); len(chatIDs) > 0 {
 		c.catchupWG.Add(1)
 		chatIDs := chatIDs
@@ -1894,7 +1895,7 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	}
 	c.mu.Unlock()
 	c.changed()
-	// 链接预览（cmd 3845）：补收重拉的消息实体可能携带挂点/URL 文本，补收
+	// 链接预览（cmd 1310/1329）：补收重拉的消息实体可能携带挂点/URL 文本，补收
 	// 完成后对涉及会话触发一次预览拉取（异步，内部有 in-flight 防重）。
 	go c.scheduleURLPreviewRefresh(client, accountID, generation, insertedChatIDs(result))
 	// R1：补收完成后触发本轮唯一的批量会话名解析（generation 防重入）。
@@ -2568,7 +2569,8 @@ func (c *Controller) refreshChatMessageStates(client Client, accountID string, g
 		local := rec.log[i]
 		merged := c.mergeMentionBackfillMessage(local, server)
 		if merged.Status == local.Status && merged.Text == local.Text &&
-			len(merged.Mentions) == len(local.Mentions) {
+			len(merged.Mentions) == len(local.Mentions) &&
+			urlPreviewsEqual(merged.URLPreviews, local.URLPreviews) {
 			continue
 		}
 		rec.log[i] = merged
@@ -2929,7 +2931,7 @@ func (c *Controller) SelectChat(chatID string) error {
 		// 提及回填；候选收集与连接/代际校验在 ensureMentionBackfill 内复核。
 		_, historyCapable = client.(HistoryClient)
 		c.scheduleMessageStateRefreshLocked(chatID, client, accountID, generation)
-		// 链接预览标题（cmd 3845，方案 C）：窗口内带挂点且无标题的消息。
+		// 链接预览实体（cmd 1310，方案 C）：窗口内带挂点且无标题/旧链接消息。
 		c.scheduleURLPreviewRefreshLocked(chatID, client, accountID, generation)
 	}
 	c.mu.Unlock()
@@ -3225,11 +3227,10 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 		merged.ImageKey = server.ImageKey
 	}
 	merged.SenderName, merged.SenderAvatar = local.SenderName, local.SenderAvatar
-	// 链接预览挂点：cmd 43 实体携带挂点时以服务端为准；未携带时保留本地
-	// 已回填的预览数据（3845 标题/预览图，URL-only 直查产物），不得清空。
-	if len(merged.URLPreviews) == 0 {
-		merged.URLPreviews = local.URLPreviews
-	}
+	// 链接预览挂点：cmd 43 实体携带挂点时以服务端挂点列表为准，但同 URL
+	// 的本地预览实体内容（cmd 1310 标题/底行/预览图凭据与 URL-only 直查
+	// 产物）合并保留，不得被仅含 URL/PreviewID 的挂点投影清空。
+	merged.URLPreviews = mergeURLPreviews(merged.URLPreviews, local.URLPreviews)
 	if profile, ok := c.resolvedProfiles[merged.SenderID]; ok {
 		if name := strings.TrimSpace(profile.MessageDisplayName()); name != "" {
 			merged.SenderName = name

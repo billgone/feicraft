@@ -122,12 +122,36 @@ func Metadata(messageID, chatID string, kind, key, name, mime string, size int64
 	return metadata, nil
 }
 
+// PreviewImageMetadata 构造链接预览缩略图下载元数据（Kind=preview_image）：
+// key 为 preview_id（缓存隔离键），SourceURL 与解密参数来自服务端预览
+// 实体 DOC_IMAGE 组件；地址与长度由下载层再次校验。
+func PreviewImageMetadata(messageID, chatID, key, sourceURL, decryptKey string, cipherType int32, nonce string) (*feishu.MediaMetadata, error) {
+	metadata := &feishu.MediaMetadata{
+		MessageID: messageID, ChatID: chatID, Kind: "preview_image", Key: key,
+		FileName: key, MIME: "image/*",
+		SourceURL: sourceURL, DecryptKey: decryptKey, CipherType: cipherType, DecryptNonce: nonce,
+	}
+	if err := validateMetadata(metadata); err != nil {
+		return nil, err
+	}
+	return metadata, nil
+}
+
 func validateMetadata(metadata *feishu.MediaMetadata) error {
-	if metadata == nil || metadata.Kind != "image" && metadata.Kind != "file" {
+	if metadata == nil || metadata.Kind != "image" && metadata.Kind != "file" && metadata.Kind != "preview_image" {
 		return ErrUnsupportedMedia
 	}
 	if !safeSegment(metadata.MessageID) || !safeSegment(metadata.ChatID) || !safeSegment(metadata.Key) {
 		return ErrInvalidMetadata
+	}
+	if metadata.Kind == "preview_image" {
+		if strings.TrimSpace(metadata.SourceURL) == "" || strings.IndexFunc(metadata.SourceURL, unicode.IsControl) >= 0 {
+			return ErrInvalidMetadata
+		}
+		if len(metadata.DecryptKey) > 512 || len(metadata.DecryptNonce) > 256 {
+			return ErrInvalidMetadata
+		}
+		return nil
 	}
 	if metadata.Size < 0 {
 		return ErrInvalidMetadata

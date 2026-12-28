@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,8 @@ var (
 	ErrUnsupportedMedia       = errors.New("feishu: unsupported media")
 	defaultMediaBytes   int64 = 100 * 1024 * 1024
 	validateMediaURL          = validateMediaDownloadURL
+	// validatePreviewImageURL 校验链接预览缩略图地址（测试可替换）。
+	validatePreviewImageURL = validatePreviewImageDownloadURL
 )
 
 // MediaMetadata 是图片、文件、语音、视频和卡片的下载元数据。
@@ -39,6 +43,13 @@ type MediaMetadata struct {
 	JSONCard   string
 	Encrypted  bool
 	Encryption *pbentities.Crypto
+	// 链接预览缩略图（Kind=="preview_image"）：服务端下发的加密缩略图
+	// 地址与解密参数（DOC_IMAGE 组件；AES-CBC/GCM，见 decryptPreviewImage）。
+	// 这些值只用于下载解密，不进入日志。
+	SourceURL    string
+	DecryptKey   string
+	CipherType   int32
+	DecryptNonce string
 }
 
 // MediaDownload 是已经读取并完成解密的媒体内容。
@@ -124,6 +135,9 @@ func (c *Client) DownloadMedia(ctx context.Context, metadata *MediaMetadata, max
 	}
 	if metadata == nil || metadata.Kind == "card" || !validMediaPathSegment(metadata.Key) || !validMediaPathSegment(metadata.MessageID) || metadata.ChatID == "" {
 		return nil, ErrUnsupportedMedia
+	}
+	if metadata.Kind == "preview_image" {
+		return c.downloadPreviewImage(ctx, metadata, maxBytes)
 	}
 	if metadata.Encrypted && metadata.Encryption.GetType() != pbentities.Crypto_AES_256_GCM {
 		return nil, fmt.Errorf("%w: encrypted media type %d", ErrUnsupportedMedia, metadata.Encryption.GetType())
@@ -311,4 +325,184 @@ func (c *Client) SendFile(ctx context.Context, chatID string, file *UploadFileRe
 		return "", err
 	}
 	return confirmedMessageID(response.(*pbmessages.PutMessageResponse).GetMessage())
+}
+
+// downloadPreviewImage 下载并解密链接预览缩略图（DOC_IMAGE 组件）：官方
+// JS module 858956 同流程——GET secret_url（带会话 Cookie、locale、
+// use-new-default-thumbnail=true、request-id 头），按 cipher_type 解密后
+// 返回图片字节。仅允许 HTTPS 飞书主机（validatePreviewImageURL）。
+func (c *Client) downloadPreviewImage(ctx context.Context, metadata *MediaMetadata, maxBytes int64) (*MediaDownload, error) {
+	if maxBytes <= 0 {
+		maxBytes = defaultMediaBytes
+	}
+	if maxBytes > defaultMediaBytes {
+		return nil, errors.New("media download limit exceeds 100 MiB")
+	}
+	if strings.TrimSpace(metadata.SourceURL) == "" {
+		return nil, errors.New("Feishu preview image URL is required")
+	}
+	if err := validatePreviewImageURL(metadata.SourceURL); err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, metadata.SourceURL, nil)
+	if err != nil {
+		return nil, errors.New("build Feishu preview image request failed")
+	}
+	request.Header.Set("Origin", c.webOrigin)
+	request.Header.Set("Referer", c.webOrigin+"/")
+	request.Header.Set("Accept", "*/*")
+	request.Header.Set("locale", previewRequestLocale)
+	request.Header.Set("use-new-default-thumbnail", "true")
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	requestID, err := randomID(24)
+	if err != nil {
+		requestID = "preview-thumbnail"
+	}
+	request.Header.Set("request-id", requestID)
+	for _, cookie := range c.session.Cookies {
+		if cookieApplies(cookie, request, c.now()) {
+			request.AddCookie(&http.Cookie{Name: cookie.Name, Value: cookie.Value})
+		}
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("Feishu preview image request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("Feishu preview image returned HTTP %d", response.StatusCode)
+	}
+	if response.ContentLength > maxBytes {
+		return nil, errors.New("media download too large")
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("read Feishu preview image failed")
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, errors.New("media download too large")
+	}
+	if contentType := strings.ToLower(strings.TrimSpace(response.Header.Get("Content-Type"))); strings.HasPrefix(contentType, "application/json") {
+		return nil, errors.New("Feishu preview image response was JSON")
+	}
+	data, err := decryptPreviewImage(raw, metadata.CipherType, metadata.DecryptKey, metadata.DecryptNonce)
+	if err != nil {
+		return nil, err
+	}
+	mimeType, extension := previewImageMIME(data)
+	return &MediaDownload{Data: data, FileName: metadata.Key + extension, MIME: mimeType}, nil
+}
+
+func decodePreviewBase64(value string) ([]byte, error) {
+	value = strings.TrimSpace(value)
+	if decoded, err := base64.StdEncoding.DecodeString(value); err == nil {
+		return decoded, nil
+	}
+	return base64.RawStdEncoding.DecodeString(value)
+}
+
+// decryptPreviewImage 按官方 cipher_type 解密预览缩略图：0 明文；1 AES-GCM；
+// 2 AES-CBC（PKCS#7）；3 SM4-GCM 暂不支持须显式报错。有 nonce 时 key/iv
+// 为 Base64；无 nonce 时 key=SHA-256(decrypt_key 字符串)、iv=密文前 16 字节、
+// 密文体为余下字节（与官方 JS module 858956 的 A() 一致）。
+func decryptPreviewImage(raw []byte, cipherType int32, decryptKey, nonce string) ([]byte, error) {
+	if cipherType == 0 {
+		return raw, nil
+	}
+	var key, iv, data []byte
+	if strings.TrimSpace(nonce) != "" {
+		var err error
+		key, err = decodePreviewBase64(decryptKey)
+		if err != nil {
+			return nil, errors.New("Feishu preview image key is invalid")
+		}
+		iv, err = decodePreviewBase64(nonce)
+		if err != nil {
+			return nil, errors.New("Feishu preview image nonce is invalid")
+		}
+		data = raw
+	} else {
+		if len(raw) <= aes.BlockSize {
+			return nil, errors.New("Feishu preview image ciphertext is too short")
+		}
+		sum := sha256.Sum256([]byte(decryptKey))
+		key = sum[:]
+		iv = raw[:aes.BlockSize]
+		data = raw[aes.BlockSize:]
+	}
+	switch cipherType {
+	case 2:
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, errors.New("Feishu preview image key size is invalid")
+		}
+		if len(iv) != aes.BlockSize || len(data) == 0 || len(data)%aes.BlockSize != 0 {
+			return nil, errors.New("Feishu preview image ciphertext is malformed")
+		}
+		plain := make([]byte, len(data))
+		cipher.NewCBCDecrypter(block, iv).CryptBlocks(plain, data)
+		pad := int(plain[len(plain)-1])
+		if pad <= 0 || pad > aes.BlockSize || pad > len(plain) {
+			return nil, errors.New("Feishu preview image padding is invalid")
+		}
+		for _, b := range plain[len(plain)-pad:] {
+			if int(b) != pad {
+				return nil, errors.New("Feishu preview image padding is invalid")
+			}
+		}
+		return plain[:len(plain)-pad], nil
+	case 1:
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, errors.New("Feishu preview image key size is invalid")
+		}
+		gcm, err := cipher.NewGCMWithNonceSize(block, len(iv))
+		if err != nil {
+			return nil, errors.New("Feishu preview image nonce size is invalid")
+		}
+		plain, err := gcm.Open(nil, iv, data, nil)
+		if err != nil {
+			return nil, errors.New("decrypt Feishu preview image failed")
+		}
+		return plain, nil
+	default:
+		return nil, fmt.Errorf("unsupported Feishu preview image cipher type %d", cipherType)
+	}
+}
+
+func previewImageMIME(data []byte) (string, string) {
+	switch {
+	case len(data) >= 8 && data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G':
+		return "image/png", ".png"
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		return "image/jpeg", ".jpg"
+	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
+		return "image/gif", ".gif"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp", ".webp"
+	default:
+		return "image/jpeg", ".jpg"
+	}
+}
+
+// validatePreviewImageDownloadURL 只允许 HTTPS 飞书/Lark 域名的缩略图地址，
+// 防止预览实体把客户端当作任意 URL 下载器（SSRF/凭据泄露防护）。
+func validatePreviewImageDownloadURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.Scheme != "https" {
+		return errors.New("Feishu preview image must use HTTPS")
+	}
+	host := strings.ToLower(u.Hostname())
+	allowed := host == "feishu.cn" || strings.HasSuffix(host, ".feishu.cn") ||
+		host == "larksuite.com" || strings.HasSuffix(host, ".larksuite.com")
+	if !allowed {
+		return errors.New("invalid Feishu preview image host")
+	}
+	return nil
 }

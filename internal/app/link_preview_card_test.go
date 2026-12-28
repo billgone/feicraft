@@ -18,13 +18,13 @@ import (
 // 无预览图数据时不渲染图区（服务端按数据有无下发，同构缺省）。
 
 func linkPreviewCardMessages() []coremodel.Message {
-	link := "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
+	link := "https://example.test/sheets/synthetic"
 	return []coremodel.Message{
 		{ID: "om_lp", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup,
 			Text: link, CreatedAt: bubbleNow,
 			URLPreviews: []coremodel.URLPreview{{
 				URL: link, PreviewID: "pv_1",
-				Title:      "附件3：供应商签字确认单v1.0",
+				Title:      "测试文档标题",
 				FooterText: "你可编辑",
 			}}},
 	}
@@ -38,7 +38,7 @@ func TestMessageListLinkPreviewCardOfficialLayout(t *testing.T) {
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 1000, 480,
 		ui.TesterOptions{Dark: true, Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	title := "附件3：供应商签字确认单v1.0"
+	title := "测试文档标题"
 	for _, want := range []string{title, "你可编辑", "复制链接", "链接预览"} {
 		if !tester.HasText(want) {
 			t.Fatalf("链接卡缺少 %q: %v", want, tester.Texts())
@@ -99,6 +99,31 @@ func TestDumpLinkPreviewCardVisual(t *testing.T) {
 	}
 	messages := linkPreviewCardMessages()
 	state := messageListState{chatID: "oc_1", selfID: "ou_me", Now: func() time.Time { return bubbleNow }}
+	if imagePath := os.Getenv("FEICRAFT_DUMP_LINK_IMAGE"); imagePath != "" {
+		messages[0].URLPreviews[0].PreviewImageURL = "https://internal-api-space.feishu.cn/space/api/file/thumbnail/f/cdp-sheet-x/"
+		messages[0].URLPreviews[0].PreviewImageSecretKey = "probe-key"
+		messages[0].URLPreviews[0].PreviewImageSecretType = 2
+		store := &previewCaptureStore{path: imagePath}
+		state.Media = NewMediaUI(store, nil, nil, nil)
+		tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 1000, 760,
+			ui.TesterOptions{Dark: true, Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+		tester.Frame()
+		waitMedia(t, tester, func() bool { return store.metadata != nil })
+		tester.Frame()
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tester.Image()); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("视觉帧已输出: %s", out)
+		return
+	}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 1000, 420,
 		ui.TesterOptions{Dark: true, Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()

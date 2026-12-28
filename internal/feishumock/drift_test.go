@@ -80,7 +80,7 @@ func productionGatewayCommands(t *testing.T) map[int32][]string {
 	var unresolved []string
 	for _, call := range callSites {
 		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || (selector.Sel.Name != "gatewayProto" && selector.Sel.Name != "gatewayPost") || len(call.Args) < 2 {
+		if !ok || (selector.Sel.Name != "gatewayProto" && selector.Sel.Name != "gatewayProtoWithHeaders" && selector.Sel.Name != "gatewayPost" && selector.Sel.Name != "gatewayPostWithHeaders") || len(call.Args) < 2 {
 			continue
 		}
 		position := call.Pos()

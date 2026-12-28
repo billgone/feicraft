@@ -687,6 +687,10 @@ func putMessagePayload(chatID, text, requestCID, elementID string) ([]byte, erro
 // cmd 12001 sid 补拉、cmd 8 按 id 补拉共用），返回响应 body。请求头与官方
 // web 客户端一致；错误信息不携带 cookie、ticket 或请求 URL。
 func (c *Client) gatewayPost(ctx context.Context, command int32, payload []byte) ([]byte, error) {
+	return c.gatewayPostWithHeaders(ctx, command, payload, nil)
+}
+
+func (c *Client) gatewayPostWithHeaders(ctx context.Context, command int32, payload []byte, headers map[string]string) ([]byte, error) {
 	if c.session.WebAppID == "" {
 		return nil, errors.New("Feishu web app ID is required for gateway requests")
 	}
@@ -713,6 +717,9 @@ func (c *Client) gatewayPost(ctx context.Context, command int32, payload []byte)
 	req.Header.Set("X-Source", "web")
 	req.Header.Set("X-Web-Version", "3.9.32")
 	req.Header.Set("X-Request-Id", requestID)
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	for _, cookie := range c.session.Cookies {
 		if !cookieApplies(cookie, req, c.now()) {
 			continue

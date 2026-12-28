@@ -16,7 +16,7 @@ import (
 // 击经系统浏览器打开），不伪造标题；未命中挂点的裸 URL 保持行内蓝色链接。
 
 func TestMessageListRendersURLPreviewCardForHangPoint(t *testing.T) {
-	link := "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
+	link := "https://example.test/sheets/synthetic"
 	messages := []coremodel.Message{
 		{ID: "om_link", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup,
 			Text: link, CreatedAt: bubbleNow,
@@ -68,7 +68,7 @@ func TestMessageListPlainURLWithoutHangPointStaysInline(t *testing.T) {
 }
 
 func TestMessageListURLPreviewCardShowsServerTitle(t *testing.T) {
-	link := "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
+	link := "https://example.test/sheets/synthetic"
 	messages := []coremodel.Message{
 		{ID: "om_titled", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup,
 			Text: link, CreatedAt: bubbleNow,
@@ -79,7 +79,7 @@ func TestMessageListURLPreviewCardShowsServerTitle(t *testing.T) {
 		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
 	if !tester.HasText("供应商签字确认单v1.0") {
-		t.Fatalf("链接卡应显示 cmd 3845 回填的服务端标题: %v", tester.Texts())
+		t.Fatalf("链接卡应显示 cmd 1310 回填的服务端标题: %v", tester.Texts())
 	}
 	if err := tester.Click("供应商签字确认单v1.0"); err != nil {
 		t.Fatalf("标题卡不可点击: %v", err)
