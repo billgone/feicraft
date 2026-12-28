@@ -19,6 +19,45 @@ type URLPreviewClient interface {
 	PullURLPreviews(context.Context, string, []coremodel.URLPreview) ([]coremodel.URLPreview, error)
 }
 
+// scheduleURLPreviewRefresh 非锁版批量触发：连接就绪/补收完成后对相关会
+// 话安排预览拉取（恢复态的活动会话不经 SelectChat，真机 2026-12-28 实证
+// 3845 从未发出——标题永远缺失）。对 candidates 为空的会话内部自动跳过。
+func (c *Controller) scheduleURLPreviewRefresh(client Client, accountID string, generation uint64, chatIDs []string) {
+	c.mu.Lock()
+	for _, chatID := range chatIDs {
+		c.scheduleURLPreviewRefreshLocked(chatID, client, accountID, generation)
+	}
+	c.mu.Unlock()
+}
+
+// chatIDsNeedingURLPreviewLocked 收集登记表中需要预览刷新的会话（任一消息
+// 带挂点无标题，或为无挂点的链接文本行）。调用方必须持有 c.mu。
+func (c *Controller) chatIDsNeedingURLPreviewLocked() []string {
+	var out []string
+	for chatID, rec := range c.chats {
+		if rec == nil {
+			continue
+		}
+		for i := range rec.log {
+			message := &rec.log[i]
+			if len(message.URLPreviews) > 0 {
+				for j := range message.URLPreviews {
+					if strings.TrimSpace(message.URLPreviews[j].Title) == "" && message.URLPreviews[j].URL != "" {
+						out = append(out, chatID)
+						break
+					}
+				}
+			} else if message.ID != "" && len(coremodel.ExtractMessageURLs(message.Text)) > 0 {
+				out = append(out, chatID)
+			}
+			if len(out) > 0 && out[len(out)-1] == chatID {
+				break
+			}
+		}
+	}
+	return out
+}
+
 // urlPreviewCandidatesLocked 收集会话窗口内待拉取的预览挂点：a) 已有挂点
 // 但无标题（cmd 3845 回填标题）；b) 旧链接行（无挂点、文本含 http(s) URL，
 // 真机 2026-12-28 缺陷：本地旧行无挂点投影，链接消息永远渲染为蓝色文本）

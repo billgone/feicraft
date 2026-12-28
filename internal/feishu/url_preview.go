@@ -66,6 +66,66 @@ func (c *Client) PullURLPreviews(ctx context.Context, chatID string, points []mo
 		return nil, err
 	}
 	entities := response.(*urlv1.GetPreviewByHangPointsResponse).GetPreviewEntityMap()
+	// 诊断（真机投影校准，2026-12-28：卡片 URL 回退生效但标题/图/底行全空，
+	// 需要真实响应字段定位）：记录映射键与实体关键字段形态（布尔/长度/键名，
+	// 不落正文内容）。校准完成后可降级。
+	for key, entity := range entities {
+		if entity == nil {
+			c.logger.Info("URL预览实体诊断", "key", key, "entity", false)
+			continue
+		}
+		body := entity.GetPreviewBody()
+		components := body.GetComponents()
+		hasText, hasImage, textKey, imageKey := "no", "no", "", ""
+		for id, element := range components.GetElements() {
+			switch {
+			case element.GetText() != nil:
+				if hasText == "no" {
+					hasText, textKey = "yes", id
+				} else {
+					hasText = "multiple"
+				}
+			case element.GetImage() != nil:
+				if hasImage == "no" {
+					hasImage, imageKey = "yes", id
+				} else {
+					hasImage = "multiple"
+				}
+			}
+		}
+		var textPreview, imageSetKey, imageUrl string
+		for _, element := range components.GetElements() {
+			if tp := element.GetText(); tp != nil && textPreview == "" {
+				textPreview = tp.GetText()
+			}
+			if ip := element.GetImage(); ip != nil && imageSetKey == "" {
+				if ip.GetImage() != nil {
+					imageSetKey = ip.GetImage().GetKey()
+				}
+				imageUrl = ip.GetImageUrl()
+			}
+		}
+		states := body.GetStates()
+		c.logger.Info("URL预览实体诊断",
+			"key", key,
+			"preview_id", entity.GetPreviewId(),
+			"source_id_len", len(entity.GetSourceId()),
+			"server_title", entity.GetServerTitle() != "",
+			"server_title_len", len(entity.GetServerTitle()),
+			"sdk_title", entity.GetSdkTitle() != "",
+			"body", body != nil,
+			"root_ids", len(components.GetRootIds()),
+			"elements", len(components.GetElements()),
+			"states", len(states),
+			"has_text", hasText,
+			"has_image", hasImage,
+			"text_component_id", textKey,
+			"image_component_id", imageKey,
+			"image_set_key", imageSetKey != "",
+			"image_url", imageUrl != "",
+			"text_preview", textPreview != "",
+			"text_len", len(textPreview))
+	}
 	updated := make([]model.URLPreview, len(batch))
 	copy(updated, batch)
 	for i := range updated {

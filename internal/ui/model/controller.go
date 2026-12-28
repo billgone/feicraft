@@ -1762,6 +1762,24 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 	}
 }
 
+// insertedChatIDs 收集补收结果涉及的全部会话 id（去重）。
+func insertedChatIDs(result *feishu.CatchUpResult) []string {
+	if result == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, item := range result.MissingMessages {
+		if item.Message.ChatID != "" {
+			if _, dup := seen[item.Message.ChatID]; !dup {
+				seen[item.Message.ChatID] = struct{}{}
+				out = append(out, item.Message.ChatID)
+			}
+		}
+	}
+	return out
+}
+
 func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID string, generation uint64, result *feishu.CatchUpResult) {
 	if result == nil {
 		return
@@ -1856,6 +1874,9 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 	}
 	c.mu.Unlock()
 	c.changed()
+	// 链接预览（cmd 3845）：补收重拉的消息实体可能携带挂点/URL 文本，补收
+	// 完成后对涉及会话触发一次预览拉取（异步，内部有 in-flight 防重）。
+	go c.scheduleURLPreviewRefresh(client, accountID, generation, insertedChatIDs(result))
 	// R1：补收完成后触发本轮唯一的批量会话名解析（generation 防重入）。
 	c.mu.Lock()
 	if c.catchupCurrentLocked(client, accountID, generation) {
