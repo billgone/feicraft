@@ -114,11 +114,6 @@ func New(opts Options) (*App, error) {
 		}
 		configureWebViewProxyForMock(profile.Proxy)
 	}
-	// 显式 AppUserModelID（任务栏应用身份）必须先于任何窗口创建（官方 API
-	// 要求在启动早期设置）：无显式 ID 时 Windows 11 任务栏右键菜单顶部显示
-	// 可执行文件名（feicraft.exe，2026-12-28 真机取证），显式 ID 的显示名
-	// 回退 exe 的 FileDescription=FeiCraft。失败可观测（Warn）不阻塞装配。
-	applyProcessAppUserModelID()
 	mygo.App.SetName(app.AppName)
 	mygo.App.SetVersion(app.Version)
 	messageStore := opts.Store
@@ -317,6 +312,9 @@ func (a *App) Close() {
 
 // Run starts the native UI and must be called by the application's main goroutine.
 func (a *App) Run() error {
+	// 开始菜单快捷方式注册（任务栏显示名解析源，见 shortcut.go）：异步执行
+	// 不阻塞事件循环；仅桌面启动触发，测试装配（login/Controller）不触发。
+	launchAppShortcutRegistration()
 	defer func() {
 		if a.ownsStore && a.store != nil {
 			_ = a.store.Close()
