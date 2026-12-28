@@ -506,6 +506,61 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	}
 }
 
+// linkPreviewOf 返回文本中出现的链接预览挂点（官方链接消息仍是 TEXT，
+// 挂点命中即整卡渲染）。
+func linkPreviewOf(message coremodel.Message) (coremodel.URLPreview, bool) {
+	for _, preview := range message.URLPreviews {
+		if preview.URL != "" && strings.Contains(message.Text, preview.URL) {
+			return preview, true
+		}
+	}
+	return coremodel.URLPreview{}, false
+}
+
+// linkPreviewRow 渲染链接卡消息行（官方截图对照）：他人消息 = 头像列 +
+// 满宽内容列（群聊名字 + 卡片）；自己消息镜像（卡片列在左、头像在右，
+// 按既有 selfMessageRow 形态镜像）。卡片本体作为悬停覆盖层锚定元素。
+func (s *messageListState) linkPreviewRow(c *ui.Context, row displayRow, message coremodel.Message, preview coremodel.URLPreview, key string) {
+	sender := s.senderName(message)
+	var card ui.Element
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
+		if row.self {
+			content := ui.Column(c).FillWidth().Gap(2)
+			content.Children(func() {
+				card = s.linkPreviewCard(c, message, preview, key)
+			})
+			avatar := strings.TrimSpace(s.selfName)
+			if avatar == "" {
+				avatar = "我"
+			}
+			alias := ""
+			if strings.TrimSpace(s.selfName) != "" {
+				alias = s.aliasOf(s.selfID)
+			}
+			avatarURL := strings.TrimSpace(s.selfAvatarURL)
+			if avatarURL == "" {
+				avatarURL = strings.TrimSpace(message.SenderAvatar)
+			}
+			avatarBoxWithURL(c, s.avatars, s.selfID, senderDisplayName(avatar, alias), avatarURL, DetailAvatarSize, true)
+			return
+		}
+		if row.avatar {
+			avatarBoxWithURL(c, s.avatars, s.selfID, sender, message.SenderAvatar, DetailAvatarSize, true)
+		} else {
+			ui.Box(c).Size(DetailAvatarSize, DetailAvatarSize).Shrink(0)
+		}
+		content := ui.Column(c).FillWidth().Gap(2)
+		content.Children(func() {
+			if row.header {
+				ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted)
+			}
+			card = s.linkPreviewCard(c, message, preview, key)
+		})
+	})
+	s.hoverActionsOverlay(c, key, row.self, row.avatar, card, message.CreatedAt, message)
+	s.profileCardOverlay(c, key, message)
+}
+
 // recallRow 渲染已撤回消息（status=DELETED）：官方为居中灰字
 // “{发送者} 撤回了一条消息”，无气泡/头像/发送者名字标签；自己撤回显示“你”。
 func (s *messageListState) recallRow(c *ui.Context, message coremodel.Message) {
@@ -571,6 +626,13 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 		return
 	}
 	message := messages[row.index]
+	// 链接预览卡（挂点命中文本中的 URL）：官方形态满行宽卡片行（头像+
+	// 名字/卡片），不走气泡列（气泡列 MaxWidthPercent(84) 按内容收缩，
+	// 官方卡片几乎满行宽）。
+	if preview, ok := linkPreviewOf(message); ok {
+		s.linkPreviewRow(c, row, message, preview, s.hoverKey(row, message))
+		return
+	}
 	if messageIsRecall(message) {
 		s.recallRow(c, message)
 		return
@@ -762,6 +824,23 @@ func (s *messageListState) selfMessageRow(c *ui.Context, message coremodel.Messa
 // 气泡背景之上）；图片/文件卡仍用行内外部槽位。key 是行键，供 @段点击定位
 // 资料卡。返回容器元素供悬停覆盖层锚定。
 func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, self bool, key string) ui.Element {
+	// 链接预览卡（挂点命中）：官方形态整卡渲染，不走文本气泡容器；返回
+	// 卡片本体供悬停覆盖层锚定（引用条与卡片同列，官方引用+链接卡同现
+	// 样本待真机）。
+	for i := range message.URLPreviews {
+		preview := message.URLPreviews[i]
+		if !strings.Contains(message.Text, preview.URL) {
+			continue
+		}
+		var card ui.Element
+		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
+			if message.ParentID != "" {
+				quoteBar(c, s.quoteSummaries[message.ParentID])
+			}
+			card = s.linkPreviewCard(c, message, preview, key)
+		})
+		return card
+	}
 	switch message.Kind {
 	case coremodel.MessageKindCard:
 		if message.Card != nil {

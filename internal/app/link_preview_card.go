@@ -1,0 +1,145 @@
+package app
+
+import (
+	"errors"
+	"strings"
+
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// linkPreviewImageWidth 是卡片预览图的布局基准宽（卡片满内宽随宿主变化，
+// 高度按该基准的纵横比派生后夹取，视觉近似官方满宽形态）。
+const (
+	linkPreviewImageWidth     float32 = 340
+	linkPreviewImageMinHeight float32 = 120
+	linkPreviewImageMaxHeight float32 = 360
+)
+
+// clampLinkPreviewHeight 夹取预览图高度到官方卡片的合理区间。
+func clampLinkPreviewHeight(h float32) float32 {
+	if h < linkPreviewImageMinHeight {
+		return linkPreviewImageMinHeight
+	}
+	if h > linkPreviewImageMaxHeight {
+		return linkPreviewImageMaxHeight
+	}
+	return h
+}
+
+// errorsNewImageCorrupted 与图片消息行同口径的缓存损坏错误。
+func errorsNewImageCorrupted() error { return errors.New("图片缓存损坏") }
+
+// 链接预览卡（iter-023 方案 C 渲染层，2026-12-26 官方截图对照：华瑞知识库poc
+// sheets 链接卡）。结构严格对齐官方：
+//  1. 容器：深灰圆角卡（BgFileCard），满内容宽，内边距 12；无气泡底（卡片
+//     直接坐在消息区背景上）；
+//  2. 标题行：蓝色文档图标（自绘 IconFileDoc，Accent）+ 蓝色标题
+//     （ServerTitle，无标题回退 URL），整行可点击经系统浏览器打开；
+//  3. 预览图：服务端下发的 ImageSet key（与聊天图片同体系）经既有 media
+//     管线加载（懒加载 InView），满卡片内宽 Contain 显示；未下发不占位；
+//  4. 分隔线（HoverLine）与底部行：FooterText（正文色，官方样本
+//     "你可编辑"）+ 撑开 + 复制图标（点击复制原始链接到剪贴板）；
+//  5. 标题/图/底行均缺失时退化为简易形态（仅标题行）。
+// 预览数据缺失不是兜底而是官方同构行为（官方同样按数据有无渲染部件）；
+// 拉取失败由控制器 Warn 可观测。
+
+// linkPreviewCard 渲染挂点命中的链接预览卡；返回容器元素供悬停覆盖层锚定。
+func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Message, preview coremodel.URLPreview, key string) ui.Element {
+	display := strings.TrimSpace(preview.Title)
+	if display == "" {
+		display = preview.URL
+	}
+	card := ui.Column(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgFileCard).Gap(12).Padding(16).Shrink(0).
+		Role(ui.RoleGroup).Label("链接预览")
+	card.Children(func() {
+		// 标题行：图标 + 蓝色标题，整行可点击。
+		titleRow := ui.ButtonBase(c).FillWidth().Label("打开链接")
+		applyHoverBackground(c, titleRow, ui.Transparent, true)
+		titleRow.Children(func() {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, IconFileDoc).FontSize(18).TextColor(pal(c).Accent)
+				ui.Text(c, display).FontSize(FontDetailTitle).FontWeight(500).TextColor(pal(c).Accent).SingleLine().Ellipsis("…")
+			})
+		})
+		if titleRow.Clicked() {
+			c.OpenURL(strings.TrimSpace(preview.URL))
+			c.Invalidate()
+		}
+		// 预览图：仅服务端下发 image key 时渲染（media 懒加载管线）。
+		imageKey := strings.TrimSpace(preview.PreviewImageKey)
+		if imageKey != "" && s.Media != nil {
+			s.linkPreviewImage(c, message, preview)
+		}
+		// 底部行：仅服务端下发文本时渲染（官方样本 "你可编辑" + 复制按钮）。
+		footer := strings.TrimSpace(preview.FooterText)
+		if footer == "" {
+			return
+		}
+		ui.Row(c).FillWidth().Height(8)
+		ui.Row(c).FillWidth().Gap(0).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).FillWidth().Height(1).Background(pal(c).HoverLine)
+		})
+		ui.Row(c).FillWidth().Gap(0).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, footer).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			ui.Box(c).Grow(1)
+			copyButton := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Shrink(0).Label("复制链接")
+			applyHoverBackground(c, copyButton, ui.Transparent, true)
+			copyButton.Children(func() {
+				ui.Icon(c, IconLinkCopy).FontSize(15).TextColor(pal(c).TextSecondary)
+			})
+			if copyButton.Clicked() {
+				c.WriteClipboard(strings.TrimSpace(preview.URL))
+				c.Invalidate()
+			}
+		})
+	})
+	_ = key
+	return card
+}
+
+// linkPreviewImage 加载并渲染卡片预览图：伪消息索引复用 media 管线
+// （chatID/messageID#url/PreviewImageKey 与聊天图片同一下载+缓存+解码链
+// 路，懒加载 InView）；满卡片内宽 Contain 显示，高度按已解码纵横比派生
+// （未加载/失败回退默认 160 高的可见占位，错误态可辨）。
+func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Message, preview coremodel.URLPreview) {
+	pseudo := coremodel.Message{
+		ID:       message.ID + "#link:" + preview.URL,
+		ChatID:   message.ChatID,
+		Kind:     coremodel.MessageKindImage,
+		ImageKey: preview.PreviewImageKey,
+	}
+	row := s.Media.row(pseudo)
+	row.mu.Lock()
+	loaded, entry := row.loaded, row.entry
+	row.mu.Unlock()
+	var source ui.ImageSource
+	height := float32(160)
+	if loaded {
+		if decoded, err := s.Media.decodedImage(entry); err == nil {
+			source = decoded
+			if w, h := ui.ImageSize(source); w > 0 && h > 0 {
+				height = clampLinkPreviewHeight(float32(h) / float32(w) * linkPreviewImageWidth)
+			}
+		} else {
+			row.mu.Lock()
+			row.loaded, row.err = false, errorsNewImageCorrupted()
+			row.mu.Unlock()
+		}
+	}
+	// 失败/加载中占位保持可见（灰框即错误态，load 已有 Error 日志）；不再
+	// 自动重试（点击卡片标题可打开原始内容，预览图失败不阻断主流程）。
+	box := ui.Box(c).FillWidth().Height(height).Radius(6).Clip().Shrink(0)
+	if source == nil {
+		box = box.Background(c.Theme().SurfaceHover)
+	}
+	if box.InViewMargin(240) {
+		s.Media.load(c, pseudo, row)
+	}
+	box.Children(func() {
+		if source != nil {
+			ui.Image(c, source).Fit(ui.Contain).Fill()
+		}
+	})
+}

@@ -154,6 +154,8 @@ var (
 
 	// 文件卡图标（spec §5：文档页/文件夹，iter-009 #14，官方白色文档页
 	// + 折角与文件夹双图标布局，几何近似自绘）。
+	// IconLinkCopy 链接卡复制按钮：双层描边方框（官方底行复制 glyph 近似）。
+	IconLinkCopy   = iconSVG(`<path d="M8.5 8.5 h9 v9 h-9 z"/><path d="M6 14.5 V6 a1.5 1.5 0 0 1 1.5 -1.5 H15"/>`)
 	IconFileDoc    = iconSVG(`<path d="M6.5 3.5 h7 L18 8 v11 a1.5 1.5 0 0 1 -1.5 1.5 h-10 A1.5 1.5 0 0 1 5 19 V5 a1.5 1.5 0 0 1 1.5 -1.5 z"/><path d="M13.5 3.5 V8 H18"/>`)
 	IconFileFolder = iconSVG(`<path d="M4 7 a2 2 0 0 1 2 -2 h4 l2 2.5 h6 a2 2 0 0 1 2 2 V17 a2 2 0 0 1 -2 2 H6 a2 2 0 0 1 -2 -2 z"/>`)
 

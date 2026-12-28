@@ -76,6 +76,56 @@ func (c *Client) PullURLPreviews(ctx context.Context, chatID string, points []mo
 		if title := urlPreviewTitle(entity); title != "" {
 			updated[i].Title = title
 		}
+		imageKey, footer := urlPreviewBodyParts(entity)
+		if imageKey != "" {
+			updated[i].PreviewImageKey = imageKey
+		}
+		if footer != "" {
+			updated[i].FooterText = footer
+		}
 	}
 	return updated, nil
+}
+
+// urlPreviewBodyParts 从 PreviewBody 组件树提取卡片部件：第一个 Image 组件
+// 的 ImageSet.key（预览图，与聊天图片 image_key 同体系，走 media 下载管线；
+// ImageUrl HTTP 回退本阶段不启用，仅记入结构）与第一个 Text 组件文本（官方
+// 样本底行 "你可编辑"）。组件树按 root_ids 深度优先遍历（elements 引用
+// child_ids）；无 previewBody/未命中返回空值（UI 分层缺省渲染）。
+func urlPreviewBodyParts(entity *pbentities.UrlPreviewEntity) (imageKey, footerText string) {
+	if entity == nil || entity.GetPreviewBody() == nil {
+		return "", ""
+	}
+	components := entity.GetPreviewBody().GetComponents()
+	if components == nil {
+		return "", ""
+	}
+	visited := make(map[string]struct{}, len(components.GetElements()))
+	var walk func(ids []string)
+	walk = func(ids []string) {
+		for _, id := range ids {
+			if id == "" {
+				continue
+			}
+			if _, done := visited[id]; done {
+				continue
+			}
+			visited[id] = struct{}{}
+			element := components.GetElements()[id]
+			if element == nil {
+				continue
+			}
+			if imageProperty := element.GetImage(); imageProperty != nil && imageProperty.GetImage() != nil && imageKey == "" {
+				imageKey = imageProperty.GetImage().GetKey()
+			}
+			if textProperty := element.GetText(); textProperty != nil && footerText == "" {
+				footerText = strings.TrimSpace(textProperty.GetText())
+			}
+			if len(element.GetChildIds()) > 0 {
+				walk(element.GetChildIds())
+			}
+		}
+	}
+	walk(components.GetRootIds())
+	return imageKey, footerText
 }

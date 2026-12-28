@@ -146,6 +146,13 @@ type URLPreview struct {
 	URL       string `json:"url"`
 	PreviewID string `json:"preview_id,omitempty"`
 	Title     string `json:"title,omitempty"`
+	// PreviewImageKey 是卡片预览图（cmd 3845 previewBody 组件树 Image 组件
+	// 的 ImageSet.key，与聊天图片 image_key 同体系，走既有 media 下载管线）；
+	// 空表示服务端未下发预览图。
+	PreviewImageKey string `json:"preview_image_key,omitempty"`
+	// FooterText 是卡片底行文本（previewBody Text 组件，官方样本
+	// "你可编辑"）；空表示服务端未下发，底行不渲染。
+	FooterText string `json:"footer_text,omitempty"`
 }
 
 // Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询

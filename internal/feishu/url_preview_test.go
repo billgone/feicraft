@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	urlv1 "github.com/qiangyt/FeiCraft/internal/pb/url/v1"
 	"github.com/qiangyt/FeiCraft/internal/proto"
@@ -110,5 +111,56 @@ func TestURLPreviewTitleFallbacks(t *testing.T) {
 		if got := urlPreviewTitle(tc.entity); got != tc.want {
 			t.Errorf("%s: urlPreviewTitle = %q，want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestPullURLPreviewsProjectsBodyParts 钉住 previewBody 组件树投影：第一个
+// Image 组件取 ImageSet.key（预览图，media 管线）、第一个 Text 组件取底行
+// 文本（官方样本 "你可编辑"）；无 previewBody 时保持空（UI 分层缺省渲染）。
+func TestPullURLPreviewsProjectsBodyParts(t *testing.T) {
+	imageComponent := &pbentities.URLPreviewComponent{
+		Type: pbentities.URLPreviewComponent_IMAGE.Enum(),
+		URLPreviewComponentProperty: &pbentities.URLPreviewComponent_Image{
+			Image: &pbentities.URLPreviewComponent_ImageProperty{
+				Image: &basic.ImageSet{Key: goproto.String("v2_04bb8075_-png")},
+			},
+		},
+	}
+	textComponent := &pbentities.URLPreviewComponent{
+		Type: pbentities.URLPreviewComponent_TEXT.Enum(),
+		URLPreviewComponentProperty: &pbentities.URLPreviewComponent_Text{
+			Text: &pbentities.URLPreviewComponent_TextProperty{
+				Text: goproto.String("你可编辑"),
+			},
+		},
+	}
+	container := &pbentities.URLPreviewComponent{
+		Type:     pbentities.URLPreviewComponent_LINEAR_LAYOUT.Enum(),
+		ChildIds: []string{"img", "txt"},
+	}
+	client := actionGateway(t, []actionExchange{{command: 3845, validate: func(*testing.T, []byte) {}}},
+		[]actionReply{{command: 3845, message: &urlv1.GetPreviewByHangPointsResponse{
+			PreviewEntityMap: map[string]*pbentities.UrlPreviewEntity{
+				"pv_c": {
+					SourceId:    goproto.String("https://c.example.test/sheet"),
+					PreviewId:   goproto.String("pv_c"),
+					ServerTitle: goproto.String("附件3：供应商签字确认单v1.0"),
+					PreviewBody: &pbentities.URLPreviewBody{Components: &pbentities.URLPreviewComponents{
+						RootIds:  []string{"root"},
+						Elements: map[string]*pbentities.URLPreviewComponent{"root": container, "img": imageComponent, "txt": textComponent},
+					}},
+				},
+			},
+		}}})
+	updated, err := client.PullURLPreviews(context.Background(), "oc_1",
+		[]model.URLPreview{{URL: "https://c.example.test/sheet", PreviewID: "pv_c"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated[0].PreviewImageKey != "v2_04bb8075_-png" {
+		t.Fatalf("预览图 key 投影失败: %+v", updated[0])
+	}
+	if updated[0].FooterText != "你可编辑" {
+		t.Fatalf("底行文本投影失败: %+v", updated[0])
 	}
 }
