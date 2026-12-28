@@ -12,9 +12,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// linkPreviewImageWidth 是卡片预览图的布局基准宽（卡片满内宽随宿主变化，
-// 高度按该基准的纵横比派生后夹取，视觉近似官方满宽形态）。
+// linkPreviewImageWidth 是普通图片（无服务端宽高比）的自然比例派生基准。
+// DOC_IMAGE 使用服务端 style.aspect_ratio（百分数，178 → 1.78）固定预览窗。
 const (
+	linkPreviewCardMaxWidth   float32 = 400
+	linkPreviewCardPadding    float32 = 12
+	linkPreviewCardGap        float32 = 8
+	linkPreviewCardRadius     float32 = 6
 	linkPreviewImageWidth     float32 = 340
 	linkPreviewImageMinHeight float32 = 120
 	linkPreviewImageMaxHeight float32 = 360
@@ -42,7 +46,7 @@ func errorsNewImageCorrupted() error { return errors.New("图片缓存损坏") }
 //     （ServerTitle，无标题回退 URL），整行可点击经系统浏览器打开；
 //  3. 预览图：服务端预览实体 DOC_IMAGE 组件的加密缩略图（cmd 1310 拉取，
 //     密文下载+解密走 media 管线，按 preview_id 缓存）经 InView 懒加载，
-//     满卡片内宽 Contain 显示；未下发不占位；
+//     按服务端 aspect_ratio 固定预览窗、顶部对齐 Cover 裁剪；未下发不占位；
 //  4. 分隔线（HoverLine）与底部行：FooterText（正文色，官方样本
 //     "你可编辑"）+ 撑开 + 复制图标（点击复制原始链接到剪贴板）；
 //  5. 标题/图/底行均缺失时退化为简易形态（仅标题行）。
@@ -55,7 +59,8 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 	if display == "" {
 		display = preview.URL
 	}
-	card := ui.Column(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgFileCard).Gap(12).Padding(16).Shrink(0).
+	card := ui.Column(c).FillWidth().MaxWidth(linkPreviewCardMaxWidth).Radius(linkPreviewCardRadius).
+		Background(linkPreviewCardBackground(c)).Gap(linkPreviewCardGap).Padding(linkPreviewCardPadding).Shrink(0).
 		Role(ui.RoleGroup).Label("链接预览")
 	card.Children(func() {
 		// 标题行：图标 + 蓝色标题，整行可点击。
@@ -63,15 +68,16 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 		applyHoverBackground(c, titleRow, ui.Transparent, true)
 		titleRow.Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, IconFileDoc).FontSize(18).TextColor(pal(c).Accent)
-				ui.Text(c, display).FontSize(FontDetailTitle).FontWeight(500).TextColor(pal(c).Accent).SingleLine().Ellipsis("…")
+				ui.Icon(c, IconFileDoc).FontSize(16).TextColor(linkPreviewTitleColor(c))
+				ui.Text(c, display).FontSize(FontBody).FixedLineHeight(22).FontWeight(500).TextColor(linkPreviewTitleColor(c)).SingleLine().Ellipsis("…")
 			})
 		})
 		if titleRow.Clicked() {
 			c.OpenURL(strings.TrimSpace(preview.URL))
 			c.Invalidate()
 		}
-		// 预览图：仅服务端下发 image key 时渲染（media 懒加载管线）。
+		// 预览图：仅服务端下发 image key 时渲染（media 懒加载管线）；整图可
+		// 点击经系统浏览器打开原始链接（与标题行同行为）。
 		hasImage := strings.TrimSpace(preview.PreviewImageURL) != "" || strings.TrimSpace(preview.PreviewImageKey) != ""
 		if hasImage && s.Media != nil {
 			s.linkPreviewImage(c, message, preview)
@@ -81,17 +87,16 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 		if footer == "" {
 			return
 		}
-		ui.Row(c).FillWidth().Height(8)
 		ui.Row(c).FillWidth().Gap(0).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).FillWidth().Height(1).Background(pal(c).HoverLine)
 		})
-		ui.Row(c).FillWidth().Gap(0).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, footer).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		ui.Row(c).FillWidth().Height(24).Gap(0).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, footer).FontSize(FontBody).FixedLineHeight(20).TextColor(pal(c).TextPrimary)
 			ui.Box(c).Grow(1)
-			copyButton := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Shrink(0).Label("复制链接")
+			copyButton := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Shrink(0).Label("复制链接").Tooltip("复制链接")
 			applyHoverBackground(c, copyButton, ui.Transparent, true)
 			copyButton.Children(func() {
-				ui.Icon(c, IconLinkCopy).FontSize(15).TextColor(pal(c).TextSecondary)
+				ui.Icon(c, IconLinkCopy).FontSize(16).TextColor(pal(c).TextSecondary)
 			})
 			if copyButton.Clicked() {
 				c.WriteClipboard(strings.TrimSpace(preview.URL))
@@ -105,8 +110,8 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 
 // linkPreviewImage 加载并渲染卡片预览图：伪消息索引复用 media 管线
 // （chatID/messageID#url/PreviewImageKey 与聊天图片同一下载+缓存+解码链
-// 路，懒加载 InView）；满卡片内宽 Contain 显示，高度按已解码纵横比派生
-// （未加载/失败回退默认 160 高的可见占位，错误态可辨）。
+// 路，懒加载 InView）。DOC_IMAGE 按服务端 aspect_ratio 固定宽高比，图片
+// 顶部对齐 Cover 裁剪为官方预览窗；普通 ImageSet 无比例时沿用自然比例。
 func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Message, preview coremodel.URLPreview) {
 	pseudo := coremodel.Message{
 		ID:       message.ID + "#link:" + preview.URL,
@@ -119,12 +124,15 @@ func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Mes
 	loaded, entry := row.loaded, row.entry
 	row.mu.Unlock()
 	var source ui.ImageSource
+	aspectRatio := preview.PreviewImageAspectRatio
 	height := float32(160)
 	if loaded {
 		if decoded, err := s.Media.decodedImage(entry); err == nil {
 			source = decoded
-			if w, h := ui.ImageSize(source); w > 0 && h > 0 {
-				height = clampLinkPreviewHeight(float32(h) / float32(w) * linkPreviewImageWidth)
+			if aspectRatio <= 0 {
+				if w, h := ui.ImageSize(source); w > 0 && h > 0 {
+					height = clampLinkPreviewHeight(float32(h) / float32(w) * linkPreviewImageWidth)
+				}
 			}
 		} else {
 			row.mu.Lock()
@@ -133,36 +141,75 @@ func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Mes
 		}
 	}
 	// 失败/加载中占位保持可见（灰框即错误态，load 已有 Error 日志）；不再
-	// 自动重试（点击卡片标题可打开原始内容，预览图失败不阻断主流程）。
-	box := ui.Box(c).FillWidth().Height(height).Radius(6).Clip().Shrink(0)
-	if source == nil {
-		box = box.Background(c.Theme().SurfaceHover)
+	// 自动重试（点击预览图/标题可打开原始内容，预览图失败不阻断主流程）。
+	// 官方 DOC_IMAGE：固定比例窗口 + 图片 width:100%/height:auto，从顶部
+	// 自然显示并由窗口裁掉底部；宽图下方留白（--static-white 白底）。
+	// ButtonBase 是居中子元素的 Row，会破坏顶部裁剪，因此点击层在外侧、
+	// 裁剪窗口用内层 Box 承载。
+	baseColor := ui.RGB(255, 255, 255)
+	if aspectRatio <= 0 || source == nil {
+		baseColor = c.Theme().SurfaceHover
 	}
-	if box.InViewMargin(240) {
-		if strings.TrimSpace(preview.PreviewImageURL) != "" {
-			chatID := strings.TrimSpace(message.ChatID)
-			if chatID == "" {
-				chatID = strings.TrimSpace(s.chatID)
-			}
-			metadata, err := media.PreviewImageMetadata(message.ID, chatID, previewImageCacheKey(preview),
-				preview.PreviewImageURL, preview.PreviewImageSecretKey, preview.PreviewImageSecretType, preview.PreviewImageSecretNonce)
-			if err != nil {
-				appLogger.Error("链接预览图元数据不可用", "message_id", message.ID, "err", err.Error())
-				row.mu.Lock()
-				row.err = errors.New("预览图信息不可用")
-				row.mu.Unlock()
-			} else {
-				s.Media.loadPreview(message.ID, metadata, row)
-			}
+	clickable := ui.ButtonBase(c).FillWidth().Shrink(0).Label("链接预览图")
+	var box ui.Element
+	clickable.Children(func() {
+		inner := ui.Box(c).FillWidth().Clip().Shrink(0)
+		if aspectRatio > 0 {
+			inner = inner.AspectRatio(aspectRatio)
 		} else {
-			s.Media.load(c, pseudo, row)
+			inner = inner.Height(height)
 		}
-	}
-	box.Children(func() {
-		if source != nil {
-			ui.Image(c, source).Fit(ui.Contain).Fill()
+		applyHoverBackground(c, inner, baseColor, true)
+		if inner.InViewMargin(240) {
+			if strings.TrimSpace(preview.PreviewImageURL) != "" {
+				chatID := strings.TrimSpace(message.ChatID)
+				if chatID == "" {
+					chatID = strings.TrimSpace(s.chatID)
+				}
+				metadata, err := media.PreviewImageMetadata(message.ID, chatID, previewImageCacheKey(preview),
+					preview.PreviewImageURL, preview.PreviewImageSecretKey, preview.PreviewImageSecretType, preview.PreviewImageSecretNonce)
+				if err != nil {
+					appLogger.Error("链接预览图元数据不可用", "message_id", message.ID, "err", err.Error())
+					row.mu.Lock()
+					row.err = errors.New("预览图信息不可用")
+					row.mu.Unlock()
+				} else {
+					s.Media.loadPreview(message.ID, metadata, row)
+				}
+			} else {
+				s.Media.load(c, pseudo, row)
+			}
 		}
+		inner.Children(func() {
+			if source != nil {
+				ui.Image(c, source).FillWidth()
+			}
+		})
+		box = inner
 	})
+	if clickable.Clicked() {
+		c.OpenURL(strings.TrimSpace(preview.URL))
+		c.Invalidate()
+	}
+	_ = box
+}
+
+// linkPreviewCardBackground 返回官方嵌入消息卡底：暗色/官方深色实测
+// #373737（imtoken-message-card-bg-body-embed），明色沿用文件卡层级。
+func linkPreviewCardBackground(c *ui.Context) ui.Color {
+	if c.Theme().Dark {
+		return ui.Hex("#373737")
+	}
+	return pal(c).BgFileCard
+}
+
+// linkPreviewTitleColor 返回官方链接色：暗色/官方深色实测 #4C88FF
+// （text-link-normal），明色沿用品牌链接色。
+func linkPreviewTitleColor(c *ui.Context) ui.Color {
+	if c.Theme().Dark {
+		return ui.Hex("#4C88FF")
+	}
+	return pal(c).Accent
 }
 
 // previewImageCacheKey 是链接预览缩略图的稳定缓存键：优先 preview_id，

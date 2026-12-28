@@ -59,13 +59,21 @@ func TestMessageListLinkPreviewCardOfficialLayout(t *testing.T) {
 	if len(opened) != 1 || opened[0] != messages[0].URLPreviews[0].URL {
 		t.Fatalf("标题点击应经系统浏览器打开原始链接: %v", opened)
 	}
-	// 标题为品牌蓝（Accent 像素）。
+	// 标题为官方链接色（暗色 #4C88FF），不是品牌 Accent #3370FF。
 	rect, ok := tester.Find(title)
 	if !ok {
 		t.Fatalf("标题未渲染: %v", tester.Texts())
 	}
-	if n := countPixelsOfColor(tester.Image(), rect, darkPalette.Accent, 28); n < 6 {
-		t.Fatalf("标题应为品牌蓝（Accent 像素 = %d）", n)
+	if n := countPixelsOfColor(tester.Image(), rect, ui.Hex("#4C88FF"), 8); n < 6 {
+		t.Fatalf("标题应为官方链接色 #4C88FF（像素 = %d）", n)
+	}
+	card, ok := tester.Find("链接预览")
+	if !ok {
+		t.Fatalf("链接卡未渲染: %v", tester.Texts())
+	}
+	background := ui.Rect{X: card.X + 5, Y: card.Y + 5, W: 4, H: 4}
+	if n := countPixelsOfColor(tester.Image(), background, ui.Hex("#373737"), 2); n < 8 {
+		t.Fatalf("暗色根卡应为官方嵌入卡底 #373737（像素 = %d）", n)
 	}
 }
 
@@ -103,6 +111,7 @@ func TestDumpLinkPreviewCardVisual(t *testing.T) {
 		messages[0].URLPreviews[0].PreviewImageURL = "https://internal-api-space.feishu.cn/space/api/file/thumbnail/f/cdp-sheet-x/"
 		messages[0].URLPreviews[0].PreviewImageSecretKey = "probe-key"
 		messages[0].URLPreviews[0].PreviewImageSecretType = 2
+		messages[0].URLPreviews[0].PreviewImageAspectRatio = 1.78
 		store := &previewCaptureStore{path: imagePath}
 		state.Media = NewMediaUI(store, nil, nil, nil)
 		tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 1000, 760,

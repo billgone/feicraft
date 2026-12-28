@@ -159,6 +159,10 @@ type URLPreview struct {
 	PreviewImageSecretKey   string `json:"preview_image_secret_key,omitempty"`
 	PreviewImageSecretType  int32  `json:"preview_image_secret_type,omitempty"`
 	PreviewImageSecretNonce string `json:"preview_image_secret_nonce,omitempty"`
+	// PreviewImageAspectRatio 是 DOC_IMAGE 组件 style.aspect_ratio 的宽高比
+	// （服务端百分数，178 → 1.78）；0 表示未下发。UI 按该比例显示固定
+	// 预览窗并从顶部裁剪，避免云文档长图把消息流拉高。
+	PreviewImageAspectRatio float32 `json:"preview_image_aspect_ratio,omitempty"`
 	// FooterText 是卡片底行文本（previewBody Text 组件，服务端按 locale
 	// 本地化，中文样本"你可编辑"）；空表示服务端未下发，底行不渲染。
 	FooterText string `json:"footer_text,omitempty"`

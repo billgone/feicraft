@@ -42,7 +42,8 @@ func previewServerEntityFixture(title, footer string) *pbentities.UrlPreviewEnti
 			Elements: map[string]*pbentities.URLPreviewComponent{
 				"root": {Type: pbentities.URLPreviewComponent_LINEAR_LAYOUT.Enum(), ChildIds: []string{"img", "txt"}},
 				"img": {
-					Type: pbentities.URLPreviewComponent_DOC_IMAGE.Enum(),
+					Type:  pbentities.URLPreviewComponent_DOC_IMAGE.Enum(),
+					Style: &pbentities.URLPreviewComponent_Style{AspectRatio: goproto.Int32(178)},
 					URLPreviewComponentProperty: &pbentities.URLPreviewComponent_DocImage{
 						DocImage: &pbentities.URLPreviewComponent_DocImageProperty{
 							DocType:     pbentities.DocType_SHEET.Enum(),
@@ -106,6 +107,9 @@ func TestPullMessagePreviewsProjectsTitleAndBody(t *testing.T) {
 	}
 	if preview.PreviewImageURL == "" || preview.PreviewImageSecretKey == "" || preview.PreviewImageSecretType != 2 || !preview.Matched {
 		t.Fatalf("预览图凭据投影失败: %+v", preview)
+	}
+	if preview.PreviewImageAspectRatio != 1.78 {
+		t.Fatalf("官方 aspect_ratio=178 应投影为 1.78，got %v", preview.PreviewImageAspectRatio)
 	}
 }
 

@@ -15,11 +15,12 @@ import (
 // （标题脚本化返回；Matched 标记命中）。
 type urlPreviewChat struct {
 	*backfillChat
-	mu    sync.Mutex
-	calls []map[string][]coremodel.URLPreview
-	title string
-	err   error
-	empty bool
+	mu          sync.Mutex
+	calls       []map[string][]coremodel.URLPreview
+	title       string
+	aspectRatio float32
+	err         error
+	empty       bool
 }
 
 func (f *urlPreviewChat) PullMessagePreviews(_ context.Context, _ string, requests map[string][]coremodel.URLPreview) (map[string][]coremodel.URLPreview, error) {
@@ -29,7 +30,7 @@ func (f *urlPreviewChat) PullMessagePreviews(_ context.Context, _ string, reques
 		copied[id] = append([]coremodel.URLPreview(nil), points...)
 	}
 	f.calls = append(f.calls, copied)
-	title, err, empty := f.title, f.err, f.empty
+	title, aspectRatio, err, empty := f.title, f.aspectRatio, f.err, f.empty
 	f.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -40,6 +41,9 @@ func (f *urlPreviewChat) PullMessagePreviews(_ context.Context, _ string, reques
 		for _, point := range points {
 			if !empty {
 				point.Title = title
+				if aspectRatio > 0 {
+					point.PreviewImageAspectRatio = aspectRatio
+				}
 				point.Matched = true
 			}
 			list = append(list, point)
@@ -234,4 +238,48 @@ func TestURLPreviewsMergePreservesFetchedEntity(t *testing.T) {
 	if urlPreviewsEqual(server, local) {
 		t.Fatal("仅挂点投影不应等于已拉取实体")
 	}
+}
+
+// TestURLPreviewCandidatesRefetchMissingAspectRatio 钉住旧库升级：已有
+// 标题/预览图但缺服务端 aspect_ratio 的行必须重新拉取，否则会继续按自然
+// 比例显示长图（本轮真机样式缺陷）。
+func TestURLPreviewCandidatesRefetchMissingAspectRatio(t *testing.T) {
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "测试文档标题"}
+	controller := newLegacyLinkController(t, "https://example.test/sheets/synthetic", chat)
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	rec := controller.chats["oc_group"]
+	rec.log = []coremodel.Message{{
+		ID: "om_legacy_link", ChatID: "oc_group", Text: "https://example.test/sheets/synthetic",
+		URLPreviews: []coremodel.URLPreview{{
+			URL: "https://example.test/sheets/synthetic", PreviewID: "pv_1", Title: "测试文档标题",
+			PreviewImageURL: "https://internal-api-space.feishu.cn/space/api/file/thumbnail/f/x/",
+		}},
+	}}
+	requests := controller.urlPreviewCandidatesLocked("oc_group", rec)
+	if len(requests["om_legacy_link"]) != 1 {
+		t.Fatalf("缺 aspect_ratio 的旧预览行应重新拉取: %+v", requests)
+	}
+}
+
+// TestSelectChatBackfillsMissingPreviewAspectRatio 钉住旧库升级：同一预览图
+// URL 已存在时，服务端新返回的 aspect_ratio 也必须写回内存行并落库。
+func TestSelectChatBackfillsMissingPreviewAspectRatio(t *testing.T) {
+	const link = "https://example.test/sheets/synthetic"
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "测试文档标题", aspectRatio: 1.78}
+	controller := newLegacyLinkController(t, link, chat)
+	controller.mu.Lock()
+	rec := controller.chats["oc_group"]
+	rec.log[0].URLPreviews = []coremodel.URLPreview{{
+		URL: link, PreviewID: "pv_1", Title: "测试文档标题",
+		PreviewImageURL: "https://internal-api-space.feishu.cn/space/api/file/thumbnail/f/x/",
+	}}
+	controller.mu.Unlock()
+	if err := controller.SelectChat("oc_group"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, controller, func(State) bool {
+		log := controller.ChatMessages("oc_group")
+		return len(log) == 1 && len(log[0].URLPreviews) == 1 && log[0].URLPreviews[0].PreviewImageAspectRatio == 1.78
+	})
 }

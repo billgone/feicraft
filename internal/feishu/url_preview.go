@@ -161,6 +161,7 @@ func (c *Client) PullMessagePreviews(ctx context.Context, chatID string, request
 				preview.PreviewImageSecretKey = parts.secretKey
 				preview.PreviewImageSecretType = parts.secretType
 				preview.PreviewImageSecretNonce = parts.secretNonce
+				preview.PreviewImageAspectRatio = parts.aspectRatio
 			}
 			if parts.footerText != "" {
 				preview.FooterText = parts.footerText
@@ -238,6 +239,7 @@ type previewBodyParts struct {
 	secretKey   string
 	secretType  int32
 	secretNonce string
+	aspectRatio float32
 	footerText  string
 }
 
@@ -275,6 +277,9 @@ func urlPreviewBodyParts(entity *pbentities.UrlPreviewEntity) previewBodyParts {
 					parts.secretKey = doc.GetSecretKey()
 					parts.secretType = doc.GetSecretType()
 					parts.secretNonce = doc.GetSecretNonce()
+					if ratio := element.GetStyle().GetAspectRatio(); ratio > 0 {
+						parts.aspectRatio = float32(ratio) / 100
+					}
 				} else if imageProperty := element.GetImage(); imageProperty != nil {
 					if set := imageProperty.GetImage(); set != nil && set.GetImageKey() != "" {
 						parts.imageKey = set.GetImageKey()

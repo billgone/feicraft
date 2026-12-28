@@ -39,7 +39,13 @@ func (c *Controller) urlPreviewCandidatesLocked(chatID string, rec *chatRecord) 
 		if len(message.URLPreviews) > 0 {
 			for j := range message.URLPreviews {
 				preview := message.URLPreviews[j]
-				if strings.TrimSpace(preview.Title) != "" || preview.URL == "" {
+				if preview.URL == "" {
+					continue
+				}
+				// 旧库升级：标题/预览图已存在但 DOC_IMAGE 缺 aspect_ratio 时
+				// 仍需重拉，否则会继续按自然比例显示长图。
+				missingAspectRatio := preview.PreviewImageURL != "" && preview.PreviewImageAspectRatio <= 0
+				if strings.TrimSpace(preview.Title) != "" && !missingAspectRatio {
 					continue
 				}
 				if _, dup := seen[preview.URL]; dup {
@@ -199,6 +205,7 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 					PreviewImageKey: server.PreviewImageKey, FooterText: server.FooterText,
 					PreviewImageURL: server.PreviewImageURL, PreviewImageSecretKey: server.PreviewImageSecretKey,
 					PreviewImageSecretType: server.PreviewImageSecretType, PreviewImageSecretNonce: server.PreviewImageSecretNonce,
+					PreviewImageAspectRatio: server.PreviewImageAspectRatio,
 				})
 				changed = true
 				continue
@@ -221,6 +228,10 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 				preview.PreviewImageSecretKey = server.PreviewImageSecretKey
 				preview.PreviewImageSecretType = server.PreviewImageSecretType
 				preview.PreviewImageSecretNonce = server.PreviewImageSecretNonce
+				changed = true
+			}
+			if server.PreviewImageAspectRatio > 0 && server.PreviewImageAspectRatio != preview.PreviewImageAspectRatio {
+				preview.PreviewImageAspectRatio = server.PreviewImageAspectRatio
 				changed = true
 			}
 			if preview.PreviewID == "" && server.PreviewID != "" {
@@ -274,7 +285,8 @@ func urlPreviewEqual(a, b coremodel.URLPreview) bool {
 		a.PreviewImageURL == b.PreviewImageURL &&
 		a.PreviewImageSecretKey == b.PreviewImageSecretKey &&
 		a.PreviewImageSecretType == b.PreviewImageSecretType &&
-		a.PreviewImageSecretNonce == b.PreviewImageSecretNonce
+		a.PreviewImageSecretNonce == b.PreviewImageSecretNonce &&
+		a.PreviewImageAspectRatio == b.PreviewImageAspectRatio
 }
 
 // mergeURLPreviews 合并服务端挂点与本地已回填的预览实体：服务端挂点列表
@@ -309,6 +321,7 @@ func mergeURLPreviews(server, local []coremodel.URLPreview) []coremodel.URLPrevi
 				out[i].PreviewImageSecretKey = existing.PreviewImageSecretKey
 				out[i].PreviewImageSecretType = existing.PreviewImageSecretType
 				out[i].PreviewImageSecretNonce = existing.PreviewImageSecretNonce
+				out[i].PreviewImageAspectRatio = existing.PreviewImageAspectRatio
 			}
 			break
 		}
