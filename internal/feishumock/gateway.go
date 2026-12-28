@@ -147,17 +147,18 @@ func (s *Server) SetFaultResponse(command int32, httpStatus int, contentType, bo
 // 网关命令号（proto 包未命名的沿用生产常量字面量；依据
 // docs/research/feishu-gateway-protocol.md §3 与 internal/feishu 各文件）。
 const (
-	cmdDeleteMessage      int32 = 9
-	cmdPutChat            int32 = 13
-	cmdPutReadMessages    int32 = 40
-	cmdPullPositions      int32 = 43
-	cmdPullChatters       int32 = 46
-	cmdPutTransmit        int32 = 51
-	cmdPutMergeForward    int32 = 1201
-	cmdPatchChatSetting   int32 = 60
-	cmdPullChattersResign int32 = 71
-	cmdPullFeedCards      int32 = 1000
-	cmdGetFlags           int32 = 2484
+	cmdDeleteMessage          int32 = 9
+	cmdPutChat                int32 = 13
+	cmdPutReadMessages        int32 = 40
+	cmdPullPositions          int32 = 43
+	cmdPullChatters           int32 = 46
+	cmdPutTransmit            int32 = 51
+	cmdPutMergeForward        int32 = 1201
+	cmdPatchChatSetting       int32 = 60
+	cmdPullChattersResign     int32 = 71
+	cmdPullFeedCards          int32 = 1000
+	cmdGetFlags               int32 = 2484
+	cmdGetPreviewByHangPoints int32 = 3845
 )
 
 // gatewayCommands 是网关命令注册表（M3b IM 核心；联系人/日历由 M3c 扩展）。
@@ -179,6 +180,7 @@ var gatewayCommands = map[int32]commandHandler{
 	cmdPullChattersResign:          (*Server).cmdPullChattersResignStatus,
 	cmdPullFeedCards:               (*Server).cmdPullFeedCards,
 	cmdGetFlags:                    (*Server).cmdGetFlags,
+	cmdGetPreviewByHangPoints:      (*Server).cmdGetPreviewByHangPoints,
 	proto.CommandPullPacketsBySids: (*Server).cmdPullPacketsBySids,
 }
 

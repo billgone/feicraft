@@ -66,3 +66,27 @@ func TestMessageListPlainURLWithoutHangPointStaysInline(t *testing.T) {
 		t.Fatalf("点击行内链接应打开浏览器: %v", opened)
 	}
 }
+
+func TestMessageListURLPreviewCardShowsServerTitle(t *testing.T) {
+	link := "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
+	messages := []coremodel.Message{
+		{ID: "om_titled", SenderID: "ou_chen", SenderName: "陈金强", ChatType: coremodel.ChatTypeGroup,
+			Text: link, CreatedAt: bubbleNow,
+			URLPreviews: []coremodel.URLPreview{{URL: link, PreviewID: "pv_1", Title: "供应商签字确认单v1.0"}}},
+	}
+	state := messageListState{chatID: "oc_1", selfID: "ou_me", Now: func() time.Time { return bubbleNow }}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 1000, 480,
+		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	if !tester.HasText("供应商签字确认单v1.0") {
+		t.Fatalf("链接卡应显示 cmd 3845 回填的服务端标题: %v", tester.Texts())
+	}
+	if err := tester.Click("供应商签字确认单v1.0"); err != nil {
+		t.Fatalf("标题卡不可点击: %v", err)
+	}
+	tester.Frame()
+	opened := tester.OpenedURLs()
+	if len(opened) != 1 || opened[0] != link {
+		t.Fatalf("点击标题应打开原始链接（系统浏览器）: %v", opened)
+	}
+}

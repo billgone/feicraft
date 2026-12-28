@@ -99,10 +99,10 @@ func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPrevie
 			url := strings.TrimRight(raw, ".,;:!?)]}")
 			if url != "" {
 				if hasURLPreview(previews, url) {
-					// 挂点命中：渲染"链接预览"占位卡（官方卡片形态骨架；
-					// 标题/预览图在预览实体链路，接入前以 URL 本身展示，
-					// 不伪造标题）。
-					emitLinkCard(c, url)
+					// 挂点命中：渲染"链接预览"卡（官方卡片形态骨架）。
+					// 标题来自 cmd 3845 预览实体（控制器回填），未拉取/
+					// 服务端无标题时以 URL 本身展示，不伪造标题。
+					emitLinkCard(c, url, urlPreviewTitleFor(previews, url))
 				} else {
 					emitLink(c, url)
 				}
@@ -167,13 +167,28 @@ func hasURLPreview(previews []coremodel.URLPreview, url string) bool {
 	return false
 }
 
-// emitLinkCard 渲染挂点命中的"链接预览"占位卡：圆角容器 + 蓝色 URL 文本，
-// 可点击经系统浏览器打开。官方卡片标题/图标/预览图来自预览实体（拉取命令
-// 号待真机确认），占位形态不伪造标题（禁静默兜底：URL 是唯一可得事实）。
-func emitLinkCard(c *ui.Context, url string) {
+// urlPreviewTitleFor 返回挂点的卡片标题（cmd 3845 回填）；未命中或无标题
+// 返回空串。
+func urlPreviewTitleFor(previews []coremodel.URLPreview, url string) string {
+	for _, preview := range previews {
+		if preview.URL == url {
+			return strings.TrimSpace(preview.Title)
+		}
+	}
+	return ""
+}
+
+// emitLinkCard 渲染挂点命中的"链接预览"卡：圆角容器 + 蓝色标题（cmd 3845
+// 预览实体 ServerTitle；无标题回退 URL 本身），可点击经系统浏览器打开。
+// 预览图（服务端下发的 ImageSetV2）留待后续接入，不加载网页。
+func emitLinkCard(c *ui.Context, url, title string) {
+	display := strings.TrimSpace(title)
+	if display == "" {
+		display = url
+	}
 	card := ui.ButtonBase(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgDetail).Label("链接预览")
 	card.Children(func() {
-		ui.Text(c, url).FontSize(FontBody).TextColor(pal(c).Accent)
+		ui.Text(c, display).FontSize(FontBody).TextColor(pal(c).Accent)
 	})
 	if card.Clicked() {
 		c.OpenURL(strings.TrimSpace(url))

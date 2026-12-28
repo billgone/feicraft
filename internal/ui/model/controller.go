@@ -371,6 +371,11 @@ type Controller struct {
 	// 后连接时重拉）：条目总数与命中的会话 id 集。
 	flagCount    int
 	flaggedChats map[string]bool
+	// urlPreviewAttempts/urlPreviewInFlight 是链接预览标题拉取（cmd 3845，
+	// iter-023 方案 C）的防重与在途标记：attempts 键 chatID/messageID/url，
+	// 成功后登记（失败可重试）；in-flight 按会话防并发。不落库，重连后重拉。
+	urlPreviewAttempts map[string]struct{}
+	urlPreviewInFlight map[string]bool
 	// profileGen 记录每个用户资料最近一次经 cmd 46 拉取的 generation。
 	// hydrate 预填的缓存资料未含 alias/another_name 等显示名字段，连接后
 	// 每代对单聊对端补拉一次 cmd 46 以按官方优先级刷新会话名（iter-023）。
@@ -407,6 +412,8 @@ func NewController(cfg ControllerConfig) *Controller {
 		flaggedChats:            map[string]bool{},
 		profileGen:              map[string]uint64{},
 		stateRefreshGen:         map[string]uint64{},
+		urlPreviewAttempts:      map[string]struct{}{},
+		urlPreviewInFlight:      map[string]bool{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
 	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
@@ -763,6 +770,8 @@ func (c *Controller) resetChatsLocked() {
 	c.flaggedChats = map[string]bool{}
 	c.profileGen = map[string]uint64{}
 	c.stateRefreshGen = map[string]uint64{}
+	c.urlPreviewAttempts = map[string]struct{}{}
+	c.urlPreviewInFlight = map[string]bool{}
 	c.state.FlagCount = 0
 	c.state.CanLoadEarlier = false
 	c.state.SelfAvatarURL = ""
@@ -2879,6 +2888,8 @@ func (c *Controller) SelectChat(chatID string) error {
 		// 提及回填；候选收集与连接/代际校验在 ensureMentionBackfill 内复核。
 		_, historyCapable = client.(HistoryClient)
 		c.scheduleMessageStateRefreshLocked(chatID, client, accountID, generation)
+		// 链接预览标题（cmd 3845，方案 C）：窗口内带挂点且无标题的消息。
+		c.scheduleURLPreviewRefreshLocked(chatID, client, accountID, generation)
 	}
 	c.mu.Unlock()
 	if ok && c.store != nil {

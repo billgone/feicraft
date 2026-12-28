@@ -139,10 +139,13 @@ type Message struct {
 }
 
 // URLPreview 是一个链接预览挂点（entities.UrlPreviewHangPoint：url=1、
-// preview_id=2、need_local_preview=3、is_lazy_load=4）的轻量投影。
+// preview_id=2、need_local_preview=3、is_lazy_load=4）的轻量投影。Title 是
+// cmd 3845 拉取的卡片显示名（locale_i18n_templates zh_cn 模板），空表示
+// 尚未拉取/服务端无标题，UI 回退显示 URL。
 type URLPreview struct {
 	URL       string `json:"url"`
 	PreviewID string `json:"preview_id,omitempty"`
+	Title     string `json:"title,omitempty"`
 }
 
 // Mention 是一个 @提及段：UserID 来自 AtProperty.UserId（用于成员资料查询

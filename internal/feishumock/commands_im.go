@@ -20,6 +20,7 @@ import (
 	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
 	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
+	urlv1 "github.com/qiangyt/FeiCraft/internal/pb/url/v1"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
@@ -549,6 +550,13 @@ func (s *Server) cmdPullFeedCards(req *proto.Packet) (goproto.Message, error) {
 // 标记列表（官方同形响应）；有标记场景由测试钩子覆盖。
 func (s *Server) cmdGetFlags(_ *proto.Packet) (goproto.Message, error) {
 	return &feedv1.GetFlagsResponse{}, nil
+}
+
+// cmdGetPreviewByHangPoints 处理 cmd 3845 GET_PREVIEWS_BY_HANG_POINTS：Mock
+// 未持有预览实体数据，返回空 preview_entity_map（官方同形响应）；带标题的
+// 预览场景由测试钩子覆盖。
+func (s *Server) cmdGetPreviewByHangPoints(_ *proto.Packet) (goproto.Message, error) {
+	return &urlv1.GetPreviewByHangPointsResponse{}, nil
 }
 
 // tailMessage 返回会话 position 最大的消息。
