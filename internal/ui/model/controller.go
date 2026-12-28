@@ -1607,6 +1607,16 @@ func (c *Controller) ConnectionReady(client Client) {
 	// 标记列表（cmd 2484）与会话数据独立，连接就绪即并行拉取。
 	c.catchupWG.Add(1)
 	go c.refreshFlags(ctx, client, accountID, generation)
+	// 链接预览（cmd 3845）：恢复态活动会话不经 SelectChat，连接就绪后对
+	// 全部需要刷新的会话触发一次（真机 2026-12-28 实证 3845 从未发出）。
+	if chatIDs := c.chatIDsNeedingURLPreviewLocked(); len(chatIDs) > 0 {
+		c.catchupWG.Add(1)
+		chatIDs := chatIDs
+		go func() {
+			defer c.catchupWG.Done()
+			c.scheduleURLPreviewRefresh(client, accountID, generation, chatIDs)
+		}()
+	}
 }
 
 // refreshFlags 拉取服务端标记列表（cmd 2484 GET_FLAGS）并更新分组面板
@@ -1762,20 +1772,30 @@ func (c *Controller) coordinateCatchup(ctx context.Context, client Client, accou
 	}
 }
 
-// insertedChatIDs 收集补收结果涉及的全部会话 id（去重）。
+// insertedChatIDs 收集补收结果涉及的全部会话 id（去重）：补洞消息所属
+// 会话 + UpdatedChats（cmd 64 观察到 position 前进的会话，其最新消息可能
+// 已带挂点/链接文本，需要补拉预览标题）。
 func insertedChatIDs(result *feishu.CatchUpResult) []string {
 	if result == nil {
 		return nil
 	}
 	seen := make(map[string]struct{})
 	var out []string
-	for _, item := range result.MissingMessages {
-		if item.Message.ChatID != "" {
-			if _, dup := seen[item.Message.ChatID]; !dup {
-				seen[item.Message.ChatID] = struct{}{}
-				out = append(out, item.Message.ChatID)
-			}
+	add := func(id string) {
+		if id == "" {
+			return
 		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, item := range result.MissingMessages {
+		add(item.Message.ChatID)
+	}
+	for chatID := range result.UpdatedChats {
+		add(chatID)
 	}
 	return out
 }

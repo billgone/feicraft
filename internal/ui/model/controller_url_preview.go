@@ -130,6 +130,7 @@ func (c *Controller) scheduleURLPreviewRefreshLocked(chatID string, client Clien
 		return
 	}
 	c.urlPreviewInFlight[chatID] = true
+	c.logger.Info("链接预览拉取开始", "chat_id", chatID, "points", len(points), "messages", len(messageIDs))
 	go c.refreshURLPreviewTitles(client, accountID, generation, chatID, points, messageIDs)
 }
 
@@ -244,6 +245,7 @@ func (c *Controller) refreshURLPreviewTitles(client Client, accountID string, ge
 			updatedMessages = append(updatedMessages, *message)
 		}
 	}
+	c.logger.Info("链接预览拉取完成", "chat_id", chatID, "points", len(points), "matched", len(byURL)+len(byPreviewID), "updated_messages", len(updatedMessages))
 	if len(updatedMessages) == 0 {
 		c.mu.Unlock()
 		return

@@ -253,3 +253,49 @@ func TestSelectChatBackfillsLegacyURLMessagePreview(t *testing.T) {
 		t.Fatalf("旧链接消息未回填挂点: %+v", reloaded.URLPreviews)
 	}
 }
+
+// TestConnectionReadyTriggersURLPreviewFetch 钉住启动恢复路径（真机
+// 2026-12-28 缺陷：恢复态活动会话不经 SelectChat，cmd 3845 从未发出）：
+// 连接就绪后必须对窗口内带 URL/无标题挂点的会话触发一次预览拉取。
+func TestConnectionReadyTriggersURLPreviewFetch(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	seedSelfProfileCache(t, messageStore)
+	if err := messageStore.UpsertChat(ctx, "ou_self", "oc_group", "华瑞知识库poc", int(coremodel.ChatTypeGroup)); err != nil {
+		t.Fatal(err)
+	}
+	const link = "https://j1k6k1fv6du.feishu.cn/sheets/CUZQsUfA5hLfeFtS9Xgc49yVn7b"
+	if _, err := messageStore.Append(ctx, store.Message{
+		AccountID: "ou_self", ChatID: "oc_group", MessageID: "om_legacy_link2", SenderID: "ou_chen",
+		TextSummary: link, Position: 147, Origin: store.OriginHistory,
+		ContentJSON: seededGroupMessageContent(t, "陈金强", link, nil),
+		CreatedAt:   time.Date(2026, 12, 23, 8, 13, 17, 0, time.UTC),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "附件3：供应商签字确认单v1.0"}
+	chat.state = coremodel.Connected
+	controller := NewController(ControllerConfig{
+		Authenticator: &fakeAuth{data: validSession()},
+		NewClient:     func(coremodel.SessionData) (Client, error) { return chat, nil },
+		Store:         messageStore,
+	})
+	defer controller.Close()
+	if err := controller.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 不经 SelectChat：直接走连接就绪（真机启动恢复路径）。
+	controller.ConnectionReady(chat)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(chat.previewCalls()) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := len(chat.previewCalls()); got == 0 {
+		t.Fatalf("连接就绪应触发 cmd 3845 预览拉取（恢复态会话不经 SelectChat）")
+	}
+	waitFor(t, controller, func(State) bool {
+		log := controller.ChatMessages("oc_group")
+		return len(log) == 1 && len(log[0].URLPreviews) == 1 && log[0].URLPreviews[0].Title != ""
+	})
+	controller.catchupWG.Wait()
+}
