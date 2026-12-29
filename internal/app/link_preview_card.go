@@ -64,7 +64,7 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 		Role(ui.RoleGroup).Label("链接预览")
 	card.Children(func() {
 		// 标题行：图标 + 蓝色标题，整行可点击。
-		titleRow := ui.ButtonBase(c).FillWidth().Label("打开链接")
+		titleRow := ui.ButtonBase(c).FillWidth().Label("打开链接").Cursor(ui.CursorPointer)
 		applyHoverBackground(c, titleRow, ui.Transparent, true)
 		titleRow.Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -93,7 +93,7 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 		ui.Row(c).FillWidth().Height(24).Gap(0).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, footer).FontSize(FontBody).FixedLineHeight(20).TextColor(pal(c).TextPrimary)
 			ui.Box(c).Grow(1)
-			copyButton := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Shrink(0).Label("复制链接").Tooltip("复制链接")
+			copyButton := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Shrink(0).Label("复制链接").Tooltip("复制链接").Cursor(ui.CursorPointer)
 			applyHoverBackground(c, copyButton, ui.Transparent, true)
 			copyButton.Children(func() {
 				ui.Icon(c, IconLinkCopy).FontSize(16).TextColor(pal(c).TextSecondary)
@@ -150,7 +150,7 @@ func (s *messageListState) linkPreviewImage(c *ui.Context, message coremodel.Mes
 	if aspectRatio <= 0 || source == nil {
 		baseColor = c.Theme().SurfaceHover
 	}
-	clickable := ui.ButtonBase(c).FillWidth().Shrink(0).Label("链接预览图")
+	clickable := ui.ButtonBase(c).FillWidth().Shrink(0).Label("链接预览图").Cursor(ui.CursorPointer)
 	var box ui.Element
 	clickable.Children(func() {
 		inner := ui.Box(c).FillWidth().Clip().Shrink(0)

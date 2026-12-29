@@ -367,6 +367,27 @@ func TestMessageListLinkPreviewCardInteractions(t *testing.T) {
 	if after <= before {
 		t.Fatalf("复制按钮悬停背景未渲染（前=%d 后=%d）", before, after)
 	}
+	// 悬停光标（官方可点击元素显示手型，用户复验漏项）：预览图、复制按钮
+	// 与标题行均应为 CursorPointer。
+	tester.Move(float32(centerX), float32(centerY))
+	tester.Frame()
+	if got := tester.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("预览图悬停光标应为手型，got %+v", got)
+	}
+	tester.Move(copyButton.X+copyButton.W/2, copyButton.Y+copyButton.H/2)
+	tester.Frame()
+	if got := tester.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("复制按钮悬停光标应为手型，got %+v", got)
+	}
+	title, ok := tester.Find("测试文档标题")
+	if !ok {
+		t.Fatalf("缺少标题: %v", tester.Texts())
+	}
+	tester.Move(title.X+title.W/2, title.Y+title.H/2)
+	tester.Frame()
+	if got := tester.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("标题行悬停光标应为手型，got %+v", got)
+	}
 }
 
 func absDiff(a, b int) int {

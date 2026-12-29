@@ -186,7 +186,7 @@ func emitLinkCard(c *ui.Context, url, title string) {
 	if display == "" {
 		display = url
 	}
-	card := ui.ButtonBase(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgDetail).Label("链接预览")
+	card := ui.ButtonBase(c).FillWidth().Radius(RadiusRow).Background(pal(c).BgDetail).Label("链接预览").Cursor(ui.CursorPointer)
 	card.Children(func() {
 		ui.Text(c, display).FontSize(FontBody).TextColor(pal(c).Accent)
 	})
@@ -199,7 +199,7 @@ func emitLinkCard(c *ui.Context, url, title string) {
 // emitLink 渲染一个 http(s) 链接：品牌蓝文本、可点击经系统浏览器打开；悬停
 // 叠加 HoverFill（与 @提及/按钮同口径）。仅 http/https 可点（协议白名单）。
 func emitLink(c *ui.Context, url string) {
-	link := ui.ButtonBase(c).Label(url).Shrink(0)
+	link := ui.ButtonBase(c).Label(url).Shrink(0).Cursor(ui.CursorPointer)
 	link.Children(func() {
 		ui.Text(c, url).FontSize(FontBody).TextColor(pal(c).Accent)
 	})
