@@ -94,6 +94,26 @@ func TestEmojiSpriteHelpersAndMapCopy(t *testing.T) {
 	}
 }
 
+// TestEmojiPlaceholderForKeyRoundTrip 面板 keyMap 键必须能反查到同一个
+// 占位名（回应 pill 雪碧图渲染依赖该反查）；未收录键与空图集显式返回空串，
+// 不伪造映射。
+func TestEmojiPlaceholderForKeyRoundTrip(t *testing.T) {
+	for _, name := range emojiPanelNames() {
+		if got := emojiPlaceholderForKey(emojiReactionKey(name)); got != name {
+			t.Fatalf("占位 %q 的键 %q 反查 = %q", name, emojiReactionKey(name), got)
+		}
+	}
+	if got := emojiPlaceholderForKey("UNKNOWNKEY"); got != "" {
+		t.Fatalf("未收录键反查 = %q，期望空串", got)
+	}
+	original := emojiAtlas
+	defer func() { emojiAtlas = original }()
+	emojiAtlas = nil
+	if got := emojiPlaceholderForKey("THUMBSUP"); got != "" {
+		t.Fatalf("空图集反查 = %q，期望空串", got)
+	}
+}
+
 // TestEmojiPanelItemBackgroundOnlyOnHover 钉住官方 hover 交互：表情项常态
 // 背景透明，只有悬停时才叠加 HoverFill；不能把 HoverFill 误作常态底色。
 func TestEmojiPanelItemBackgroundOnlyOnHover(t *testing.T) {

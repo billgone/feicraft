@@ -152,6 +152,22 @@ func emojiSpriteKeyMap() map[string]string {
 	return keys
 }
 
+// emojiPlaceholderForKey 官方表情键（与 reaction_type 同命名空间）→
+// 面板占位名（雪碧图坐标索引）；未收录返回空串（调用方保留原始键名回退，
+// 禁静默假写）。面板 keyMap 仅收录有雪碧图坐标的占位名，故面板发出的键
+// 均可反查到占位名。
+func emojiPlaceholderForKey(key string) string {
+	if emojiAtlas == nil {
+		return ""
+	}
+	for placeholder, mapped := range emojiAtlas.keys {
+		if mapped == key {
+			return placeholder
+		}
+	}
+	return ""
+}
+
 // emojiSpriteSource 返回占位名对应的雪碧图子图 ImageSource（裁剪 96x96
 // 源区）；占位名不带方括号。未收录返回 nil（调用方保留原文本）。
 func emojiSpriteSource(placeholder string) ui.ImageSource {

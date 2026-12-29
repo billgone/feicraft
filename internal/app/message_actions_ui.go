@@ -69,7 +69,13 @@ func projectMessageReactions(source map[string][]uimodel.ReactionView) map[strin
 		for _, view := range views {
 			emoji := strings.TrimSpace(view.Emoji)
 			if emoji == "" {
-				emoji = view.Type
+				// 协议键（如 THUMBSUP）反查官方表情占位名（如 赞），供 pill
+				// 渲染雪碧图；未收录键保留原始键名回退（禁静默假写）。
+				if placeholder := emojiPlaceholderForKey(view.Type); placeholder != "" {
+					emoji = placeholder
+				} else {
+					emoji = view.Type
+				}
 			}
 			list = append(list, messageReaction{
 				emoji: emoji, reactionType: view.Type, count: view.Count, names: strings.Join(view.Names, "、"),

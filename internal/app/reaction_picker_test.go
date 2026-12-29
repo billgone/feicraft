@@ -167,6 +167,54 @@ func TestReactionPickerClickOKAndHoverPickSendsKey(t *testing.T) {
 	}
 }
 
+// TestReactionPickerSelectedEmojiRendersOnCard 缺陷复现（2026-12-29 用户
+// 真机反馈）：工具条选择表情后服务端已收到并显示回应，本地卡片也应显示
+// 对应官方表情图案（雪碧图占位名）而非缺失或原始协议键文本。
+func TestReactionPickerSelectedEmojiRendersOnCard(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_pick_render", "oc_a", "ou_a", "回应卡片显示测试")
+	hoverActionsMessage(t, tester, "回应卡片显示测试")
+	waitReactionRefreshSettled(t, tester, a)
+
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	tester.Frame()
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("hover 点赞应弹出回应选择器: %v", tester.Texts())
+	}
+	name := reactionPickerTestName(t, "THUMBSUP")
+	if err := tester.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "已添加回应 THUMBSUP")
+	})
+	tester.Frame()
+
+	views := a.nativeState().activeReactions["om_pick_render"]
+	if len(views) != 1 || views[0].Type != "THUMBSUP" || !views[0].Self {
+		t.Fatalf("本地回应视图未更新: %#v", views)
+	}
+	projected := projectMessageReactions(a.nativeState().activeReactions)["om_pick_render"]
+	if len(projected) != 1 || projected[0].reactionType != "THUMBSUP" {
+		t.Fatalf("本地回应卡片投影缺失: %#v", projected)
+	}
+	if projected[0].emoji != "赞" {
+		t.Fatalf("THUMBSUP 应投影为官方雪碧占位名 赞，实际 %q（原始协议键不得直接显示）", projected[0].emoji)
+	}
+	if reactionPillEmojiSource(projected[0]) == nil {
+		t.Fatal("THUMBSUP 回应 pill 应渲染官方雪碧图")
+	}
+	pill, ok := tester.Find("赞 ou_me")
+	if !ok {
+		t.Fatalf("卡片回应 pill 应显示官方表情占位名与回应者: %v", tester.Texts())
+	}
+	if pill.W <= 0 || pill.H <= 0 {
+		t.Fatalf("回应 pill 几何无效: %+v", pill)
+	}
+}
+
 // TestReactionPickerEscapeAndOutsideClickClose 选择器 Esc/外部点击关闭
 // （复用表情面板透明背景关闭模式）。
 func TestReactionPickerEscapeAndOutsideClickClose(t *testing.T) {
@@ -208,18 +256,24 @@ func TestReactionPickerEscapeAndOutsideClickClose(t *testing.T) {
 	}
 }
 
-// TestReactionPillThumbsupKeyTextFallback AC-5 最小回归：THUMBSUP 键无
-// emoji 映射时 pill 按键名文本回退渲染（投影 emoji=Type，禁静默假写）；
-// 不做雪碧像素断言（渲染路径以不回归为准）。
-func TestReactionPillThumbsupKeyTextFallback(t *testing.T) {
+// TestReactionPillUnknownKeyTextFallback AC-5：未知协议键（雪碧图未收录）
+// 维持键名文本回退渲染（禁静默假写成别的表情）；已收录键（如 THUMBSUP→赞）
+// 走官方雪碧图，见 TestReactionPickerSelectedEmojiRendersOnCard。
+func TestReactionPillUnknownKeyTextFallback(t *testing.T) {
 	messages := []coremodel.Message{{ID: "om_pill", SenderID: "ou_a", SenderName: "张三", Text: "pill 渲染消息"}}
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me", reactions: map[string][]messageReaction{
-		"om_pill": {{emoji: "THUMBSUP", reactionType: "THUMBSUP", count: 1, names: "李四"}},
+		"om_pill": {{emoji: "UNKNOWNKEY", reactionType: "UNKNOWNKEY", count: 1, names: "李四"}},
 	}}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
 		ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	if _, ok := tester.Find("THUMBSUP 李四"); !ok {
-		t.Fatalf("THUMBSUP pill 应按键名文本回退渲染: %v", tester.Texts())
+	if _, ok := tester.Find("UNKNOWNKEY 李四"); !ok {
+		t.Fatalf("未知键 pill 应按键名文本回退渲染: %v", tester.Texts())
+	}
+	projected := projectMessageReactions(map[string][]uimodel.ReactionView{
+		"om_pill": {{Type: "UNKNOWNKEY", Count: 1}},
+	})["om_pill"]
+	if len(projected) != 1 || projected[0].emoji != "UNKNOWNKEY" {
+		t.Fatalf("未收录协议键应保留原始键名回退: %#v", projected)
 	}
 }

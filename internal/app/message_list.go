@@ -1139,12 +1139,26 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 }
 
 // reactionPillEmoji 渲染 pill 首元素（M3 reactionDisplay 映射）：OK 回应为
-// 官方橙色加粗艺术字 "OK"（ReactionOK 令牌）；其余协议类型维持现有
-// unicode/回退渲染。
+// 官方橙色加粗艺术字 "OK"（ReactionOK 令牌）；其余协议类型命中官方雪碧图
+// 时渲染表情子图（占位名反查自协议键），未收录/unicode 回退保持文本。
 func (s *messageListState) reactionPillEmoji(c *ui.Context, reaction messageReaction) {
+	if src := reactionPillEmojiSource(reaction); src != nil {
+		ui.Image(c, src).Fit(ui.Contain).Size(16, 16)
+		return
+	}
 	ui.Text(c, reactionPillEmojiText(reaction)).FontSize(FontAux).
 		FontWeight(reactionPillEmojiWeight(reaction)).
 		TextColor(reactionPillEmojiColor(c, reaction))
+}
+
+// reactionPillEmojiSource 返回回应 pill 首元素的官方雪碧子图：仅非 OK 且
+// 占位名命中雪碧图坐标时返回（OK 特例保持橙色艺术字，见 reactionPillEmoji）；
+// 未知协议键/unicode 回退返回 nil（调用方渲染文本，不伪造表情）。
+func reactionPillEmojiSource(reaction messageReaction) ui.ImageSource {
+	if reaction.reactionType == "OK" {
+		return nil
+	}
+	return emojiSpriteSource(reaction.emoji)
 }
 
 // reactionPillEmojiText pill 首元素文本：OK 艺术字或 unicode 回退。
