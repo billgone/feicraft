@@ -390,6 +390,11 @@ type Controller struct {
 	// 成功后登记（失败可重试）；in-flight 按会话防并发。不落库，重连后重拉。
 	urlPreviewAttempts map[string]struct{}
 	urlPreviewInFlight map[string]bool
+	// drafts 是 per-chat 输入框草稿（iter-023，2026-12-29 官方
+	// handleUpdatePostDraft 以 chatId 为键实证）：切出会话收起当前草稿，
+	// 切入会话恢复其草稿，发送成功清空该会话草稿。仅内存（store schema
+	// 禁改，跨重启草稿持久化留待 schema 变更时一并设计）。
+	drafts map[string]string
 	// profileGen 记录每个用户资料最近一次经 cmd 46 拉取的 generation。
 	// hydrate 预填的缓存资料未含 alias/another_name 等显示名字段，连接后
 	// 每代对单聊对端补拉一次 cmd 46 以按官方优先级刷新会话名（iter-023）。
@@ -428,6 +433,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		stateRefreshGen:         map[string]uint64{},
 		urlPreviewAttempts:      map[string]struct{}{},
 		urlPreviewInFlight:      map[string]bool{},
+		drafts:                  map[string]string{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
 	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
@@ -784,6 +790,7 @@ func (c *Controller) resetChatsLocked() {
 	c.flaggedChats = map[string]bool{}
 	c.profileGen = map[string]uint64{}
 	c.stateRefreshGen = map[string]uint64{}
+	c.drafts = map[string]string{}
 	c.urlPreviewAttempts = map[string]struct{}{}
 	c.urlPreviewInFlight = map[string]bool{}
 	c.state.FlagCount = 0
@@ -2869,6 +2876,11 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	rec.chatType = coremodel.ChatTypeP2P
 	client, accountID, generation := c.client, c.accountID, c.generation
 	c.scheduleChatResolveLocked(chatID, client, accountID, generation)
+	// 草稿跟随会话（与 SelectChat 同规则）。
+	if prev := c.state.ActiveChatID; prev != "" {
+		c.drafts[prev] = c.state.Draft
+	}
+	c.state.Draft = c.drafts[chatID]
 	c.state.ActiveChatID = chatID
 	c.state.Transcript = transcriptOf(rec.lines)
 	c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
@@ -2920,6 +2932,12 @@ func (c *Controller) SelectChat(chatID string) error {
 			hasLast = true
 		}
 	}
+	// 草稿跟随会话（官方 handleUpdatePostDraft 以 chatId 为键）：切出会话
+	// 收起当前草稿，切入会话恢复其草稿（无则空），互不串扰。
+	if prev := c.state.ActiveChatID; prev != "" {
+		c.drafts[prev] = c.state.Draft
+	}
+	c.state.Draft = c.drafts[chatID]
 	c.state.ActiveChatID = chatID
 	if c.store != nil {
 		c.state.CanLoadEarlier = ok && rec.hasEarlier
@@ -3517,7 +3535,15 @@ func (c *Controller) monitor(ctx context.Context, client Client) {
 
 // SetDraft updates the native composer.
 func (c *Controller) SetDraft(text string) error {
-	c.update(func(s *State) { s.Draft = text })
+	c.mu.Lock()
+	c.state.Draft = text
+	// 草稿跟随会话：写入活动会话（无活动会话时仅更新全局投影）。
+	if chatID := c.state.ActiveChatID; chatID != "" {
+		c.drafts[chatID] = text
+	}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
 	return nil
 }
 
@@ -3712,6 +3738,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)
 	c.state.Draft = ""
+	delete(c.drafts, chatID)
 	if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
 		c.state.ActiveReply = nil
 	}
