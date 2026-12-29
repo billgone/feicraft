@@ -51,6 +51,64 @@ func waitReactionRefreshSettled(t *testing.T, tester *ui.Tester, a *App) {
 	})
 }
 
+// TestReactionPickerHoverOpensOnFirstHoverFrame 缺陷复现（真机 2026-12-29
+// 用户反馈）：hover 点赞按钮应直接弹出回应选择器，不得依赖点击/按压触发的
+// 第二帧；真机 hover 只会由悬停变化触发一帧，按下左键才出现第二帧会让
+// 面板表现成"按下弹出、松开消失"。
+func TestReactionPickerHoverOpensOnFirstHoverFrame(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_hover", "oc_a", "ou_a", "悬停即弹")
+	hoverActionsMessage(t, tester, "悬停即弹")
+	waitReactionRefreshSettled(t, tester, a)
+
+	info, ok := tester.AccessByRole(ui.RoleButton, "点赞")
+	if !ok {
+		t.Fatalf("点赞按钮未渲染: %v", tester.Texts())
+	}
+	// 仅 Move（内部结算悬停变化的那一帧），不再额外 Frame。
+	tester.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("hover 点赞按钮应立即弹出回应选择器（不得等点击/按压帧）: %v", tester.Texts())
+	}
+}
+
+// TestReactionPickerClickSuppressesPickerUntilReenter 缺陷复现（真机
+// 2026-12-29 用户反馈）：点击点赞只发 OK 回应，不得同时弹出回应选择器——
+// 选择器仅在悬停（指针进入按钮且不点击）时弹出；点击后指针虽仍停留在
+// 按钮上，选择器必须保持关闭，直到指针离开按钮再重新进入。
+func TestReactionPickerClickSuppressesPickerUntilReenter(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_click", "oc_a", "ou_a", "点击不弹面板")
+	hoverActionsMessage(t, tester, "点击不弹面板")
+	waitReactionRefreshSettled(t, tester, a)
+
+	if err := tester.Click("点赞"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "已添加回应 OK")
+	})
+	// 点击后指针仍停留在按钮上：多出数帧，选择器不得弹出。
+	for i := 0; i < 4; i++ {
+		tester.Frame()
+	}
+	if tester.HasText("表情选择器") {
+		t.Fatalf("点击点赞不得弹出回应选择器（仅 hover 弹出）: %v", tester.Texts())
+	}
+	// 指针离开按钮再重新悬停：选择器恢复弹出（hover 语义不受点击历史影响）。
+	tester.Move(6, 460)
+	tester.Frame()
+	hoverActionsMessage(t, tester, "点击不弹面板")
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	tester.Frame()
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("离开后重新悬停应弹出回应选择器: %v", tester.Texts())
+	}
+}
+
 // TestReactionPickerClickOKAndHoverPickSendsKey 点赞双动作全链路：点击=OK
 // 回应（假客户端断言键）；hover=选择器出现；选择 THUMBSUP 项=假客户端收到
 // "THUMBSUP"（ReactToMessageWith 假客户端断言键）；选择后选择器关闭。
@@ -74,6 +132,11 @@ func TestReactionPickerClickOKAndHoverPickSendsKey(t *testing.T) {
 	}
 
 	// hover 点赞：弹出回应选择器（复用表情面板骨架，标题同为"选择表情"）。
+	// 点击已置抑制标记，指针须离开按钮再重新进入才弹（iter-024 热修裁决：
+	// 点击不得连带弹面板，见 TestReactionPickerClickSuppressesPickerUntilReenter）。
+	tester.Move(6, 460)
+	tester.Frame()
+	hoverActionsMessage(t, tester, "回应选择测试")
 	hoverLikeCenter(t, tester)
 	// 打开帧次帧补挂透明背景；两帧保证选择器完整出现。
 	tester.Frame()

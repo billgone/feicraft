@@ -99,6 +99,10 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		hoverToolbarButton(c, like, IconHoverLike, state.connected && !reactionBusy, checked)
 		if like.Clicked() && a != nil {
 			a.reactToMessageNow(messageID)
+			// 点击只发回应：抑制选择器弹出并关闭已开的面板，直到指针离开
+			// 按钮再重新悬停（真机 2026-12-29 用户反馈：点击不得连带弹面板）。
+			a.messageActions.reactionPickerSuppressed = true
+			a.messageActions.reactionPickerOpen = false
 		}
 		if a != nil {
 			a.messageActions.reactionLikeCell = like
@@ -106,24 +110,26 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 			if a.messageActions.reactionPickerOpen && a.messageActions.reactionPickerMessageID != messageID {
 				a.messageActions.reactionPickerOpen = false
 			}
-			// iter-024 R4：指针进入点赞按钮（帧内 Hovered 判定）打开回应
-			// 选择器；禁用态不响应；Esc/外部点击关闭后抑制重开，直到指针
-			// 离开按钮（下帧 Hovered=false 复位）。打开滞后一帧（上一帧已
-			// 悬停才开）：指针进入帧若恰为按压落点帧，同帧开面板会触发二
-			// 次构建 pass，按 vendor press-lost 判定取消进行中的按压，点赞
-			// 点击被吞（headless 实测；真实指针先移入再按压，滞后无感知）。
+			// iter-024 R4：指针进入点赞按钮（帧内 Hovered 判定）直接打开回应
+			// 选择器——真机 hover 只会由悬停变化触发一帧，不能依赖"连续两帧"
+			// （那会让面板表现为按下鼠标才弹出、松开消失，真机 2026-12-29
+			// 用户反馈）。按压帧不打开（like.Pressed()）：指针若在进入同一帧
+			// 按下左键，同帧开面板会触发二次构建 pass 致 vendor press-lost
+			// 取消按压、吞掉点赞点击（headless 实测）；点击在松开帧经
+			// Clicked() 置抑制并关闭面板，指针离开按钮后复位。
 			hovered := like.Hovered()
-			if !hovered {
+			// 仅在指针真正离开按钮（非 busy/断线导致的禁用）时复位重开抑制：
+			// 点击后请求在途会禁用按钮使 Hovered()=false，若此时复位，请求
+			// 完成后面板会在指针未离开时又弹出（headless 复现）。
+			if !hovered && state.connected && !reactionBusy {
 				a.messageActions.reactionPickerSuppressed = false
-				a.messageActions.reactionPickerLikeHovered = false
 			}
-			if state.connected && !reactionBusy && hovered &&
-				!a.messageActions.reactionPickerSuppressed && a.messageActions.reactionPickerLikeHovered &&
+			if state.connected && !reactionBusy && hovered && !like.Pressed() &&
+				!a.messageActions.reactionPickerSuppressed &&
 				(!a.messageActions.reactionPickerOpen || a.messageActions.reactionPickerMessageID != messageID) {
 				a.messageActions.reactionPickerOpen = true
 				a.messageActions.reactionPickerMessageID = messageID
 			}
-			a.messageActions.reactionPickerLikeHovered = hovered
 		}
 		hoverDivider(c)
 		hoverQuoteCell(c, a, messageID)

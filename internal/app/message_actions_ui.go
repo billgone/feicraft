@@ -25,30 +25,26 @@ type messageActionsUIState struct {
 	reactionDone     map[string]chan error
 	// reactionPickerOpen/reactionPickerMessageID 是悬停工具条点赞按钮的
 	// 回应选择器展开态（iter-024 R4，仅视图线程读写）；
-	// reactionPickerSuppressed 在 Esc 关闭后置位，抑制指针未离开点赞按钮
-	// 时的立即重开（指针离开按钮的帧复位）；reactionPickerLikeHovered 是
-	// 点赞按钮上一帧悬停读数（打开滞后一帧：指针进入帧恰为按压落点帧时，
-	// 同帧开面板会触发二次构建 pass，按 vendor press-lost 判定取消进行中
-	// 的按压——真实指针先移入再按压，滞后一帧无感知）；reactionLikeCell
+	// reactionPickerSuppressed 在点击点赞或 Esc 关闭后置位，抑制指针未离开
+	// 点赞按钮时的立即重开（指针离开按钮的帧复位）；reactionLikeCell
 	// 是最近一帧点赞按钮元素（PopoverBase 锚点，同 emojiAnchor 模式）；
 	// reactionEmojiList 是选择器表情网格的滚动状态（与 composer 的
 	// emojiList 分离）。
-	reactionPickerOpen        bool
-	reactionPickerMessageID   string
-	reactionPickerSuppressed  bool
-	reactionPickerLikeHovered bool
-	reactionLikeCell          ui.Element
-	reactionEmojiList         ui.ListState
-	forwardOpen               bool
-	forwardMessageID          string
-	forwardTarget             string
-	forwardPending            bool
-	forwardDone               chan error
-	moreOpen                  bool
-	moreMessageID             string
-	moreText                  string
-	notice                    string
-	noticeDone                chan string
+	reactionPickerOpen       bool
+	reactionPickerMessageID  string
+	reactionPickerSuppressed bool
+	reactionLikeCell         ui.Element
+	reactionEmojiList        ui.ListState
+	forwardOpen              bool
+	forwardMessageID         string
+	forwardTarget            string
+	forwardPending           bool
+	forwardDone              chan error
+	moreOpen                 bool
+	moreMessageID            string
+	moreText                 string
+	notice                   string
+	noticeDone               chan string
 }
 
 func (a *App) initMessageActionsUI() {
