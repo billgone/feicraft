@@ -19,26 +19,25 @@ import (
 // 采样（与已读单勾同一策略），派生断言走纯函数 UT；时钟全部注入，
 // 无固定等待。
 
-// m3SelfBelowMessages N-5 挂载位置场景：自己长消息（官方截图形态：气泡
-// 足够宽、左缘留出工具条空间）之后还有他人消息，气泡下方留出工具条
-// 空间（官方自己消息工具条在气泡下方、左对齐）。短消息气泡贴窗口右缘，
-// 左对齐工具条必然越界翻转（alongTarget），官方形态本就以长消息为准。
+// m3SelfBelowMessages N-5 挂载位置场景（iter-024 R1 起改作镜像位置场景）：
+// 自己长消息（气泡足够宽、左缘留出工具条空间）之后还有他人消息。短消息
+// 气泡贴窗口右缘，镜像工具条必然越界，官方形态本就以长消息为准。
 func m3SelfBelowMessages() []coremodel.Message {
 	at := func(min, sec int) time.Time {
 		return time.Date(2026, 12, 18, 11, min, sec, 0, hoverZone)
 	}
 	return []coremodel.Message{
-		{ID: "m3_s1", SenderID: "ou_me", Text: "自己先说一条比较长的消息，把气泡撑宽到接近详情区上限，给气泡左缘之外的右下留出工具条空间", CreatedAt: at(10, 0)},
+		{ID: "m3_s1", SenderID: "ou_me", Text: "自己先说一条比较长的消息，把气泡撑宽到接近详情区上限，给气泡左缘之外的镜像工具条留出空间", CreatedAt: at(10, 0)},
 		{ID: "m3_s2", SenderID: "ou_b", SenderName: "李四", Text: "对方回复一", CreatedAt: at(10, 5)},
 		{ID: "m3_s3", SenderID: "ou_b", SenderName: "李四", Text: "对方回复二", CreatedAt: at(10, 6)},
 	}
 }
 
-// TestHoverToolbarSelfBelowBubbleLeftAligned 验证 N-5（AC-16）：自己消息
-// 的悬停工具条锚定到气泡底缘（下方）、与气泡组左缘左对齐（间隙
-// hoverGap），不再侧旁垂直居中。窗口加宽避免 AttachTo 越界回推干扰
-// 左对齐断言（工具条约 158px 宽）。
-func TestHoverToolbarSelfBelowBubbleLeftAligned(t *testing.T) {
+// TestHoverToolbarSelfMirrorLeftTopAligned iter-024 R1（2026-12-29 官方截图
+// captures/ui-iter024/official-toolbar-positions.png 裁决，推翻 iter-009
+// N-5"气泡下方左对齐"旧裁决）：自己消息工具条在气泡左缘镜像（工具条
+// 右缘=气泡左缘−hoverGap）、与气泡顶部对齐。窗口加宽保证镜像空间充足。
+func TestHoverToolbarSelfMirrorLeftTopAligned(t *testing.T) {
 	messages := m3SelfBelowMessages()
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
 	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 800, 480,
@@ -49,36 +48,41 @@ func TestHoverToolbarSelfBelowBubbleLeftAligned(t *testing.T) {
 	if !ok {
 		t.Fatalf("自己消息工具条未渲染: %v", tester.Texts())
 	}
-	// 下方：工具条顶在气泡文本底之下（气泡内边距 12，文本底+2 容差）。
-	if bar.Y < text.Y+text.H-2 {
-		t.Fatalf("自己消息工具条应在气泡下方: 工具条顶=%.1f 文本底=%.1f", bar.Y, text.Y+text.H)
+	// 左缘镜像：工具条右缘 = 气泡左缘 − hoverGap，容差 2。
+	bubbleLeft := text.X - hoverBubblePadX
+	if d := (bar.X + bar.W) - (bubbleLeft - hoverGap); d < -2 || d > 2 {
+		t.Fatalf("自己消息工具条应镜像到气泡左缘（右缘=气泡左−hoverGap）: 工具条右缘=%.1f 期望=%.1f", bar.X+bar.W, bubbleLeft-hoverGap)
 	}
-	// 左对齐：气泡左缘 = 文本左缘 − 气泡水平内边距 12；工具条左缘与其对齐。
-	if d := bar.X - (text.X - 12); d < -6 || d > 6 {
-		t.Fatalf("自己消息工具条应与气泡组左缘对齐: 工具条 X=%.1f 气泡左缘=%.1f", bar.X, text.X-12)
+	// 顶部对齐：工具条顶 = 气泡顶（文本顶−气泡垂直内边距 8），容差 2。
+	bubbleTop := text.Y - hoverBubblePadY
+	if d := bar.Y - bubbleTop; d < -2 || d > 2 {
+		t.Fatalf("自己消息工具条应与气泡顶部对齐: 工具条顶=%.1f 气泡顶=%.1f", bar.Y, bubbleTop)
 	}
-	// 气泡 → 下方间隙 → 工具条：真实指针经过间隙时不得闪断。
-	bubbleBottom := text.Y + text.H + 8 // 气泡垂直内边距 8。
-	gapY := (bubbleBottom + bar.Y) / 2
-	gapX := bar.X + bar.W/2
-	tester.Move(gapX, gapY)
+	// 气泡左缘与工具条右缘之间的间隙带（外接矩形内空白）：指针经过不闪断。
+	gapX := (bar.X + bar.W + bubbleLeft) / 2
+	tester.Move(gapX, text.Y+text.H/2)
 	tester.Frame()
 	if _, ok := tester.Find("消息操作"); !ok {
-		t.Fatalf("指针进入自己气泡与工具条间隙时工具条消失: 间隙=(%.1f,%.1f) 气泡底=%.1f 工具条顶=%.1f", gapX, gapY, bubbleBottom, bar.Y)
+		t.Fatalf("指针进入自己气泡与镜像工具条间隙带时工具条消失: 间隙=(%.1f,%.1f)", gapX, text.Y+text.H/2)
 	}
-	tester.Move(gapX, bar.Y+bar.H/2)
+	tester.Move(bar.X+bar.W/2, bar.Y+bar.H/2)
 	tester.Frame()
 	if _, ok := tester.Find("消息操作"); !ok {
-		t.Fatalf("指针进入自己消息工具条后工具条消失: %v", tester.Texts())
+		t.Fatalf("进入自己消息工具条后消失: %v", tester.Texts())
 	}
-	// 不再侧旁：工具条不能整体落在气泡文本左侧。
-	if bar.X+bar.W <= text.X {
-		t.Fatalf("自己消息工具条不应再在气泡左侧（应为下方左对齐）: 工具条右缘=%.1f 文本左缘=%.1f", bar.X+bar.W, text.X)
+	// 不在下方：工具条底不应低于气泡顶（旧"气泡下方"形态的回归探测器）。
+	if bar.Y >= bubbleTop+bubbleTopOverrun {
+		t.Fatalf("自己消息工具条不应回到气泡下方（应为左缘镜像+顶部对齐）: 工具条顶=%.1f 气泡顶=%.1f", bar.Y, bubbleTop)
 	}
 }
 
+// bubbleTopOverrun 顶部对齐断言的回归探测器容差（DIP）：旧下方形态工具条
+// 顶=气泡底，偏差远超该值。
+const bubbleTopOverrun = 8
+
 // TestHoverToolbarSelfSurvivesGapWithoutExtraFrame 覆盖自己消息首次显示后
-// 立即进入下方间隙的真机指针节奏，不额外 Frame 准备覆盖层。
+// 立即进入镜像间隙带（外接矩形内空白）的真机指针节奏，首帧工具条无上一帧
+// Bounds 时桥按锚点几何推导保持，不额外 Frame 准备覆盖层。
 func TestHoverToolbarSelfSurvivesGapWithoutExtraFrame(t *testing.T) {
 	messages := m3SelfBelowMessages()
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
@@ -94,10 +98,10 @@ func TestHoverToolbarSelfSurvivesGapWithoutExtraFrame(t *testing.T) {
 	if !ok {
 		t.Fatalf("首次悬停后工具条未渲染: %v", tester.Texts())
 	}
-	bubbleBottom := text.Y + text.H + 8
-	tester.Move(bar.X+bar.W/2, (bubbleBottom+bar.Y)/2)
+	bubbleLeft := text.X - hoverBubblePadX
+	tester.Move((bar.X+bar.W+bubbleLeft)/2, text.Y+text.H/2)
 	if _, ok := tester.Find("消息操作"); !ok {
-		t.Fatalf("自己消息首次显示后立即进入间隙，工具条仍消失: 气泡底=%.1f 工具条顶=%.1f", bubbleBottom, bar.Y)
+		t.Fatalf("自己消息首次显示后立即进入镜像间隙带，工具条仍消失: 气泡左缘=%.1f 工具条右缘=%.1f", bubbleLeft, bar.X+bar.W)
 	}
 	tester.Move(bar.X+bar.W/2, bar.Y+bar.H/2)
 	if _, ok := tester.Find("消息操作"); !ok {

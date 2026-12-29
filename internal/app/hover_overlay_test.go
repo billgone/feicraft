@@ -10,16 +10,24 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 官方悬停交互回归（captures/ui-iter006/official-hover-opponent-first.png、
-// official-hover-opponent-subsequent.png、official-hover-time-tooltip.png）：
-// 悬停工具条为分段图标条（5 格 4 线；iter-009 N-5 裁决：自己消息在气泡
-// 下方左对齐，他人消息维持气泡右侧垂直居中待样本），时间标签分组
-// 首条在气泡上方（M月D日 HH:MM）、后续在侧 gutter（HH:MM），悬停时间
-// 标签出现精确时间 tooltip（YYYY年M月D日 HH:MM:SS，空间不足翻转）。
+// 官方悬停交互回归（captures/ui-iter024/official-toolbar-positions.png，
+// 2026-12-29 官方截图裁决；时间标签沿用 captures/ui-iter006/official-hover-*.png）：
+// 悬停工具条为分段图标条（5 格 4 线）；位置 iter-024 R1 起为气泡外侧+
+// 顶部对齐（他人=右缘+间隙，自己=左缘镜像），保持区域=气泡∪工具条外接
+// 矩形（iter-024 R2，替代旧 8px 间隙带）。时间标签分组首条在气泡上方
+// （M月D日 HH:MM）、后续在侧 gutter（HH:MM），悬停时间标签出现精确时间
+// tooltip（YYYY年M月D日 HH:MM:SS，空间不足翻转）。
 // 工具条与时间标签均为窗口覆盖层，不参与行布局（无位移核心断言保留）。
 
 var hoverZone = time.FixedZone("Hover", 8*3600)
 var hoverNow = time.Date(2026, 12, 18, 11, 15, 54, 0, hoverZone)
+
+// 气泡内边距（bubbleBody Padding(8,12)，垂直 8 / 水平 12）：由文本矩形
+// 推导气泡窗口矩形的测试换算（与既有断言注释同一口径）。
+const (
+	hoverBubblePadY = 8
+	hoverBubblePadX = 12
+)
 
 // hoverMessages 时间标签/镜像场景专用消息：时间取固定东八区，格式断言
 // 与机器时区无关。
@@ -133,30 +141,50 @@ func TestHoverToolbarOverlayNoLayoutShift(t *testing.T) {
 	}
 }
 
-// TestHoverToolbarOtherMessageRightAndCenter 他人消息工具条维持气泡右侧、
-// 垂直居中（iter-009 N-5：他人消息官方无样本，镜像位置保持现状待校准）；
-// 自己消息的位置按官方裁决另测（气泡下方左对齐，见
-// TestHoverToolbarSelfBelowBubbleLeftAligned）。
-func TestHoverToolbarOtherMessageRightAndCenter(t *testing.T) {
-	messages := hoverMessages()
-	tester, _ := newHoverTester(messages, nil)
+// TestHoverToolbarOtherMessageRightAndTopAligned 他人消息工具条：气泡右缘
+// + hoverGap、与气泡顶部对齐（iter-024 R1，2026-12-29 官方截图
+// captures/ui-iter024/official-toolbar-positions.png 裁决，推翻 iter-011
+// "气泡右侧垂直居中"旧裁决）。用两行气泡（hoverKeepMessages）：旧垂直
+// 居中形态与顶对齐的偏差（≈12px）远超容差 2，断言可判别新旧。
+func TestHoverToolbarOtherMessageRightAndTopAligned(t *testing.T) {
+	messages := hoverKeepMessages()
+	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 900, 480,
+		ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
 
-	// 他人消息：工具条在气泡右侧、垂直居中。
-	text := hoverTextCenter(t, tester, "吃了吗")
+	// 他人消息：工具条在气泡右侧、顶部对齐。
+	text := hoverTextCenter(t, tester, messages[0].Text)
 	bar, ok := tester.Find("消息操作")
 	if !ok {
 		t.Fatalf("他人消息工具条未渲染: %v", tester.Texts())
 	}
-	if bar.X <= text.X+text.W {
-		t.Fatalf("他人消息工具条应在气泡右侧: 工具条 X=%.1f 文本右缘=%.1f", bar.X, text.X+text.W)
+	bubbleRight := text.X + text.W + hoverBubblePadX
+	if d := bar.X - (bubbleRight + hoverGap); d < -2 || d > 2 {
+		t.Fatalf("他人消息工具条应锚定气泡右缘+hoverGap: 工具条 X=%.1f 期望=%.1f", bar.X, bubbleRight+hoverGap)
 	}
-	if gap := bar.X - (text.X + text.W); gap >= 60 {
-		t.Fatalf("工具条应贴着气泡而非整行端: 间隙 %.1f", gap)
+	bubbleTop := text.Y - hoverBubblePadY
+	if d := bar.Y - bubbleTop; d < -2 || d > 2 {
+		t.Fatalf("他人消息工具条应与气泡顶部对齐: 工具条顶=%.1f 气泡顶=%.1f", bar.Y, bubbleTop)
 	}
-	centerDelta := (bar.Y + bar.H/2) - (text.Y + text.H/2)
-	if centerDelta < -4 || centerDelta > 4 {
-		t.Fatalf("工具条应与气泡垂直居中: 偏差 %.1f", centerDelta)
+}
+
+// TestHoverToolbarFallbackGeometryTopAligned 首帧回退路径的锚点几何（纯
+// 函数 UT）：气泡无上一帧 Bounds（行尚未布局，如虚拟列表新入视口）时按
+// 几何推导目标矩形，方向与主路径一致（外侧+顶部对齐）；气泡矩形无效时
+// 返回空矩形，渲染层走 AttachTo 锚点回退。
+func TestHoverToolbarFallbackGeometryTopAligned(t *testing.T) {
+	bubble := ui.Rect{X: 300, Y: 100, W: 200, H: 60}
+	other := hoverToolbarTargetRect(bubble, false)
+	if other.X != bubble.X+bubble.W+hoverGap || other.Y != bubble.Y || other.W != hoverBarWidth {
+		t.Fatalf("他人消息回退矩形应右缘+gap、顶部对齐: %+v", other)
+	}
+	self := hoverToolbarTargetRect(bubble, true)
+	if want := bubble.X - hoverGap - hoverBarWidth; self.X != want || self.Y != bubble.Y || self.W != hoverBarWidth {
+		t.Fatalf("自己消息回退矩形应左缘镜像、顶部对齐: %+v", self)
+	}
+	if empty := hoverToolbarTargetRect(ui.Rect{}, false); empty != (ui.Rect{}) {
+		t.Fatalf("气泡矩形无效时应返回空矩形（渲染层走 AttachTo 回退）: %+v", empty)
 	}
 }
 
@@ -170,17 +198,15 @@ func hoverWidePaneMessages() []coremodel.Message {
 	}
 	return []coremodel.Message{
 		{ID: "hm_wide", SenderID: "ou_a", SenderName: "张三", CreatedAt: at(9, 40),
-			Text: "这是一条很长很长的他人消息，用来把气泡撑到行宽上限附近，复现真机截图里工具条被挪到气泡左侧沟槽的缺陷形态，官方基准中它应当在气泡右侧垂直居中"},
+			Text: "这是一条很长很长的他人消息，用来把气泡撑到行宽上限附近，复现真机截图里工具条被挪到气泡左侧沟槽的缺陷形态，官方基准中它应当在气泡右缘外侧、与气泡顶部对齐"},
 	}
 }
 
 // TestHoverToolbarOtherMessageRightOfBubbleOnWidePane 缺陷 D2 复现（真机
-// 2026-12-21 确诊）：生产窗口几何（1306×912 逻辑像素、消息区左邻 627 宽
-// 三栏）下，宽他人气泡的工具条必须仍锚定在气泡右缘（右缘 + hoverGap）、
-// 与气泡垂直居中，不得因 vendor AttachTo 的越界跨目标翻转
-// （alongTarget）被挪到气泡与头像之间的左侧沟槽。官方唯一权威基准
-// captures/ui-iter006/official-hover-opponent-first.png：5 图标分段工具条
-// 位于气泡右侧、与气泡垂直居中。
+// 2026-12-21 确诊）×iter-024 R1 官方裁决（2026-12-29 截图）：生产窗口几何
+// （1306×912 逻辑像素、消息区左邻 627 宽三栏）下，宽他人气泡的工具条必须
+// 仍锚定在气泡右缘（右缘 + hoverGap）、与气泡顶部对齐，不得因 vendor
+// AttachTo 的越界跨目标翻转（alongTarget）被挪到气泡与头像之间的左侧沟槽。
 func TestHoverToolbarOtherMessageRightOfBubbleOnWidePane(t *testing.T) {
 	messages := hoverWidePaneMessages()
 	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
@@ -192,7 +218,7 @@ func TestHoverToolbarOtherMessageRightOfBubbleOnWidePane(t *testing.T) {
 	}, 1306, 912, ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
 	text := hoverTextCenter(t, tester, hoverWidePaneMessages()[0].Text)
-	bubbleRight := text.X + text.W + 12 // 气泡水平内边距 12
+	bubbleRight := text.X + text.W + hoverBubblePadX
 	bar, ok := tester.Find("消息操作")
 	if !ok {
 		t.Fatalf("他人消息工具条未渲染: %v", tester.Texts())
@@ -204,9 +230,9 @@ func TestHoverToolbarOtherMessageRightOfBubbleOnWidePane(t *testing.T) {
 		t.Fatalf("他人消息工具条应锚定气泡右缘+hoverGap（D2：不得翻转到气泡左侧沟槽）: 工具条 X=%.1f 期望=%.1f 气泡右缘=%.1f",
 			bar.X, bubbleRight+hoverGap, bubbleRight)
 	}
-	// 垂直居中：工具条中线与气泡文本中线偏差 ≤4（官方形态的一半）。
-	if delta := (bar.Y + bar.H/2) - (text.Y + text.H/2); delta < -4 || delta > 4 {
-		t.Fatalf("工具条应与气泡垂直居中: 偏差 %.1f", delta)
+	// 顶部对齐（iter-024 R1 取代旧垂直居中裁决）：工具条顶=气泡顶，容差 2。
+	if d := bar.Y - (text.Y - hoverBubblePadY); d < -2 || d > 2 {
+		t.Fatalf("工具条应与气泡顶部对齐: 工具条顶=%.1f 气泡顶=%.1f", bar.Y, text.Y-hoverBubblePadY)
 	}
 }
 
@@ -346,8 +372,9 @@ func TestHoverTimeTooltipPreciseAndFlip(t *testing.T) {
 }
 
 // TestHoverToolbarSurvivesGapWithoutExtraFrame 模拟真机指针事件节奏：
-// Move 自身只结算一帧，首次显示工具条后立即移向间隙，不额外 Frame 给
-// 覆盖层准备时间。旧实现会在这一帧因 bar.Bounds 尚不可用而闪断。
+// Move 自身只结算一帧，首次显示工具条后立即移向外接矩形空白点，不额外
+// Frame 给覆盖层准备时间。首帧工具条尚无上一帧 Bounds，桥按锚点几何推导
+// 保持矩形（iter-024 R2 现行模式）；旧实现会在这一帧闪断。
 func TestHoverToolbarSurvivesGapWithoutExtraFrame(t *testing.T) {
 	messages := hoverMessages()
 	tester, _ := newHoverTester(messages, nil)
@@ -361,10 +388,10 @@ func TestHoverToolbarSurvivesGapWithoutExtraFrame(t *testing.T) {
 	if !ok {
 		t.Fatalf("首次悬停后工具条未渲染: %v", tester.Texts())
 	}
-	bubbleRight := text.X + text.W + 12
-	tester.Move((bubbleRight+bar.X)/2, bar.Y+bar.H/2)
+	bubbleRight := text.X + text.W + hoverBubblePadX
+	tester.Move((bubbleRight+bar.X)/2, text.Y+text.H/2)
 	if _, ok := tester.Find("消息操作"); !ok {
-		t.Fatalf("首次显示后立即进入间隙，工具条仍消失: 气泡右缘=%.1f 工具条左缘=%.1f", bubbleRight, bar.X)
+		t.Fatalf("首次显示后立即进入外接矩形空白（间隙带），工具条仍消失: 气泡右缘=%.1f 工具条左缘=%.1f", bubbleRight, bar.X)
 	}
 	tester.Move(bar.X+bar.W/2, bar.Y+bar.H/2)
 	if _, ok := tester.Find("消息操作"); !ok {
@@ -372,55 +399,73 @@ func TestHoverToolbarSurvivesGapWithoutExtraFrame(t *testing.T) {
 	}
 }
 
-// TestHoverActionsKeepAndDismiss 指针从气泡滑入工具条或时间标签时保持
-// 显示；移出整体后撤除。
-func TestHoverActionsKeepAndDismiss(t *testing.T) {
-	messages := hoverMessages()
-	tester, _ := newHoverTester(messages, nil)
-	tester.Frame()
-	hoverTextCenter(t, tester, "吃了吗")
-
-	// 气泡 → 间隙 → 工具条：间隙也不能闪断，否则真实指针无法进入工具条。
-	if _, ok := tester.Find("引用"); !ok {
-		t.Fatalf("工具条引用入口未渲染: %v", tester.Texts())
+// hoverKeepMessages 保持区域场景：一条自动换行为两行的他人消息——气泡高
+// 于工具条（32），保证"工具条正下方"存在外接矩形内的空白区域（官方
+// 2026-12-29 截图裁决的保持区域形态）。
+func hoverKeepMessages() []coremodel.Message {
+	at := func(min, sec int) time.Time {
+		return time.Date(2026, 12, 18, 11, min, sec, 0, hoverZone)
 	}
+	return []coremodel.Message{
+		{ID: "hk_1", SenderID: "ou_a", SenderName: "张三", CreatedAt: at(11, 0),
+			Text: "这是一条会自动换行成两行的消息，用来把气泡撑得比悬停工具条更高，保证工具条正下方还有外接矩形内的空白保持区域"},
+	}
+}
+
+// TestHoverActionsKeepRegionAndDismiss iter-024 R2：保持区域=气泡∪工具条
+// 外接矩形（高=气泡高、宽=气泡宽+间隙+工具条宽；2026-12-29 官方截图裁决，
+// 替代旧 8px 间隙带）。矩形内任意空白点（工具条正下方、气泡与工具条之间
+// 的间隙带）工具条保持；移出矩形才撤除。
+func TestHoverActionsKeepRegionAndDismiss(t *testing.T) {
+	messages := hoverKeepMessages()
+	state := &messageListState{chatID: "oc_1", selfID: "ou_me"}
+	// 窗口加宽：工具条在气泡右缘外侧仍完整可见（矩形右缘不越界）。
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 900, 480,
+		ui.TesterOptions{Dark: true, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.Frame()
+	text := hoverTextCenter(t, tester, messages[0].Text)
 	bar, ok := tester.Find("消息操作")
 	if !ok {
-		t.Fatalf("工具条容器未渲染: %v", tester.Texts())
+		t.Fatalf("悬停工具条未渲染: %v", tester.Texts())
 	}
-	text, ok := tester.Find("吃了吗")
-	if !ok {
-		t.Fatalf("气泡文本未渲染: %v", tester.Texts())
+	if text.Y+text.H+hoverBubblePadY <= bar.Y+bar.H+4 {
+		t.Fatalf("场景前提不成立：气泡应高于工具条（工具条正下方才有空白区域）: 气泡底=%.1f 工具条底=%.1f", text.Y+text.H+hoverBubblePadY, bar.Y+bar.H)
 	}
-	bubbleRight := text.X + text.W + 12 // 气泡水平内边距 12。
-	gapX := (bubbleRight + bar.X) / 2
-	gapY := bar.Y + bar.H/2
-	tester.Move(gapX, gapY)
+
+	// 空白点 1：工具条正下方（外接矩形内、气泡与工具条均未覆盖的空白）。
+	belowBar := ui.Rect{X: bar.X + bar.W/2, Y: bar.Y + bar.H + 4, W: 1, H: 1}
+	tester.Move(belowBar.X, belowBar.Y)
 	tester.Frame()
 	if _, ok := tester.Find("消息操作"); !ok {
-		t.Fatalf("指针进入气泡与工具条间隙时工具条消失: 间隙=(%.1f,%.1f) 气泡右缘=%.1f 工具条左缘=%.1f", gapX, gapY, bubbleRight, bar.X)
+		t.Fatalf("指针在工具条正下方（外接矩形内空白）时工具条消失: 点=(%.1f,%.1f) 工具条底=%.1f", belowBar.X, belowBar.Y, bar.Y+bar.H)
 	}
+
+	// 空白点 2：气泡与工具条之间的间隙带。
+	bubbleRight := text.X + text.W + hoverBubblePadX
+	gapX := (bubbleRight + bar.X) / 2
+	tester.Move(gapX, text.Y+text.H/2)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("指针在气泡与工具条间隙带（外接矩形内）时工具条消失: 点=(%.1f,%.1f)", gapX, text.Y+text.H/2)
+	}
+
+	// 工具条本体 → 时间标签：保持（既有路径不回归）。
 	hoverTextCenter(t, tester, "引用")
 	if _, ok := tester.Find("消息操作"); !ok {
 		t.Fatalf("指针移到工具条上后工具条消失: %v", tester.Texts())
 	}
-
-	// 工具条 → 时间标签：保持。
-	hoverTextCenter(t, tester, "11:16")
+	hoverTextCenter(t, tester, "12月18日 11:11")
 	if _, ok := tester.Find("消息操作"); !ok {
 		t.Fatalf("指针移到时间标签上后工具条消失: %v", tester.Texts())
 	}
-	if _, ok := tester.Find("11:16"); !ok {
-		t.Fatalf("指针移到时间标签上后标签消失: %v", tester.Texts())
-	}
 
-	// 移出整体：撤除。
+	// 移出外接矩形：撤除。
 	tester.Move(6, 460)
 	tester.Frame()
 	if _, ok := tester.Find("消息操作"); ok {
-		t.Fatalf("指针移出后工具条应消失: %v", tester.Texts())
+		t.Fatalf("指针移出外接矩形后工具条应消失: %v", tester.Texts())
 	}
-	if _, ok := tester.Find("11:16"); ok {
+	if _, ok := tester.Find("12月18日 11:11"); ok {
 		t.Fatalf("指针移出后时间标签应消失: %v", tester.Texts())
 	}
 }

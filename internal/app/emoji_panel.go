@@ -79,9 +79,70 @@ func emojiPanelNames() []string {
 	return append(out, rest...)
 }
 
-// emojiPanelItem 渲染面板中的一枚表情（官方雪碧图子图 24x24 DIP，点击插入
-// [name] 占位到输入框）。
+// emojiReactionKey 面板占位名 → 官方表情键（emojiKeyToI18n keyMap，与
+// reaction_type 同命名空间，iter-024 R4 回应选择器发送键）；未收录占位名
+// 原样返回（调用方键为空才忽略，不静默假写成别的键）。
+func emojiReactionKey(placeholder string) string {
+	if emojiAtlas != nil {
+		if key := emojiAtlas.keys[placeholder]; key != "" {
+			return key
+		}
+	}
+	return placeholder
+}
+
+// reactionPickerSheet 消息回应选择器（iter-024 R4，2026-12-29 官方截图
+// captures/ui-iter024/official-own-toolbar-picker.png）：复用 composer
+// "选择表情"面板骨架（emojiPanelItemPick 雪碧整格网格），面板承载由调用
+// 方 vendor PopoverBase 提供（锚定点赞按钮、Esc/外部按压关闭、空间不足
+// 自动翻转）。点击项以面板 keyMap 键发送回应（ReactToMessageWith），不
+// 插入草稿。composer 表情面板行为不变。
+func (a *App) reactionPickerSheet(c *ui.Context, messageID string, panel ui.Element) {
+	panel.Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
+		Label("表情选择器").MarginTop(4)
+	panel.Children(func() {
+		ui.Text(c, "选择表情").FontSize(FontAux).TextColor(pal(c).TextMuted)
+		// 与 composer 面板同一数据源与网格布局（每行 9 个）；列表视口较
+		// composer（400）收紧为 240：面板锚定点赞按钮下方，视口过高会在
+		// 中小窗口触底被裁剪/翻转反盖工具条，收紧后常见窗口整面板落于
+		// 按钮下方不遮挡。
+		names := emojiPanelNames()
+		rows := (len(names) + 8) / 9
+		ui.List(c, &a.messageActions.reactionEmojiList, rows, func(i int) {
+			start := i * 9
+			end := start + 9
+			if end > len(names) {
+				end = len(names)
+			}
+			ui.Row(c).Gap(4).Children(func() {
+				for _, name := range names[start:end] {
+					a.emojiPanelItemPick(c, name, func(c *ui.Context, name string) {
+						// 回应用途：以 keyMap 键发送回应并关闭选择器。
+						a.reactToMessageWithTypeNow(messageID, emojiReactionKey(name))
+						a.messageActions.reactionPickerOpen = false
+						c.Invalidate()
+					})
+				}
+			})
+		}).Height(240)
+	})
+}
+
+// emojiPanelItem 渲染面板中的一枚表情（composer 用途：官方雪碧图子图
+// 24x24 DIP，点击插入 [name] 占位到输入框，iter-023 行为不变）。
 func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
+	a.emojiPanelItemPick(c, name, func(c *ui.Context, name string) {
+		// 插入表情占位到输入框（[name] 格式，与飞书 TEXT 表情占位一致）。
+		a.controller.SetDraft(state.draft + "[" + name + "]")
+		a.emojiPanelOpen = false
+		c.Invalidate()
+	})
+}
+
+// emojiPanelItemPick 渲染面板中的一枚表情，点击行为按面板用途分派
+// （iter-024 R4）：onPick 由调用方注入——composer 用途插入草稿占位
+// （emojiPanelItem 薄封装），回应用途以 keyMap 键发送回应（不插草稿）。
+func (a *App) emojiPanelItemPick(c *ui.Context, name string, onPick func(*ui.Context, string)) {
 	src := emojiSpriteSource(name)
 	if src == nil {
 		return
@@ -100,11 +161,8 @@ func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
 		ui.Image(c, src).Fit(ui.Contain).Size(size, size)
 	})
 	button.Tooltip(name)
-	if button.Clicked() {
-		// 插入表情占位到输入框（[name] 格式，与飞书 TEXT 表情占位一致）。
-		a.controller.SetDraft(state.draft + "[" + name + "]")
-		a.emojiPanelOpen = false
-		c.Invalidate()
+	if button.Clicked() && onPick != nil {
+		onPick(c, name)
 	}
 }
 

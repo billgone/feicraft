@@ -673,14 +673,14 @@ func (s *messageListState) hoverKey(row displayRow, message coremodel.Message) s
 	return fmt.Sprintf("%s:%d:%d", s.chatID, message.Position, row.index)
 }
 
-// hoverActionsOverlay 在气泡或覆盖层自身（工具条/时间标签）被悬停时，
-// 把分段图标工具条（自己消息气泡下方左对齐、他人消息气泡右侧垂直居中）
-// 与时间标签画进窗口覆盖层，自身
+// hoverActionsOverlay 在气泡或覆盖层自身（工具条/时间标签/回应选择器）被
+// 悬停时，把分段图标工具条（iter-024 R1 官方裁决：他人=气泡右缘+间隙、
+// 自己=左缘镜像，均与气泡顶部对齐）与时间标签画进窗口覆盖层，自身
 // 不占行布局——真机缺陷正是工具条进流使行高突变，虚拟列表按锚点重排
-// 导致消息跳动与新旧两帧叠影。指针从气泡移到工具条或时间标签上时由
-// hoverKeep 保持可见；全部移出时先整帧隐藏（保留节点，不与同帧对话框
-// 等覆盖层竞争指针与离场动画），下一帧再撤除。整条规则只依赖帧内
-// Hovered 读数，确定性、无定时器。
+// 导致消息跳动与新旧两帧叠影。指针在外接矩形（气泡∪工具条，iter-024 R2）
+// 或工具条/时间标签/回应选择器上时由 hoverKeep 保持可见；全部移出时先整
+// 帧隐藏（保留节点，不与同帧对话框等覆盖层竞争指针与离场动画），下一帧
+// 再撤除。整条规则只依赖帧内 Hovered 读数，确定性、无定时器。
 func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, first bool, bubble ui.Element, at time.Time, message coremodel.Message) {
 	if s.Media != nil && s.Media.previewOpen {
 		// 对话框打开时不构建工具条：覆盖层与模态同帧竞争指针会吞掉
@@ -693,6 +693,10 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 	if menuOpen {
 		s.hoverKeep = key
 	}
+	pickerOpen := s.app != nil && s.app.messageActions.reactionPickerOpen && s.app.messageActions.reactionPickerMessageID == key
+	if pickerOpen {
+		s.hoverKeep = key
+	}
 	if !bubbleHovered && s.hoverKeep != key {
 		return
 	}
@@ -703,37 +707,60 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 	}
 	ui.Overlay(c, func() {
 		label := hoverTimeLabel(c, key, self, first, bubble, at)
+		// 外接矩形空白桥先于工具条/弹层构建（同层后构建者置顶）：更多菜单
+		// 弹层与回应选择器都展开在工具条正下方的空白条区域内，先构建避免
+		// 透明条遮挡其元素命中（headless 实测：后构建会吞掉菜单项点击）。
+		// 桥矩形用锚点几何推导（与工具条 Absolute 落位同一矩形）。
+		bridgeHovered := hoverToolbarKeepRegionHovered(c, bubble.Bounds(), hoverToolbarTargetRect(bubble.Bounds(), self), self)
 		bar := hoverToolbar(c, s.app, actionState, message)
 		bar.Key("hover-toolbar:" + key)
-		if self {
-			// 自己消息：工具条在气泡下方、左对齐（气泡组左缘，iter-009
-			// N-5 按官方截图裁决，spec §6）。
-			bar.AttachTo(bubble, ui.AnchorBottomStart, ui.AnchorTopStart).MarginTop(hoverGap)
+		// iter-024 R1 官方位置（2026-12-29 截图裁决，推翻 iter-009 N-5
+		// "自己消息下方左对齐"与 iter-011"他人消息垂直居中"）：他人=气泡
+		// 右缘+hoverGap、自己=气泡左缘镜像，均与气泡顶部对齐。沿用气泡
+		// 上一帧窗口矩形 Bounds（缩放后 DIP）直接 Absolute 定位——不能用
+		// beside 的 AttachTo：宽气泡在真机三栏布局下右缘逼近窗口右缘，
+		// 挂载越界会触发 vendor alongTarget 的越界跨目标翻转（D2 缺陷，
+		// 真机 2026-12-21 确诊）；悬停期间行矩形稳定（无位移核心断言），
+		// 上一帧位置即本帧位置。首帧（行尚未布局，Bounds 为空）回退
+		// AttachTo 侧锚点保出现及时性，垂直锚点同为顶部对齐；时间标签的
+		// "空间不足自动翻转"语义仍走 AttachTo。
+		if target := hoverToolbarTargetRect(bubble.Bounds(), self); target.W > 0 {
+			bar.Absolute().Left(target.X).Top(target.Y)
+		} else if self {
+			bar.AttachTo(bubble, ui.AnchorTopLeft, ui.AnchorTopEnd).MarginEnd(hoverGap)
 		} else {
-			// 他人消息：官方基准（official-hover-opponent-first.png）为
-			// 气泡右缘右侧、与气泡垂直居中（D2 缺陷修复）。不能用 beside
-			// 的 AttachTo：宽气泡（列宽 84% 上限）在真机三栏布局下右缘逼
-			// 近窗口右缘，挂载越界会触发 vendor alongTarget 的越界跨目标
-			// 翻转，工具条被翻到气泡与头像之间的左侧沟槽（真机 2026-12-21
-			// 确诊）。改用气泡上一帧窗口矩形 Bounds（缩放后 DIP）直接
-			// Absolute 定位：气泡右缘 + hoverGap、垂直居中——Overlay 文档
-			// 许可的窗口坐标放置方式，不经翻转判定；悬停期间行矩形稳定
-			// （无位移核心断言），上一帧位置即本帧位置。首帧元素上一帧
-			// 不存在（Bounds 为空）时回退 AttachTo 侧锚点保出现及时性；
-			// 时间标签的“空间不足自动翻转”语义仍走 AttachTo。
-			if b := bubble.Bounds(); b.W > 0 && b.H > 0 {
-				bar.Absolute().Left(b.X + b.W + hoverGap).Top(b.Y + (b.H-hoverBarHeight)/2)
-			} else {
-				bar.AttachTo(bubble, ui.AnchorRight, ui.AnchorLeft).MarginStart(hoverGap)
+			bar.AttachTo(bubble, ui.AnchorTopRight, ui.AnchorTopStart).MarginStart(hoverGap)
+		}
+		// 回应选择器（复用表情面板骨架，iter-024 R4）：vendor PopoverBase
+		// 承载——Esc/锚点与面板外按压关闭（按压落在点赞按钮不算外部），
+		// 空间不足自动翻转（设计 §4.3），无 ButtonBase 背景不夺焦点（自建
+		// Modal ButtonBase 背景会夺焦并吞掉 Esc，headless 实测）。锚定
+		// 点赞按钮（工具条首格），Dismissed 置重开抑制（Esc 关闭时指针
+		// 可能仍在按钮上）。面板外按压穿透到底层（vendor 语义），悬停
+		// 保持由工具条/桥/面板本体悬停驱动。
+		pickerShown := false
+		var picker ui.Element
+		if s.app != nil && s.app.messageActions.reactionPickerOpen && s.app.messageActions.reactionPickerMessageID == key {
+			picker = ui.PopoverBase(c, s.app.messageActions.reactionLikeCell, &s.app.messageActions.reactionPickerOpen, func(panel ui.Element) {
+				s.app.reactionPickerSheet(c, key, panel)
+			})
+			pickerShown = true
+			if picker.Dismissed() {
+				s.app.messageActions.reactionPickerSuppressed = true
+				c.Invalidate()
 			}
 		}
-		bridgeHovered := hoverToolbarBridgeHovered(c, bubble.Bounds(), bar.Bounds(), self)
-		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen || bridgeHovered {
+		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen || bridgeHovered || (pickerShown && picker.Hovered()) {
 			s.hoverKeep = key
 			return
 		}
 		bar.Hidden(true)
 		label.Hidden(true)
+		// 移出整体：本消息的回应选择器一并撤除（"移出全撤"）。
+		if s.app != nil && s.app.messageActions.reactionPickerOpen && s.app.messageActions.reactionPickerMessageID == key {
+			s.app.messageActions.reactionPickerOpen = false
+			s.app.messageActions.reactionPickerSuppressed = false
+		}
 		s.hoverKeep = ""
 		c.Invalidate()
 	})

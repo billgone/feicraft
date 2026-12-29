@@ -10,12 +10,15 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 消息悬停覆盖层（对照官方截图 captures/ui-iter006/official-hover-*.png）：
-// 分段图标工具条（5 格 4 线；iter-009 N-5 裁决：自己消息锚定气泡底缘下方
-// 左对齐，他人消息经官方样本 official-hover-opponent-first.png 确认为
-// 气泡右侧、垂直居中——D2 缺陷修复见 message_list.go 挂载注释）与时间
-// 标签（分组首条在气泡上方发送者头位置、后续在侧 gutter），悬停时间
-// 标签出现精确时间 tooltip。全部为窗口覆盖层，不参与行布局。
+// 消息悬停覆盖层（对照官方截图 captures/ui-iter024/official-toolbar-positions.png，
+// 2026-12-29 官方截图裁决；时间标签沿用 captures/ui-iter006/official-hover-*.png）：
+// 分段图标工具条（5 格 4 线）位置为气泡外侧+顶部对齐（他人=右缘+间隙，
+// 自己=左缘镜像；iter-024 R1 推翻 iter-009 N-5"自己消息下方左对齐"与
+// iter-011"他人消息垂直居中"旧裁决），保持区域=气泡∪工具条外接矩形
+// （iter-024 R2），按钮悬停=Accent 填充+白色图标（iter-024 R3），点赞格
+// 双动作（点击=OK、hover=回应选择器，iter-024 R4）；时间标签（分组首条
+// 在气泡上方发送者头位置、后续在侧 gutter），悬停时间标签出现精确时间
+// tooltip。全部为窗口覆盖层，不参与行布局。
 
 // 悬停覆盖层配色（HoverBar/Line/Divider/Tip 令牌）iter-008 起集中于
 // theme.go（spec §1.1），T-B 起经 pal(c) 按生效主题取表；官方截图主色统计
@@ -34,7 +37,28 @@ const (
 	hoverTipFontSize = 13 // tooltip 文字
 
 	hoverDividerWidth = 1 // 格间分隔线宽
+
+	// hoverBarWidth 工具条整体宽度常量（5 格×30 + 4 分隔线×1 + 边框 2×1
+	// = 156；渲染实测锚定，镜像定位 Left=气泡左−gap−宽 以此推导）。
+	hoverBarWidth = 5*hoverCellSize + 4*hoverDividerWidth + 2*1
 )
+
+// hoverToolbarTargetRect 工具条目标窗口矩形（iter-024 R1，2026-12-29 官方
+// 截图 captures/ui-iter024/official-toolbar-positions.png 裁决，推翻
+// iter-009 N-5"自己消息下方左对齐"与 iter-011"他人消息垂直居中"）：
+// 他人消息=气泡右缘+hoverGap、与气泡顶部对齐；自己消息=气泡左缘镜像
+// （左缘=气泡左−hoverGap−工具条宽）、顶部对齐。bubble 为气泡上一帧窗口
+// 矩形；无效（首帧行尚未布局，虚拟列表新入视口）时返回空矩形，渲染层
+// 走 AttachTo 锚点回退（垂直锚点同为顶部对齐）。
+func hoverToolbarTargetRect(bubble ui.Rect, self bool) ui.Rect {
+	if bubble.W <= 0 || bubble.H <= 0 {
+		return ui.Rect{}
+	}
+	if self {
+		return ui.Rect{X: bubble.X - hoverGap - hoverBarWidth, Y: bubble.Y, W: hoverBarWidth, H: hoverBarHeight}
+	}
+	return ui.Rect{X: bubble.X + bubble.W + hoverGap, Y: bubble.Y, W: hoverBarWidth, H: hoverBarHeight}
+}
 
 // hoverTimeText 时间标签文案：分组首条/带发送者头为“M月D日 HH:MM”，
 // 分组内后续为“HH:MM”（官方截图 1/2）。时区取消息自身时区，与日期
@@ -56,6 +80,9 @@ func hoverTimePrecise(at time.Time) string {
 
 // hoverToolbar 保留官方五格四线几何，并接入视图线程动作入口。生产路径
 // 使用 MenuBase.Trigger 作为“更多”格，使 Escape/外部点击/焦点由原生组件处理。
+// 按钮悬停形态自 iter-024 R3 起按官方修正（hoverToolbarButton：Accent 填充
+// + 白色图标，2026-12-29 官方截图裁决）；点赞格接线双动作（点击=OK、
+// hover=回应选择器，iter-024 R4）。
 func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Message) ui.Element {
 	messageID := message.ID
 	reactionBusy := state.actionBusy["reaction:"+messageID]
@@ -67,32 +94,50 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).
 		AlignItems(ui.Center).Label("消息操作").Children(func() {
 		checked := a != nil && hasSelfOKReaction(state, messageID)
-		likeColor := pal(c).TextMuted
-		if checked {
-			likeColor = pal(c).Accent
-		}
 		like := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("点赞").
 			Checked(checked).Disabled(!state.connected || reactionBusy)
-		applyHoverBackground(c, like, ui.Transparent, state.connected && !reactionBusy)
-		like.Children(func() { ui.Icon(c, IconHoverLike).FontSize(hoverIconSize).TextColor(likeColor) })
+		hoverToolbarButton(c, like, IconHoverLike, state.connected && !reactionBusy, checked)
 		if like.Clicked() && a != nil {
 			a.reactToMessageNow(messageID)
+		}
+		if a != nil {
+			a.messageActions.reactionLikeCell = like
+			// 切换到其他消息的工具条时收掉旧消息的回应选择器（单开）。
+			if a.messageActions.reactionPickerOpen && a.messageActions.reactionPickerMessageID != messageID {
+				a.messageActions.reactionPickerOpen = false
+			}
+			// iter-024 R4：指针进入点赞按钮（帧内 Hovered 判定）打开回应
+			// 选择器；禁用态不响应；Esc/外部点击关闭后抑制重开，直到指针
+			// 离开按钮（下帧 Hovered=false 复位）。打开滞后一帧（上一帧已
+			// 悬停才开）：指针进入帧若恰为按压落点帧，同帧开面板会触发二
+			// 次构建 pass，按 vendor press-lost 判定取消进行中的按压，点赞
+			// 点击被吞（headless 实测；真实指针先移入再按压，滞后无感知）。
+			hovered := like.Hovered()
+			if !hovered {
+				a.messageActions.reactionPickerSuppressed = false
+				a.messageActions.reactionPickerLikeHovered = false
+			}
+			if state.connected && !reactionBusy && hovered &&
+				!a.messageActions.reactionPickerSuppressed && a.messageActions.reactionPickerLikeHovered &&
+				(!a.messageActions.reactionPickerOpen || a.messageActions.reactionPickerMessageID != messageID) {
+				a.messageActions.reactionPickerOpen = true
+				a.messageActions.reactionPickerMessageID = messageID
+			}
+			a.messageActions.reactionPickerLikeHovered = hovered
 		}
 		hoverDivider(c)
 		hoverQuoteCell(c, a, messageID)
 		hoverDivider(c)
 		forward := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("转发").
 			Disabled(!state.connected || forwardBusy)
-		applyHoverBackground(c, forward, ui.Transparent, state.connected && !forwardBusy)
-		forward.Children(func() { ui.Icon(c, IconHoverForward).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
+		hoverToolbarButton(c, forward, IconHoverForward, state.connected && !forwardBusy, false)
 		if forward.Clicked() && a != nil {
 			a.openForwardNow(messageID)
 		}
 		hoverDivider(c)
 		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("收藏").Disabled(true)
-		applyHoverBackground(c, mark, ui.Transparent, false)
+		hoverToolbarButton(c, mark, IconHoverMark, false, false)
 		mark.Tooltip("收藏协议尚未接入")
-		mark.Children(func() { ui.Icon(c, IconHoverMark).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
 		hoverDivider(c)
 		open := false
 		if a != nil {
@@ -100,8 +145,7 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		}
 		menu := ui.MenuBase(c, &open)
 		trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("更多")
-		applyHoverBackground(c, trigger, ui.Transparent, true)
-		trigger.Children(func() { ui.Icon(c, IconHoverMore).FontSize(hoverIconSize).TextColor(pal(c).TextMuted) })
+		hoverToolbarButton(c, trigger, IconHoverMore, true, false)
 		if a != nil {
 			a.messageActions.moreOpen = open
 			a.messageActions.moreMessageID = messageID
@@ -120,6 +164,29 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 	return bar
 }
 
+// hoverToolbarButton 工具条专用按钮悬停形态（iter-024 R3，2026-12-29 官方
+// 截图裁决，取代 iter-013 的 HoverFill 灰色悬停；ui.md iter-013 条目注记）：
+// 可用按钮 hover = Accent 填充 + 白色图标（TextOnTip 双主题白）；禁用项
+// 无 hover（像素零变化）；accentIcon=true（已回应点赞）非 hover 保持
+// Accent 图标可辨识。仅收敛工具条五格调用，iter-013 其他控件 HoverFill
+// 行为不变。
+func hoverToolbarButton(c *ui.Context, btn ui.Element, icon *ui.SVG, enabled, accentIcon bool) {
+	hovered := enabled && btn.Hovered()
+	background := ui.Transparent
+	if hovered {
+		background = pal(c).Accent
+	}
+	btn.Background(background)
+	color := pal(c).TextMuted
+	switch {
+	case hovered:
+		color = pal(c).TextOnTip
+	case accentIcon:
+		color = pal(c).Accent
+	}
+	btn.Children(func() { ui.Icon(c, icon).FontSize(hoverIconSize).TextColor(color) })
+}
+
 // hoverCell 等宽图标 cell；label 非空时作无障碍标签（可被 Find/Click
 // 定位），图标本身不产生文本节点。
 func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
@@ -136,10 +203,7 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 // hoverQuoteCell 引用入口保持本地可点，不依赖网络连接。
 func hoverQuoteCell(c *ui.Context, a *App, messageID string) {
 	quote := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("引用")
-	applyHoverBackground(c, quote, ui.Transparent, true)
-	quote.Children(func() {
-		ui.Icon(c, IconHoverQuote).FontSize(hoverIconSize).TextColor(pal(c).TextMuted)
-	})
+	hoverToolbarButton(c, quote, IconHoverQuote, true, false)
 	if quote.Clicked() && a != nil {
 		a.beginReplyNow(messageID)
 	}
@@ -150,42 +214,47 @@ func hoverDivider(c *ui.Context) {
 	ui.Box(c).Width(hoverDividerWidth).Height(16).Background(pal(c).HoverDivider).Shrink(0)
 }
 
-// hoverToolbarBridgeHovered 覆盖气泡与工具条之间的悬停间隙。真实指针从
-// 气泡移向工具条时必然先穿过这段空白；若只在气泡/工具条本体判断 Hovered，
-// 中间帧会误判为整体移出并闪断。桥使用 Overlay 内的绝对定位透明盒子，
-// 不参与消息行布局，也不改变工具条几何。
-func hoverToolbarBridgeHovered(c *ui.Context, bubble, bar ui.Rect, self bool) bool {
+// hoverToolbarKeepRegionHovered 气泡∪工具条外接矩形内的空白桥（iter-024 R2，
+// 2026-12-29 官方截图裁决：保持区域=外接矩形（高=气泡高、宽=气泡宽+间隙
+// +工具条宽）——指针在矩形内任意空白处工具条保持，移出矩形才撤除；替代
+// 旧 8px 间隙带）。外接矩形扣除气泡、工具条本体后恰为两段空白条：气泡与
+// 工具条之间的间隙带、工具条正下方（气泡高于工具条时）的空白——各用
+// Overlay 内绝对定位透明盒桥接；空白条不覆盖气泡与工具条本体，故不遮挡
+// 其内部元素的指针命中（提及/@段、回应 pill、工具条按钮的悬停与点击不受
+// 影响——整块外接矩形桥会遮住本体，真机与 headless 一致复现后废弃）。
+// bar 为工具条上一帧窗口矩形；首帧（工具条尚无上一帧 Bounds）按锚点几何
+// 推导目标矩形（现行模式）。桥不参与消息行布局、不注册点击，仅作悬停
+// 保持判定。
+func hoverToolbarKeepRegionHovered(c *ui.Context, bubble, bar ui.Rect, self bool) bool {
 	if bubble.W <= 0 || bubble.H <= 0 {
 		return false
 	}
 	if bar.W <= 0 || bar.H <= 0 {
-		// 工具条首次出现时还没有上一帧 Bounds；按既定锚点几何推导目标矩形，
-		// 让真实指针在首个指针事件后立即进入间隙也能被桥接住。
-		if self {
-			bar = ui.Rect{X: bubble.X, Y: bubble.Y + bubble.H + hoverGap, W: bubble.W, H: hoverBarHeight}
-		} else {
-			bar = ui.Rect{X: bubble.X + bubble.W + hoverGap, Y: bubble.Y + (bubble.H-hoverBarHeight)/2, W: 1, H: hoverBarHeight}
+		bar = hoverToolbarTargetRect(bubble, self)
+		if bar.W <= 0 || bar.H <= 0 {
+			return false
 		}
 	}
-	var left, top, right, bottom float32
+	// 间隙带：气泡与工具条之间的纵向空白条（宽=hoverGap，高=气泡高）。
+	bandLeft, bandRight := bubble.X+bubble.W, bar.X
 	if self {
-		left = maxFloat(bubble.X, bar.X)
-		right = minFloat(bubble.X+bubble.W, bar.X+bar.W)
-		top = bubble.Y + bubble.H
-		bottom = bar.Y
-	} else {
-		left = bubble.X + bubble.W
-		right = bar.X
-		top = maxFloat(bubble.Y, bar.Y)
-		bottom = minFloat(bubble.Y+bubble.H, bar.Y+bar.H)
+		bandLeft, bandRight = bar.X+bar.W, bubble.X
 	}
-	if right <= left || bottom <= top {
-		return false
+	hovered := false
+	if bandRight > bandLeft {
+		band := ui.Box(c).Absolute().Left(bandLeft).Top(bubble.Y).Width(bandRight - bandLeft).Height(bubble.H)
+		hovered = band.Hovered()
 	}
-	// 1px 重叠避免浮点边界与抗锯齿边缘出现漏检。
-	bridge := ui.Box(c).Absolute().Left(left - 1).Top(top - 1).
-		Width(right - left + 2).Height(bottom - top + 2)
-	return bridge.Hovered()
+	// 工具条正下方空白：x 取工具条横向范围，y 取工具条底到气泡底
+	//（气泡高于工具条时才存在；顶部对齐布局下气泡通常更高）。
+	belowTop := bar.Y + bar.H
+	if bubbleBottom := bubble.Y + bubble.H; bubbleBottom > belowTop {
+		below := ui.Box(c).Absolute().Left(bar.X).Top(belowTop).Width(bar.W).Height(bubbleBottom - belowTop)
+		if below.Hovered() {
+			hovered = true
+		}
+	}
+	return hovered
 }
 
 func maxFloat(a, b float32) float32 {

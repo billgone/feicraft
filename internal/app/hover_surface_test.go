@@ -292,9 +292,11 @@ func TestHeaderMoreAndMenuItemHover(t *testing.T) {
 	assertHoverSurface(t, menuTester, darkPalette, "测试菜单项", darkPalette.BgComposer)
 }
 
-// TestHoverToolbarCellsAndDisabledMark 验证五个图标格 hover、工具条整体几何
-// 不变、禁用收藏格无 hover。原生 MenuBase.Item 不在覆盖范围内。
-func TestHoverToolbarCellsAndDisabledMark(t *testing.T) {
+// TestHoverToolbarCellsAccentHoverAndDisabledMark iter-024 R3 重写（2026-12-29
+// 官方截图裁决，取代 iter-013 的工具条 HoverFill 灰色悬停）：可用图标格
+// hover = Accent 填充 + 白色图标（TextOnTip）；禁用收藏格无 hover；工具条
+// 整体几何不变。原生 MenuBase.Item 不在覆盖范围内。
+func TestHoverToolbarCellsAccentHoverAndDisabledMark(t *testing.T) {
 	a := &App{}
 	state := nativeState{connected: true}
 	tester := newHoverSurfaceTester(func(c *ui.Context) {
@@ -305,10 +307,44 @@ func TestHoverToolbarCellsAndDisabledMark(t *testing.T) {
 	tester.Frame()
 	barBefore := hoverSurfaceAccess(t, tester, "消息操作").Bounds
 	for _, name := range []string{"点赞", "引用", "转发", "更多"} {
-		assertHoverSurface(t, tester, darkPalette, name, darkPalette.HoverBar)
+		cell := hoverSurfaceAccess(t, tester, name).Bounds
+		if n := countPixelsOfColor(tester.Image(), cell, darkPalette.Accent, 3); n >= 20 {
+			t.Fatalf("%q 默认不应出现 Accent 填充（匹配像素 = %d）", name, n)
+		}
+		tester.Move(cell.X+cell.W/2, cell.Y+cell.H/2)
+		tester.Frame()
+		if got := hoverSurfaceAccess(t, tester, name).Bounds; got != cell {
+			t.Fatalf("%q hover 改变了 Bounds: 前=%+v 后=%+v", name, cell, got)
+		}
 		if got := hoverSurfaceAccess(t, tester, "消息操作").Bounds; got != barBefore {
 			t.Fatalf("悬停 %q 改变了工具条整体 Bounds: 前=%+v 后=%+v", name, barBefore, got)
 		}
+		if n := countPixelsOfColor(tester.Image(), cell, darkPalette.Accent, 3); n < 20 {
+			t.Fatalf("%q 悬停应为 Accent 填充（官方 2026-12-29 截图形态，匹配像素 = %d）", name, n)
+		}
+		if n := countPixelsOfColor(tester.Image(), cell, darkPalette.TextOnTip, 12); n < 5 {
+			t.Fatalf("%q 悬停图标应为白色（TextOnTip，匹配像素 = %d）", name, n)
+		}
+		tester.Move(0, 0)
+		tester.Frame()
+		if n := countPixelsOfColor(tester.Image(), cell, darkPalette.Accent, 3); n >= 20 {
+			t.Fatalf("%q 移出后应恢复透明底（Accent 匹配像素 = %d）", name, n)
+		}
+	}
+	// 已回应（checked）点赞格非 hover 态保持 Accent 图标可辨识。
+	state2 := nativeState{connected: true, activeReactions: map[string][]uimodel.ReactionView{"om_hover": {{Type: "OK", Self: true}}}}
+	checked := newHoverSurfaceTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Center().Children(func() {
+			hoverToolbar(c, a, state2, coremodel.Message{ID: "om_hover", Text: "消息"})
+		})
+	}, darkUITheme)
+	checked.Frame()
+	like := hoverSurfaceAccess(t, checked, "点赞").Bounds
+	if n := countPixelsOfColor(checked.Image(), like, darkPalette.Accent, 3); n < 5 {
+		t.Fatalf("已回应点赞格非 hover 应保留 Accent 图标（匹配像素 = %d）", n)
+	}
+	if n := countPixelsOfColor(checked.Image(), like, darkPalette.TextOnTip, 12); n >= 5 {
+		t.Fatalf("已回应点赞格非 hover 图标不应是白色（匹配像素 = %d）", n)
 	}
 	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "收藏")
 }

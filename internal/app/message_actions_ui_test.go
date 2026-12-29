@@ -22,23 +22,25 @@ import (
 type messageActionsClient struct {
 	*messageListClient
 
-	actionMu       sync.Mutex
-	pullCalls      int
-	putCalls       int
-	deleteCalls    int
-	forwardCalls   int
-	sendCalls      int
-	forwardTargets []string
-	sendOptions    feishu.SendTextOptions
-	pullBatch      coremodel.ReactionBatch
-	pullErr        error
-	putErr         error
-	forwardErr     error
-	sendErr        error
-	pullGate       chan struct{}
-	forwardGate    chan struct{}
-	sendGate       chan struct{}
-	events         chan coremodel.ReactionEvent
+	actionMu        sync.Mutex
+	pullCalls       int
+	putCalls        int
+	deleteCalls     int
+	putTypeCalls    []string
+	deleteTypeCalls []string
+	forwardCalls    int
+	sendCalls       int
+	forwardTargets  []string
+	sendOptions     feishu.SendTextOptions
+	pullBatch       coremodel.ReactionBatch
+	pullErr         error
+	putErr          error
+	forwardErr      error
+	sendErr         error
+	pullGate        chan struct{}
+	forwardGate     chan struct{}
+	sendGate        chan struct{}
+	events          chan coremodel.ReactionEvent
 }
 
 func newMessageActionsClient() *messageActionsClient {
@@ -70,6 +72,23 @@ func (c *messageActionsClient) DeleteReaction(context.Context, string) (int32, e
 	c.deleteCalls++
 	c.actionMu.Unlock()
 	return 0, nil
+}
+
+// PutReactionType/DeleteReactionType M1 ReactionTypeClient 假实现：记录
+// 任意表情键请求（iter-024 回应选择器断言键传递）。
+func (c *messageActionsClient) PutReactionType(_ context.Context, _ string, reactionType string) (int32, error) {
+	c.actionMu.Lock()
+	c.putTypeCalls = append(c.putTypeCalls, reactionType)
+	err := c.putErr
+	c.actionMu.Unlock()
+	return 1, err
+}
+func (c *messageActionsClient) DeleteReactionType(_ context.Context, _, reactionType string) (int32, error) {
+	c.actionMu.Lock()
+	c.deleteTypeCalls = append(c.deleteTypeCalls, reactionType)
+	err := c.putErr
+	c.actionMu.Unlock()
+	return 0, err
 }
 func (c *messageActionsClient) ReactionEvents() <-chan coremodel.ReactionEvent { return c.events }
 func (c *messageActionsClient) ForwardMessage(_ context.Context, _ string, chatIDs []string, _ bool, _ string) (map[string]string, error) {
@@ -105,6 +124,13 @@ func (c *messageActionsClient) counts() (pull, put, del, forward, send int) {
 	c.actionMu.Lock()
 	defer c.actionMu.Unlock()
 	return c.pullCalls, c.putCalls, c.deleteCalls, c.forwardCalls, c.sendCalls
+}
+
+// typeCalls 返回按类型回应通道收到的新增/撤销键序列（iter-024 断言）。
+func (c *messageActionsClient) typeCalls() (puts, dels []string) {
+	c.actionMu.Lock()
+	defer c.actionMu.Unlock()
+	return append([]string(nil), c.putTypeCalls...), append([]string(nil), c.deleteTypeCalls...)
 }
 
 func newMessageActionsApp(t *testing.T, client *messageActionsClient) (*App, *ui.Tester) {
