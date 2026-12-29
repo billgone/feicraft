@@ -64,11 +64,14 @@ func joinPath(elem ...string) string {
 	return filepath.Join(elem...)
 }
 
-// vcall 按对象 vtable 下标调用 COM 方法；obj 为接口指针（指向 vtable）。
-func vcall(obj uintptr, index int, args ...uintptr) uintptr {
-	vtable := *(*uintptr)(unsafe.Pointer(obj))
-	procedure := *(*uintptr)(unsafe.Pointer(vtable + uintptr(index)*unsafe.Sizeof(vtable)))
-	result, _, _ := syscall.SyscallN(procedure, append([]uintptr{obj}, args...)...)
+// vcall 按对象 vtable 下标调用 COM 方法；obj 为接口指针（指向 vtable 指针，
+// 即 COM 对象头）。两级解引用 + unsafe.Slice 均为 vet 认可模式（iter-024
+// 修正：原整型算术往返被 go vet unsafeptr 判 misuse，行为不变）。
+func vcall(obj unsafe.Pointer, index int, args ...uintptr) uintptr {
+	vtable := *(**uintptr)(obj)
+	entries := unsafe.Slice((*uintptr)(vtable), index+1)
+	procedure := entries[index]
+	result, _, _ := syscall.SyscallN(procedure, append([]uintptr{uintptr(obj)}, args...)...)
 	return result
 }
 
@@ -96,9 +99,9 @@ func writeAppShortcut(lnkPath, exePath string) error {
 		defer procCoUninitialize.Call()
 	}
 
-	var shellLink uintptr
+	var shellLink unsafe.Pointer
 	if hr, _, _ := procCoCreateInstance.Call(uintptr(unsafe.Pointer(&clsidShellLink)), 0,
-		clsctxInprocServer, uintptr(unsafe.Pointer(&iidIShellLinkW)), uintptr(unsafe.Pointer(&shellLink))); hr != 0 || shellLink == 0 {
+		clsctxInprocServer, uintptr(unsafe.Pointer(&iidIShellLinkW)), uintptr(unsafe.Pointer(&shellLink))); hr != 0 || shellLink == nil {
 		return hresultError("CoCreateInstance(ShellLink)", hr)
 	}
 	defer vcall(shellLink, 2) // IUnknown::Release
@@ -113,8 +116,8 @@ func writeAppShortcut(lnkPath, exePath string) error {
 	}
 
 	// IPersistFile::Save（6）落盘。
-	var persistFile uintptr
-	if hr := vcall(shellLink, 0, uintptr(unsafe.Pointer(&iidIPersistFile)), uintptr(unsafe.Pointer(&persistFile))); hr != 0 || persistFile == 0 {
+	var persistFile unsafe.Pointer
+	if hr := vcall(shellLink, 0, uintptr(unsafe.Pointer(&iidIPersistFile)), uintptr(unsafe.Pointer(&persistFile))); hr != 0 || persistFile == nil {
 		return hresultError("IShellLinkW::QueryInterface(IPersistFile)", hr)
 	}
 	defer vcall(persistFile, 2)

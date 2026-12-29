@@ -15,6 +15,10 @@ import subprocess
 import sys
 import tempfile
 
+# -I（隔离模式）不把脚本目录放进 sys.path；显式补上，保证文档规定的
+# `python -I scripts/build.py` 门禁入口在模块拆分后仍然可用。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import gen_windows_resources
 
 
