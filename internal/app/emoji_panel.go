@@ -112,8 +112,11 @@ func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
 // 拆分，普通段文本显示，占位段显示官方表情图（24x24 DIP）——解决"点击后
 // 表情符号录入输入框却变成了文字"（官方输入框表情显示为图片，非占位文本）。
 // 显示层 IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
+// 行占满覆盖层全高并垂直居中：vendor layoutInput 把单行输入文本在其盒内
+// 垂直居中，显示层必须同样居中才能让光标/选区落在可见文本处；不用 Wrap
+// ——单行输入从不换行（超宽横向滚动），换行会让两套布局进一步分叉。
 func renderComposerInput(c *ui.Context, draft string) {
-	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().FillHeight().AlignItems(ui.Center).Children(func() {
 		for i := 0; i < len(draft); {
 			if draft[i] == '[' {
 				if j := strings.IndexByte(draft[i:], ']'); j > 1 {

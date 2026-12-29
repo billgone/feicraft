@@ -64,7 +64,11 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 				TextColor(ui.Transparent) // 文本透明：由富文本显示层渲染（表情图+文本混排）
 			// 富文本显示层（iter-023）：把 draft 按 [xxx] 拆分显示文本+表情图，
 			// IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
-			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).IgnoreInput(true).Children(func() {
+			// PaddingX 与行 PaddingX 对齐（真实输入文本从行内容区起）；显示层
+			// 内部垂直居中（vendor layoutInput 把单行输入文本在其盒内居中，
+			// editor_layout.go）——二者缺失会让光标/选区落在可见文本下一行
+			// 偏右（用户截图实证）。
+			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
 				renderComposerInput(c, draft)
 			})
 			if input.Changed() {
