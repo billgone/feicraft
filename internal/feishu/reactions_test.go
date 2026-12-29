@@ -116,6 +116,81 @@ func TestReactionActionsValidateAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestPutDeleteReactionTypeArbitraryKeysAndOKCompat(t *testing.T) {
+	client := reactionHTTPClient(t, func(r *http.Request, payload []byte) []byte {
+		switch r.Header.Get("X-Command") {
+		case "25":
+			var req pbreactions.PutReactionRequest
+			if err := goproto.Unmarshal(payload, &req); err != nil {
+				t.Fatal(err)
+			}
+			// OK 薄封装与任意键共用 cmd 25，reaction_type 必须按调用传入。
+			wantType := "OK"
+			if req.GetMessageId() == "om_a" {
+				wantType = "THUMBSUP"
+			}
+			if req.GetMessageId() == "" || req.GetReactionType() != wantType || req.GetReactionStrategyVersion() != 0 || req.GetIsFromMigration() {
+				t.Fatalf("新增请求字段错误: %v", &req)
+			}
+			body, _ := goproto.Marshal(&pbreactions.PutReactionResponse{Count: goproto.Int32(7)})
+			return proto.MarshalPacket(proto.Packet{Command: 25, Payload: body})
+		case "26":
+			var req pbreactions.DeleteReactionRequest
+			if err := goproto.Unmarshal(payload, &req); err != nil {
+				t.Fatal(err)
+			}
+			// OK 薄封装与任意键共用 cmd 26，reaction_type 必须按调用传入。
+			wantType := "OK"
+			if req.GetMessageId() == "om_a" {
+				wantType = "THUMBSUP"
+			}
+			if req.GetMessageId() == "" || req.GetReactionType() != wantType || req.GetReactionStrategyVersion() != 0 {
+				t.Fatalf("撤销请求字段错误: %v", &req)
+			}
+			body, _ := goproto.Marshal(&pbreactions.DeleteReactionResponse{Count: goproto.Int32(6)})
+			return proto.MarshalPacket(proto.Packet{Command: 26, Payload: body})
+		default:
+			t.Fatalf("意外命令: %s", r.Header.Get("X-Command"))
+			return nil
+		}
+	})
+	// 任意键（THUMBSUP）请求 reaction_type 断言，含去空白。
+	if count, err := client.PutReactionType(context.Background(), "om_a", " THUMBSUP "); err != nil || count != 7 {
+		t.Fatalf("任意键新增 = %d, %v", count, err)
+	}
+	if count, err := client.DeleteReactionType(context.Background(), "om_a", "THUMBSUP"); err != nil || count != 6 {
+		t.Fatalf("任意键撤销 = %d, %v", count, err)
+	}
+	// OK 薄封装兼容回归：现签名仍发 reaction_type=OK。
+	if count, err := client.PutReaction(context.Background(), "om_b"); err != nil || count != 7 {
+		t.Fatalf("OK 封装新增 = %d, %v", count, err)
+	}
+	if _, err := client.DeleteReaction(context.Background(), "om_b"); err != nil {
+		t.Fatalf("OK 封装撤销 = %v", err)
+	}
+}
+
+func TestReactionTypeActionsValidateAndFailClosed(t *testing.T) {
+	client := reactionHTTPClient(t, func(r *http.Request, payload []byte) []byte {
+		return proto.MarshalPacket(proto.Packet{Command: 25, Status: 503, Payload: []byte("secret-response")})
+	})
+	if _, err := client.PutReactionType(context.Background(), "om_a", "  "); err == nil {
+		t.Fatal("新增接受空白表情键")
+	}
+	if _, err := client.PutReactionType(context.Background(), "om_a", ""); err == nil {
+		t.Fatal("新增接受空表情键")
+	}
+	if _, err := client.DeleteReactionType(context.Background(), "om_a", "　"); err == nil {
+		t.Fatal("撤销接受全角空白表情键")
+	}
+	if _, err := client.PutReactionType(context.Background(), " ", "THUMBSUP"); err == nil {
+		t.Fatal("新增接受空消息 ID")
+	}
+	if _, err := client.PutReactionType(context.Background(), "om_a", "THUMBSUP"); err == nil || strings.Contains(err.Error(), "secret-response") {
+		t.Fatalf("非零 status 未安全失败: %v", err)
+	}
+}
+
 type scriptedReactionWS struct {
 	frames chan []byte
 	closed chan struct{}

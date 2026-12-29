@@ -1,0 +1,331 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/qiangyt/FeiCraft/internal/store"
+)
+
+// reactionTypeChat 在基础 fake 上实现任意表情键回应能力（iter-024 M1）；
+// 只实现 Type 版方法，用于验证控制器优先走任意键通道。
+type reactionTypeChat struct {
+	*actionChat
+	events          chan coremodel.ReactionEvent
+	putTypeCalls    []string
+	deleteTypeCalls []string
+	pullCalls       int
+	batch           coremodel.ReactionBatch
+	putTypeErr      error
+	deleteTypeErr   error
+	putTypeStarted  chan struct{}
+	putTypeRelease  chan struct{}
+	putOnce         sync.Once
+}
+
+func newReactionTypeChat() *reactionTypeChat {
+	return &reactionTypeChat{actionChat: newActionChat(), events: make(chan coremodel.ReactionEvent, 8)}
+}
+
+func (f *reactionTypeChat) ReactionEvents() <-chan coremodel.ReactionEvent { return f.events }
+
+func (f *reactionTypeChat) PutReactionType(_ context.Context, messageID, reactionType string) (int32, error) {
+	f.mu.Lock()
+	f.putTypeCalls = append(f.putTypeCalls, messageID+"|"+reactionType)
+	started, release, err := f.putTypeStarted, f.putTypeRelease, f.putTypeErr
+	f.mu.Unlock()
+	if started != nil {
+		f.putOnce.Do(func() { close(started) })
+		<-release
+	}
+	return 3, err
+}
+
+func (f *reactionTypeChat) DeleteReactionType(_ context.Context, messageID, reactionType string) (int32, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteTypeCalls = append(f.deleteTypeCalls, messageID+"|"+reactionType)
+	return 2, f.deleteTypeErr
+}
+
+func (f *reactionTypeChat) PullReactions(context.Context, string) (coremodel.ReactionBatch, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pullCalls++
+	return f.batch, nil
+}
+
+func (f *reactionTypeChat) typeCalls() (int, int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.putTypeCalls), len(f.deleteTypeCalls), f.pullCalls
+}
+
+// newReactionTypeController 安装已签名会话快照并注入任意键回应 fake；st 可为 nil。
+func newReactionTypeController(t *testing.T, chat *reactionTypeChat, st store.MessageStore, messages ...coremodel.Message) *Controller {
+	t.Helper()
+	c := NewController(ControllerConfig{NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }, Store: st})
+	chat.state = coremodel.Connected
+	if err := c.Restore(context.Background()); err == nil {
+		// Restore 无 Authenticator 时只进入未登录分支；下面直接安装已签名会话快照。
+	}
+	c.mu.Lock()
+	c.client = chat
+	c.accountID = "ou_self"
+	c.generation++
+	c.state.SignedIn = true
+	c.state.Connection = coremodel.Connected
+	c.state.ActiveChatID = "oc_a"
+	rec := c.chatLocked("oc_a")
+	rec.chatID = "oc_a"
+	rec.chatType = coremodel.ChatTypeGroup
+	rec.log = append(rec.log, messages...)
+	c.resolvedNames["ou_peer"] = "张三"
+	c.resolvedNames["ou_self"] = "我"
+	c.rebuildChatLinesLocked(rec, c.accountID)
+	c.state.Transcript = transcriptOf(rec.lines)
+	c.commitLocked()
+	c.startConsumeLocked(chat)
+	c.mu.Unlock()
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func reactionTypeController(t *testing.T, chat *reactionTypeChat, messages ...coremodel.Message) *Controller {
+	t.Helper()
+	return newReactionTypeController(t, chat, nil, messages...)
+}
+
+func containsReactionType(types []string, want string) bool {
+	for _, reactionType := range types {
+		if reactionType == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestReactToMessageWithTogglesByType(t *testing.T) {
+	chat := newReactionTypeChat()
+	c := reactionTypeController(t, chat, knownMessage())
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err != nil {
+		t.Fatal(err)
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 1 || views[0].Type != "THUMBSUP" || views[0].Count != 1 || !views[0].Self ||
+		!reflect.DeepEqual(views[0].UserIDs, []string{"ou_self"}) {
+		t.Fatalf("新增 THUMBSUP 投影 = %#v", views)
+	}
+	if log := c.ChatMessages("oc_a"); !containsReactionType(log[0].SelfReactionTypes, "THUMBSUP") {
+		t.Fatalf("新增后 SelfReactionTypes = %#v", log[0].SelfReactionTypes)
+	}
+	if !strings.Contains(c.State().ActionStatus, "已添加回应") || !strings.Contains(c.State().ActionStatus, "THUMBSUP") {
+		t.Fatalf("新增反馈 = %q", c.State().ActionStatus)
+	}
+	// 重复同键 = 撤销：计数减回、成员移除、本人集合清除。
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err != nil {
+		t.Fatal(err)
+	}
+	views = reactionState(c, "om_a")
+	if len(views) != 1 || views[0].Type != "THUMBSUP" || views[0].Count != 0 || views[0].Self || len(views[0].UserIDs) != 0 {
+		t.Fatalf("撤销 THUMBSUP 投影 = %#v", views)
+	}
+	if log := c.ChatMessages("oc_a"); containsReactionType(log[0].SelfReactionTypes, "THUMBSUP") {
+		t.Fatalf("撤销后 SelfReactionTypes = %#v", log[0].SelfReactionTypes)
+	}
+	if !strings.Contains(c.State().ActionStatus, "已撤销回应") {
+		t.Fatalf("撤销反馈 = %q", c.State().ActionStatus)
+	}
+	put, del, pull := chat.typeCalls()
+	if put != 1 || del != 1 || pull != 0 {
+		t.Fatalf("请求 put/delete/pull = %d/%d/%d", put, del, pull)
+	}
+	if got := chat.putTypeCalls[0] + "|" + chat.deleteTypeCalls[0]; got != "om_a|THUMBSUP|om_a|THUMBSUP" {
+		t.Fatalf("请求键 = %q", got)
+	}
+}
+
+func TestReactToMessageWithOKAndTypeCoexist(t *testing.T) {
+	chat := newReactionTypeChat()
+	msg := knownMessage()
+	msg.SelfReactionTypes = []string{"OK"}
+	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
+		Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}}}}}
+	c := reactionTypeController(t, chat, msg)
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err != nil {
+		t.Fatal(err)
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 2 || views[0].Type != "OK" || views[0].Count != 1 || !views[0].Self ||
+		views[1].Type != "THUMBSUP" || views[1].Count != 1 || !views[1].Self {
+		t.Fatalf("OK 与 THUMBSUP 共存投影 = %#v", views)
+	}
+	if log := c.ChatMessages("oc_a"); !containsReactionType(log[0].SelfReactionTypes, "OK") ||
+		!containsReactionType(log[0].SelfReactionTypes, "THUMBSUP") {
+		t.Fatalf("共存 SelfReactionTypes = %#v", log[0].SelfReactionTypes)
+	}
+	// 撤销 THUMBSUP 不得影响 OK。
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err != nil {
+		t.Fatal(err)
+	}
+	views = reactionState(c, "om_a")
+	if len(views) != 2 || views[0].Type != "OK" || views[0].Count != 1 || !views[0].Self ||
+		views[1].Type != "THUMBSUP" || views[1].Count != 0 || views[1].Self {
+		t.Fatalf("撤销 THUMBSUP 后投影 = %#v", views)
+	}
+	if log := c.ChatMessages("oc_a"); len(log[0].SelfReactionTypes) != 1 || log[0].SelfReactionTypes[0] != "OK" {
+		t.Fatalf("撤销后 SelfReactionTypes = %#v", log[0].SelfReactionTypes)
+	}
+}
+
+func TestReactToMessageWithPersistsTypeKey(t *testing.T) {
+	ctx := context.Background()
+	messageStore := newRecordingStore(t)
+	msg := knownMessage()
+	row, err := messageToStore("ou_self", msg, store.OriginLive, false, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messageStore.Append(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	chat := newReactionTypeChat()
+	c := newReactionTypeController(t, chat, messageStore, msg)
+	if err := c.ReactToMessageWith(ctx, "om_a", "THUMBSUP"); err != nil {
+		t.Fatal(err)
+	}
+	stored, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_a", "om_a")
+	if err != nil || !ok {
+		t.Fatalf("持久化行读取 = ok=%v err=%v", ok, err)
+	}
+	var content storedMessageContent
+	if err := json.Unmarshal([]byte(stored.ContentJSON), &content); err != nil {
+		t.Fatal(err)
+	}
+	if len(content.SelfReactionTypes) != 1 || content.SelfReactionTypes[0] != "THUMBSUP" {
+		t.Fatalf("持久化 SelfReactionTypes = %#v", content.SelfReactionTypes)
+	}
+	if len(content.Reactions) != 1 || len(content.Reactions[0].Reactions) != 1 {
+		t.Fatalf("持久化快照 = %#v", content.Reactions)
+	}
+	reaction := content.Reactions[0].Reactions[0]
+	if reaction.Type != "THUMBSUP" || reaction.Count != 1 || !reflect.DeepEqual(reaction.UserIDs, []string{"ou_self"}) {
+		t.Fatalf("持久化回应条目 = %#v", reaction)
+	}
+}
+
+func TestReactToMessageWithSharesSingleFlightWithOK(t *testing.T) {
+	chat := newReactionTypeChat()
+	chat.putTypeStarted = make(chan struct{})
+	chat.putTypeRelease = make(chan struct{})
+	c := reactionTypeController(t, chat, knownMessage())
+	done := make(chan error, 1)
+	go func() { done <- c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP") }()
+	select {
+	case <-chat.putTypeStarted:
+	case err := <-done:
+		t.Fatalf("新增提前结束: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("新增未进入在途")
+	}
+	// OK 入口与任意键入口共享同一 messageID 单飞键。
+	if err := c.ReactToMessage(context.Background(), "om_a"); err == nil || !strings.Contains(err.Error(), "处理中") {
+		t.Fatalf("OK 入口未共享单飞: %v", err)
+	}
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "CLAP"); err == nil || !strings.Contains(err.Error(), "处理中") {
+		t.Fatalf("任意键入口未共享单飞: %v", err)
+	}
+	chat.mu.Lock()
+	close(chat.putTypeRelease)
+	chat.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	put, del, pull := chat.typeCalls()
+	if put != 1 || del != 0 || pull != 0 {
+		t.Fatalf("单飞期间请求 put/delete/pull = %d/%d/%d", put, del, pull)
+	}
+}
+
+func TestReactToMessageWithGuards(t *testing.T) {
+	chat := newReactionTypeChat()
+	c := reactionTypeController(t, chat, knownMessage())
+	c.mu.Lock()
+	c.state.Connection = coremodel.Disconnected
+	chat.state = coremodel.Disconnected
+	c.mu.Unlock()
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err == nil {
+		t.Fatal("断线允许任意键表态")
+	}
+	c.mu.Lock()
+	c.state.Connection = coremodel.Connected
+	chat.state = coremodel.Connected
+	c.mu.Unlock()
+	if err := c.ReactToMessageWith(context.Background(), "om_missing", "THUMBSUP"); err == nil {
+		t.Fatal("不存在消息允许任意键表态")
+	}
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "  "); err == nil {
+		t.Fatal("空白表情键允许表态")
+	}
+	c2 := reactionTypeController(t, &reactionTypeChat{actionChat: newActionChat()}, knownMessage())
+	c2.mu.Lock()
+	c2.client = newFakeChat()
+	c2.mu.Unlock()
+	if err := c2.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err == nil {
+		t.Fatal("无能力客户端允许任意键表态")
+	}
+	if put, del, pull := chat.typeCalls(); put+del+pull != 0 {
+		t.Fatalf("守卫失败仍发出请求: %d/%d/%d", put, del, pull)
+	}
+}
+
+func TestReactToMessageWithFailureRollsBack(t *testing.T) {
+	chat := newReactionTypeChat()
+	msg := knownMessage()
+	msg.SelfReactionTypes = []string{"THUMBSUP"}
+	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
+		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_self"}}}}}
+	c := reactionTypeController(t, chat, msg)
+	chat.mu.Lock()
+	chat.deleteTypeErr = errors.New("secret-ticket=private")
+	chat.mu.Unlock()
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatalf("失败错误未脱敏: %v", err)
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 1 || !views[0].Self || views[0].Count != 1 || len(views[0].UserIDs) != 1 {
+		t.Fatalf("失败污染本地状态: %#v", c.State().ActiveReactions)
+	}
+	if log := c.ChatMessages("oc_a"); !containsReactionType(log[0].SelfReactionTypes, "THUMBSUP") {
+		t.Fatalf("失败污染 SelfReactionTypes: %#v", log[0].SelfReactionTypes)
+	}
+	if !strings.Contains(c.State().ActionStatus, "失败") {
+		t.Fatalf("失败反馈 = %q", c.State().ActionStatus)
+	}
+}
+
+func TestReactToMessageWithLegacyClientOnlySupportsOK(t *testing.T) {
+	chat := newReactionChat()
+	c := reactionController(t, chat, knownMessage())
+	// 仅 OK 能力（旧接口）客户端拒绝任意键，不发出任何请求。
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err == nil {
+		t.Fatal("仅 OK 能力客户端允许任意键表态")
+	}
+	if put, del, pull, _ := chat.counts(); put+del+pull != 0 {
+		t.Fatalf("能力缺失仍发出请求: %d/%d/%d", put, del, pull)
+	}
+	// OK 键在仅 OK 能力客户端上沿用旧通道（ReactToMessage 薄封装等价）。
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "OK"); err != nil {
+		t.Fatal(err)
+	}
+	if put, _, _, _ := chat.counts(); put != 1 {
+		t.Fatalf("OK 键未走旧通道: put=%d", put)
+	}
+}

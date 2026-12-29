@@ -14,20 +14,35 @@ import (
 
 // PutReaction 新增 OK 回应并返回服务端确认数量。
 func (c *Client) PutReaction(ctx context.Context, messageID string) (int32, error) {
-	return c.putDeleteReaction(ctx, proto.CommandPutReaction, messageID)
+	return c.PutReactionType(ctx, messageID, "OK")
 }
 
 // DeleteReaction 撤销 OK 回应并返回服务端确认数量。
 func (c *Client) DeleteReaction(ctx context.Context, messageID string) (int32, error) {
-	return c.putDeleteReaction(ctx, proto.CommandDeleteReaction, messageID)
+	return c.DeleteReactionType(ctx, messageID, "OK")
 }
 
-func (c *Client) putDeleteReaction(ctx context.Context, command int32, messageID string) (int32, error) {
+// PutReactionType 新增任意表情键回应并返回服务端确认数量；reactionType 为
+// 官方 EMOTION 键（如 OK/THUMBSUP），去空白后不得为空。
+func (c *Client) PutReactionType(ctx context.Context, messageID, reactionType string) (int32, error) {
+	return c.putDeleteReactionType(ctx, proto.CommandPutReaction, messageID, reactionType)
+}
+
+// DeleteReactionType 撤销任意表情键回应并返回服务端确认数量。
+func (c *Client) DeleteReactionType(ctx context.Context, messageID, reactionType string) (int32, error) {
+	return c.putDeleteReactionType(ctx, proto.CommandDeleteReaction, messageID, reactionType)
+}
+
+func (c *Client) putDeleteReactionType(ctx context.Context, command int32, messageID, reactionType string) (int32, error) {
 	messageID = strings.TrimSpace(messageID)
+	reactionType = strings.TrimSpace(reactionType)
 	if messageID == "" {
 		return 0, errors.New("message ID is required")
 	}
-	fields := &pbreactions.DeleteReactionRequest{MessageId: goproto.String(messageID), ReactionType: goproto.String("OK")}
+	if reactionType == "" {
+		return 0, errors.New("reaction type is required")
+	}
+	fields := &pbreactions.DeleteReactionRequest{MessageId: goproto.String(messageID), ReactionType: goproto.String(reactionType)}
 	if command == proto.CommandPutReaction {
 		response := &pbreactions.PutReactionResponse{}
 		_, err := c.gatewayProto(ctx, command, &pbreactions.PutReactionRequest{

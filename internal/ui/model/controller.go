@@ -66,6 +66,20 @@ type ReactionClient interface {
 	ReactionEvents() <-chan coremodel.ReactionEvent
 }
 
+// ReactionTypeClient 是可选的任意表情键回应能力（iter-024 M1，表情键与
+// reaction_type 同命名空间）；feishu.Client 直接满足。仅实现 ReactionClient
+// 的旧客户端只支持 OK 键。
+type ReactionTypeClient interface {
+	PutReactionType(context.Context, string, string) (int32, error)
+	DeleteReactionType(context.Context, string, string) (int32, error)
+	PullReactions(context.Context, string) (coremodel.ReactionBatch, error)
+}
+
+// ReactionPullClient 是回应列表拉取的窄接口；两种回应能力客户端均满足。
+type ReactionPullClient interface {
+	PullReactions(context.Context, string) (coremodel.ReactionBatch, error)
+}
+
 // ForwardClient 是可选逐条转发能力。
 type ForwardClient interface {
 	ForwardMessage(context.Context, string, []string, bool, string) (map[string]string, error)
@@ -3797,6 +3811,29 @@ func hasSelfOKReaction(message coremodel.Message, accountID string) bool {
 	return false
 }
 
+// hasSelfReactionType 判定本人是否已有指定表情键回应：本人状态集合或快照
+// 成员 ID 命中均视为已有（hasSelfOKReaction 的任意键版本）。
+func hasSelfReactionType(message coremodel.Message, accountID, reactionType string) bool {
+	for _, selfType := range message.SelfReactionTypes {
+		if selfType == reactionType {
+			return true
+		}
+	}
+	for _, snapshot := range message.Reactions {
+		for _, reaction := range snapshot.Reactions {
+			if reaction.Type != reactionType {
+				continue
+			}
+			for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+				if accountID != "" && id == accountID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func copyReactions(input []coremodel.MessageReaction) []coremodel.MessageReaction {
 	output := make([]coremodel.MessageReaction, len(input))
 	for i, snapshot := range input {
@@ -3880,12 +3917,24 @@ func (c *Controller) setActionStatus(status string) {
 	c.changed()
 }
 
-// ReactToMessage 根据本人 OK 状态新增或撤销；未知状态先拉取，整条动作共享单飞。
+// ReactToMessage 根据本人 OK 状态新增或撤销；ReactToMessageWith 的 OK 薄封装。
 func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error {
+	return c.ReactToMessageWith(ctx, messageID, "OK")
+}
+
+// ReactToMessageWith 根据本人对该表情键的状态新增或撤销；未知状态先拉取，
+// 同一 messageID 与 OK 切换共享单飞。仅实现旧 OK 接口（ReactionClient）的
+// 客户端只支持 OK 键并沿用旧通道。
+func (c *Controller) ReactToMessageWith(ctx context.Context, messageID, reactionType string) error {
 	messageID = strings.TrimSpace(messageID)
+	reactionType = strings.TrimSpace(reactionType)
+	if reactionType == "" {
+		return errors.New("回应类型不能为空")
+	}
 	c.mu.Lock()
 	client := c.client
-	reactionClient, capable := client.(ReactionClient)
+	typeClient, typeCapable := client.(ReactionTypeClient)
+	legacyClient, legacyCapable := client.(ReactionClient)
 	rec, index, message, found := c.lookupActionMessageLocked(messageID)
 	accountID, generation := c.accountID, c.generation
 	connected := client != nil && client.State() == coremodel.Connected
@@ -3893,9 +3942,13 @@ func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error
 		c.mu.Unlock()
 		return errors.New("消息不存在，无法表态")
 	}
-	if !capable || !connected {
+	if (!typeCapable && !legacyCapable) || !connected {
 		c.mu.Unlock()
 		return errors.New("连接不可用或当前客户端不支持表态")
+	}
+	if !typeCapable && reactionType != "OK" {
+		c.mu.Unlock()
+		return errors.New("当前客户端不支持该表情回应")
 	}
 	if c.reactionBusy[messageID] {
 		c.mu.Unlock()
@@ -3915,8 +3968,14 @@ func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error
 		c.mu.Unlock()
 		c.changed()
 	}()
+	var pullClient ReactionPullClient
+	if typeCapable {
+		pullClient = typeClient
+	} else {
+		pullClient = legacyClient
+	}
 	if !message.ReactionsKnown {
-		if err := c.pullAndApplyReactions(ctx, reactionClient, client, accountID, generation, rec.chatID, messageID); err != nil {
+		if err := c.pullAndApplyReactions(ctx, pullClient, client, accountID, generation, rec.chatID, messageID); err != nil {
 			return err
 		}
 	}
@@ -3930,13 +3989,20 @@ func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error
 	if !found {
 		return errors.New("消息不存在，无法表态")
 	}
-	self := hasSelfOKReaction(message, accountID)
+	self := hasSelfReactionType(message, accountID, reactionType)
 	var count int32
 	var err error
-	if self {
-		count, err = reactionClient.DeleteReaction(ctx, messageID)
+	if !typeCapable {
+		// 仅旧 OK 接口可用时沿用旧通道（此处 reactionType 必为 OK，见守卫）。
+		if self {
+			count, err = legacyClient.DeleteReaction(ctx, messageID)
+		} else {
+			count, err = legacyClient.PutReaction(ctx, messageID)
+		}
+	} else if self {
+		count, err = typeClient.DeleteReactionType(ctx, messageID, reactionType)
 	} else {
-		count, err = reactionClient.PutReaction(ctx, messageID)
+		count, err = typeClient.PutReactionType(ctx, messageID, reactionType)
 	}
 	if err != nil {
 		c.logger.Warn("回应动作失败", "error", logging.RedactText(err.Error()))
@@ -3971,7 +4037,7 @@ func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error
 	foundReaction := false
 	for i := range snapshot.Reactions {
 		reaction := &snapshot.Reactions[i]
-		if reaction.Type != "OK" {
+		if reaction.Type != reactionType {
 			continue
 		}
 		foundReaction = true
@@ -3994,16 +4060,16 @@ func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error
 		reaction.NanoUpdateTime = version
 	}
 	if !foundReaction && !self {
-		snapshot.Reactions = append(snapshot.Reactions, coremodel.Reaction{Type: "OK", Count: 1, UserIDs: []string{accountID}, NanoUpdateTime: version})
+		snapshot.Reactions = append(snapshot.Reactions, coremodel.Reaction{Type: reactionType, Count: 1, UserIDs: []string{accountID}, NanoUpdateTime: version})
 	}
 	selfTypes := make([]string, 0, len(message.SelfReactionTypes)+1)
-	for _, reactionType := range message.SelfReactionTypes {
-		if reactionType != "OK" {
-			selfTypes = append(selfTypes, reactionType)
+	for _, selfReactionType := range message.SelfReactionTypes {
+		if selfReactionType != reactionType {
+			selfTypes = append(selfTypes, selfReactionType)
 		}
 	}
 	if !self {
-		selfTypes = append(selfTypes, "OK")
+		selfTypes = append(selfTypes, reactionType)
 	}
 	if err := c.persistReactionSnapshot(c.ctx, accountID, rec.chatID, messageID, snapshots, selfTypes); err != nil {
 		c.mu.Unlock()
@@ -4012,9 +4078,9 @@ func (c *Controller) ReactToMessage(ctx context.Context, messageID string) error
 		return errors.New("回应状态保存失败，请重试")
 	}
 	c.applyReactionSnapshotLocked(rec, index, snapshots, selfTypes)
-	c.state.ActionStatus = "已撤销回应"
+	c.state.ActionStatus = "已撤销回应 " + reactionType
 	if !self {
-		c.state.ActionStatus = "已添加回应"
+		c.state.ActionStatus = "已添加回应 " + reactionType
 	}
 	c.mu.Unlock()
 	c.changed()
@@ -4061,7 +4127,7 @@ func (c *Controller) RefreshReactions(ctx context.Context, messageID string) err
 	return nil
 }
 
-func (c *Controller) pullAndApplyReactions(ctx context.Context, reactionClient ReactionClient, client Client, accountID string, generation uint64, chatID, messageID string) error {
+func (c *Controller) pullAndApplyReactions(ctx context.Context, reactionClient ReactionPullClient, client Client, accountID string, generation uint64, chatID, messageID string) error {
 	batch, err := reactionClient.PullReactions(ctx, messageID)
 	if err != nil {
 		c.logger.Warn("拉取回应失败", "error", logging.RedactText(err.Error()))
