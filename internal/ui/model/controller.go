@@ -395,6 +395,9 @@ type Controller struct {
 	// 切入会话恢复其草稿，发送成功清空该会话草稿。仅内存（store schema
 	// 禁改，跨重启草稿持久化留待 schema 变更时一并设计）。
 	drafts map[string]string
+	// replies 是 per-chat 引用回复条（2026-12-29 用户指令，与草稿同一
+	// 模式）：引用/取消/发送只作用于活动会话，切换时随会话收起与恢复。
+	replies map[string]*ReplyReference
 	// profileGen 记录每个用户资料最近一次经 cmd 46 拉取的 generation。
 	// hydrate 预填的缓存资料未含 alias/another_name 等显示名字段，连接后
 	// 每代对单聊对端补拉一次 cmd 46 以按官方优先级刷新会话名（iter-023）。
@@ -434,6 +437,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		urlPreviewAttempts:      map[string]struct{}{},
 		urlPreviewInFlight:      map[string]bool{},
 		drafts:                  map[string]string{},
+		replies:                 map[string]*ReplyReference{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
 	// 禁止静默取一，AGENTS.md 第 19 条）。真实报文两者必并存（proto2 双
@@ -791,6 +795,7 @@ func (c *Controller) resetChatsLocked() {
 	c.profileGen = map[string]uint64{}
 	c.stateRefreshGen = map[string]uint64{}
 	c.drafts = map[string]string{}
+	c.replies = map[string]*ReplyReference{}
 	c.urlPreviewAttempts = map[string]struct{}{}
 	c.urlPreviewInFlight = map[string]bool{}
 	c.state.FlagCount = 0
@@ -2876,11 +2881,13 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	rec.chatType = coremodel.ChatTypeP2P
 	client, accountID, generation := c.client, c.accountID, c.generation
 	c.scheduleChatResolveLocked(chatID, client, accountID, generation)
-	// 草稿跟随会话（与 SelectChat 同规则）。
+	// 草稿与引用条跟随会话（与 SelectChat 同规则）。
 	if prev := c.state.ActiveChatID; prev != "" {
 		c.drafts[prev] = c.state.Draft
+		c.replies[prev] = c.state.ActiveReply
 	}
 	c.state.Draft = c.drafts[chatID]
+	c.state.ActiveReply = c.replies[chatID]
 	c.state.ActiveChatID = chatID
 	c.state.Transcript = transcriptOf(rec.lines)
 	c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
@@ -2932,12 +2939,15 @@ func (c *Controller) SelectChat(chatID string) error {
 			hasLast = true
 		}
 	}
-	// 草稿跟随会话（官方 handleUpdatePostDraft 以 chatId 为键）：切出会话
-	// 收起当前草稿，切入会话恢复其草稿（无则空），互不串扰。
+	// 草稿与引用条跟随会话（官方 handleUpdatePostDraft 以 chatId 为键）：
+	// 切出会话收起当前草稿/引用，切入会话恢复其草稿/引用（无则空），互不
+	// 串扰。
 	if prev := c.state.ActiveChatID; prev != "" {
 		c.drafts[prev] = c.state.Draft
+		c.replies[prev] = c.state.ActiveReply
 	}
 	c.state.Draft = c.drafts[chatID]
+	c.state.ActiveReply = c.replies[chatID]
 	c.state.ActiveChatID = chatID
 	if c.store != nil {
 		c.state.CanLoadEarlier = ok && rec.hasEarlier
@@ -3741,6 +3751,7 @@ func (c *Controller) Send(ctx context.Context) error {
 	delete(c.drafts, chatID)
 	if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
 		c.state.ActiveReply = nil
+		delete(c.replies, chatID)
 	}
 	c.state.Busy = false
 	c.state.Status = "Message sent."
@@ -4342,15 +4353,23 @@ func (c *Controller) BeginReply(messageID string) error {
 		text = text[:120]
 	}
 	c.state.ActiveReply = &ReplyReference{MessageID: messageID, SenderName: name, Text: string(text), ThreadID: message.ThreadID}
+	c.replies[rec.chatID] = c.state.ActiveReply
 	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()
 	return nil
 }
 
-// CancelReply 清空 composer 引用态。
+// CancelReply 清空 composer 引用态（仅活动会话；其它会话的引用不受影响）。
 func (c *Controller) CancelReply() {
-	c.update(func(state *State) { state.ActiveReply = nil })
+	c.mu.Lock()
+	c.state.ActiveReply = nil
+	if chatID := c.state.ActiveChatID; chatID != "" {
+		delete(c.replies, chatID)
+	}
+	c.commitLocked()
+	c.mu.Unlock()
+	c.changed()
 }
 
 // ForwardMessage 转发到已登记会话；失败不创建任何目标消息。
