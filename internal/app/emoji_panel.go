@@ -27,7 +27,16 @@ func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
 		// 右对齐于 composer 右缘（官方表情面板在输入框右上方，非居中）：
 		// 显式 Absolute 右缘=消息区右缘-16，底边=composer 顶-8。
 		panel := ui.Column(c).Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
-			Label("表情选择器").Absolute().Right(ComposerInset).Bottom(ComposerHeight + 8)
+			Label("表情选择器")
+		if a.emojiAnchor.Valid() {
+			// 锚定整个 composer 容器（含回复区），面板底边位于其顶边上方
+			// 8 DIP；回复态随 82 DIP 容器上移，不遮挡回复条。
+			panel.AttachTo(a.emojiAnchor, ui.AnchorTopEnd, ui.AnchorBottomEnd).MarginBottom(8)
+		} else {
+			// 独立渲染测试无 composer 容器时，保留以窗口底边为基准的
+			// 46/82 DIP 锚点；生产路径始终使用实际容器 AttachTo。
+			panel.Absolute().Right(ComposerInset).Bottom(composerReplyHeight(state.activeReply != nil) + 8)
+		}
 		panel.Children(func() {
 			ui.Text(c, "选择表情").FontSize(FontAux).TextColor(pal(c).TextMuted)
 			// 全量表情可滚动（官方全量表情集，不限前 48）：ui.List 按行显示

@@ -283,12 +283,12 @@ func TestMessageActionsComposerReplyFailureAndQuoteCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !tester.HasText("引用 测试用户: 被引用消息") {
-		t.Fatalf("composer 缺少引用摘要: %v", tester.Texts())
+	if !tester.HasText("回复 测试用户: 被引用消息") {
+		t.Fatalf("composer 缺少回复摘要: %v", tester.Texts())
 	}
 	inputAfter, _ := tester.Find("消息输入框")
-	if inputBefore.Y != inputAfter.Y {
-		t.Fatalf("进入引用态不应改变 composer 几何: 前=%+v 后=%+v", inputBefore, inputAfter)
+	if inputBefore.Y != inputAfter.Y || inputAfter.H != ComposerBaseHeight-2*ComposerBorderSize {
+		t.Fatalf("底部锚定 composer 进入回复态时输入框应保持原位与 44 DIP 内容盒: 前=%+v 后=%+v", inputBefore, inputAfter)
 	}
 	_ = a.Controller().SetDraft("保留草稿")
 	tester.Frame()
@@ -304,15 +304,15 @@ func TestMessageActionsComposerReplyFailureAndQuoteCard(t *testing.T) {
 	if !tester.HasText("发送失败，请重试") {
 		t.Fatalf("动作状态应可见: %v", tester.Texts())
 	}
-	if err := tester.Click("取消引用"); err != nil {
+	if err := tester.Click("取消回复"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
 	if a.Controller().State().ActiveReply != nil {
-		t.Fatal("取消引用后引用态应清空")
+		t.Fatal("取消回复后回复态应清空")
 	}
 	if got, _ := tester.Find("消息输入框"); got.Y-inputBefore.Y < -1 || got.Y-inputBefore.Y > 1 {
-		t.Fatalf("取消引用不应改变 composer 几何: 前=%+v 后=%+v", inputBefore, got)
+		t.Fatalf("取消回复不应改变 composer 几何: 前=%+v 后=%+v", inputBefore, got)
 	}
 
 	messages := []coremodel.Message{{ID: "parent", SenderID: "ou_me", Text: "缓存父消息"}, {ID: "child", ParentID: "parent", SenderID: "ou_a", SenderName: "张三", Text: "缓存回复"}}

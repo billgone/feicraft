@@ -10,8 +10,9 @@ import (
 // 对齐官方形态：发送钮为无底描边纸飞机箭头（触区 28×28，无圆底无填充，
 // 空草稿图标灰 SendIdle、有内容图标品牌蓝 Accent——色变在图标不在底色，
 // AC-13）；右侧补 `│+∨` 下拉组占位（1px HoverLine 分隔 + ∨ 置灰不接线，
-// C-1）；截图图标右下 8px 小∨角标（组合渲染，仅视觉，C-3）。圆角 10、
-// 背景 BgComposer、高 56、距详情区边缘内缩 16；占位"发送给 <会话名>"；
+// C-1）；截图图标右下 8px 小∨角标（组合渲染，仅视觉，C-3）。iter-025
+// 校准为圆角 8、1px #353535 边框、背景 BgComposer、基础高 46；回复态由
+// reply_composer.go 增加 36 DIP 回复区，总高 82；占位"发送给 <会话名>"；
 // 回车发送沿用现有控制器发送链路。T-B 起颜色经 pal(c) 按生效主题取令牌。
 // composer 逐图标接线（C-4）为非目标：除发送钮外全部置灰占位。
 
@@ -48,68 +49,70 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 	}
 	draft := state.draft
 	sendable := !state.busy && state.connected && state.hasChat && strings.TrimSpace(draft) != ""
-	a.emojiAnchor = ui.Column(c).FillWidth().Shrink(0).Padding(ComposerInset)
-	a.emojiAnchor.Children(func() {
-		// 引用与动作反馈均使用固定高度槽位，进入/取消不改变消息区高度。
-		ui.Row(c).Height(replySlotHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
+	replying := state.activeReply != nil
+	a.emojiAnchor = ui.Column(c).FillWidth().Shrink(0).PaddingRight(ComposerInset).PaddingLeft(ComposerInset).Label("composer区域").Key("composer-emoji-anchor")
+	ui.Column(c).FillWidth().Shrink(0).PaddingTop(ComposerInset).PaddingBottom(ComposerInset).Children(func() {
+		a.emojiAnchor.Children(func() {
 			if reply := state.activeReply; reply != nil {
-				ui.Text(c, "引用 "+reply.SenderName+": "+reply.Text).FontSize(FontAux).TextColor(pal(c).TextMuted).Grow(1).SingleLine()
-				if ui.Button(c, "取消引用").Height(22).Clicked() {
+				a.viewReplyBar(c, reply)
+			}
+			ui.Row(c).Height(ComposerBaseHeight).FillWidth().Radius(RadiusComposer).
+				Border(ComposerBorderSize, tokenColor(ComposerBorderDark)).Background(pal(c).BgComposer).
+				PaddingX(10).Gap(4).AlignItems(ui.Center).Label("消息输入区").Shrink(0).Children(func() {
+				input := ui.TextInputBase(c, &draft).Bind(&a.composerInputRef).Label("消息输入框").Grow(1).FillHeight().Placeholder(placeholder).
+					TextColor(ui.Transparent) // 文本透明：由富文本显示层渲染（表情图+文本混排）
+				if replying && input.Shortcut(0, ui.KeyEscape) {
 					a.cancelReplyNow()
 				}
-			}
-		})
-		ui.Row(c).Height(ComposerHeight).FillWidth().Radius(RadiusComposer).Background(pal(c).BgComposer).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
-			input := ui.TextInputBase(c, &draft).Label("消息输入框").Grow(1).Placeholder(placeholder).
-				TextColor(ui.Transparent) // 文本透明：由富文本显示层渲染（表情图+文本混排）
-			// 富文本显示层（iter-023）：把 draft 按 [xxx] 拆分显示文本+表情图，
-			// IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
-			// PaddingX 与行 PaddingX 对齐（真实输入文本从行内容区起）；显示层
-			// 内部垂直居中（vendor layoutInput 把单行输入文本在其盒内居中，
-			// editor_layout.go）——二者缺失会让光标/选区落在可见文本下一行
-			// 偏右（用户截图实证）。
-			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
-				renderComposerInput(c, draft)
-			})
-			if input.Changed() {
-				_ = a.controller.SetDraft(draft)
-			}
-			if input.Submitted() {
-				a.sendNow()
-			}
-			for _, item := range composerIcons {
-				if item.badge {
-					composerIconBadgeButton(c, item.name, item.icon)
-					continue
+				// 富文本显示层（iter-023）：把 draft 按 [xxx] 拆分显示文本+表情图，
+				// IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
+				// PaddingX 与行 PaddingX 对齐（真实输入文本从行内容区起）；显示层
+				// 内部垂直居中（vendor layoutInput 把单行输入文本在其盒内居中，
+				// editor_layout.go）——二者缺失会让光标/选区落在可见文本下一行
+				// 偏右（用户截图实证）。
+				ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
+					renderComposerInput(c, draft)
+				})
+				if input.Changed() {
+					_ = a.controller.SetDraft(draft)
 				}
-				if item.name == "表情" {
-					// 表情按钮接线（iter-023）：点击弹出表情选择器面板。
-					emojiBtn := ui.ButtonBase(c).Size(28, 28).Label("表情").Radius(6).Center().Shrink(0)
-					// 常态透明，hover 才显示 HoverFill；误把 HoverFill 当 base
-					// 会让按钮永久涂灰（既有截图角标像素测试据此暴露）。
-					applyHoverBackground(c, emojiBtn, ui.Transparent, true)
-					emojiBtn.Children(func() { ui.Icon(c, item.icon).FontSize(18).TextColor(pal(c).TextSecondary) })
-					if emojiBtn.Clicked() {
-						a.emojiPanelOpen = !a.emojiPanelOpen
-						c.Invalidate()
+				if input.Submitted() {
+					a.sendNow()
+				}
+				for _, item := range composerIcons {
+					if item.badge {
+						composerIconBadgeButton(c, item.name, item.icon)
+						continue
 					}
-					continue
+					if item.name == "表情" {
+						// 表情按钮接线（iter-023）：点击弹出表情选择器面板。
+						emojiBtn := ui.ButtonBase(c).Size(28, 28).Label("表情").Radius(6).Center().Shrink(0)
+						// 常态透明，hover 才显示 HoverFill；误把 HoverFill 当 base
+						// 会让按钮永久涂灰（既有截图角标像素测试据此暴露）。
+						applyHoverBackground(c, emojiBtn, ui.Transparent, true)
+						emojiBtn.Children(func() { ui.Icon(c, item.icon).FontSize(18).TextColor(pal(c).TextSecondary) })
+						if emojiBtn.Clicked() {
+							a.emojiPanelOpen = !a.emojiPanelOpen
+							c.Invalidate()
+						}
+						continue
+					}
+					composerIconButton(c, item.name, item.icon)
 				}
-				composerIconButton(c, item.name, item.icon)
-			}
-			// 发送钮（iter-009 C-2）：无底描边箭头，触区 28×28；色变在
-			// 图标 TextColor 不在底色；Disabled(!sendable) 语义保留。
-			send := ui.ButtonBase(c).Size(28, 28).Label("发送").Center().Shrink(0).Disabled(!sendable)
-			applyHoverBackground(c, send, ui.Transparent, sendable)
-			send.Children(func() { ui.Icon(c, IconSend).FontSize(18).TextColor(composerSendIconColor(pal(c), state.draft)) })
-			if send.Clicked() {
-				a.sendNow()
-			}
-			// 发送钮右侧 `│+∨` 下拉组占位（iter-009 C-1）：1px 中性分隔
-			// （HoverLine）+ ∨ 置灰占位，不接线（禁用故点击不可能发生）。
-			ui.Box(c).Size(1, 16).Background(pal(c).HoverLine).Shrink(0)
-			drop := ui.ButtonBase(c).Size(24, 24).Label("发送下拉").Radius(6).Center().Shrink(0).Disabled(true).Opacity(0.45)
-			drop.Children(func() { ui.Icon(c, IconChevronDown).FontSize(14).TextColor(pal(c).TextSecondary) })
+				// 发送钮（iter-009 C-2）：无底描边箭头，触区 28×28；色变在
+				// 图标 TextColor 不在底色；Disabled(!sendable) 语义保留。
+				send := ui.ButtonBase(c).Size(28, 28).Label("发送").Center().Shrink(0).Disabled(!sendable)
+				applyHoverBackground(c, send, ui.Transparent, sendable)
+				send.Children(func() { ui.Icon(c, IconSend).FontSize(18).TextColor(composerSendIconColor(pal(c), state.draft)) })
+				if send.Clicked() {
+					a.sendNow()
+				}
+				// 发送钮右侧 `│+∨` 下拉组占位（iter-009 C-1）：1px 中性分隔
+				// （HoverLine）+ ∨ 置灰占位，不接线（禁用故点击不可能发生）。
+				ui.Box(c).Size(1, 16).Background(pal(c).HoverLine).Shrink(0)
+				drop := ui.ButtonBase(c).Size(24, 24).Label("发送下拉").Radius(6).Center().Shrink(0).Disabled(true).Opacity(0.45)
+				drop.Children(func() { ui.Icon(c, IconChevronDown).FontSize(14).TextColor(pal(c).TextSecondary) })
+			})
 		})
 		ui.Row(c).Height(actionStatusHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
 			if status := a.actionStatusText(state); status != "" {
