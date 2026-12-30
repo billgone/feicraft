@@ -103,9 +103,25 @@ type SendTextWithOptionsClient interface {
 	SendTextWithOptions(context.Context, string, string, feishu.SendTextOptions) (string, error)
 }
 
+// ThreadForwardClient 是可选的详情页合并转发能力；单消息 ForwardClient 行为不变。
+type ThreadForwardClient interface {
+	ForwardMessages(context.Context, []string, []string, bool, string) (map[string]string, error)
+}
+
+// RepliesClient 是可选的 cmd 2016 详情回复拉取能力。
+type RepliesClient interface {
+	GetReplies(context.Context, string) ([]coremodel.Message, error)
+}
+
+// ThreadCountClient 是可选的 cmd 6 threads 回复计数推送能力。
+type ThreadCountClient interface {
+	ThreadCountUpdates() <-chan proto.ThreadCountUpdate
+}
+
 // ReplyReference 是 composer 的引用摘要。
 type ReplyReference struct {
 	MessageID  string
+	RootID     string
 	SenderName string
 	Text       string
 	ThreadID   string
@@ -196,6 +212,8 @@ type State struct {
 	ActionStatus    string
 	ActionBusy      map[string]bool
 	ActiveReply     *ReplyReference
+	// ActiveReplyDrafts 按消息 ID 标记存在非空回复草稿，供工具条 badge。
+	ActiveReplyDrafts map[string]bool
 	// ActiveThread 是右侧回复详情页快照（iter-025）；nil 表示未打开。
 	ActiveThread *ThreadDetailState
 }
@@ -434,6 +452,10 @@ type Controller struct {
 	// 切入会话恢复其草稿，发送成功清空该会话草稿。仅内存（store schema
 	// 禁改，跨重启草稿持久化留待 schema 变更时一并设计）。
 	drafts map[string]string
+	// replyDrafts/threadDrafts 分别按 chatID/messageID 与 chatID/rootID 隔离，
+	// 不写入 store schema；重启后的持久化沿用主草稿的内存边界。
+	replyDrafts  map[string]string
+	threadDrafts map[string]string
 	// replies 是 per-chat 引用回复条（2026-12-29 用户指令，与草稿同一
 	// 模式）：引用/取消/发送只作用于活动会话，切换时随会话收起与恢复。
 	replies map[string]*ReplyReference
@@ -456,7 +478,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
 		state: State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected,
-			ActiveReactions: map[string][]ReactionView{}, ActionBusy: map[string]bool{}},
+			ActiveReactions: map[string][]ReactionView{}, ActionBusy: map[string]bool{}, ActiveReplyDrafts: map[string]bool{}},
 		chats:                   map[string]*chatRecord{},
 		resolvedNames:           map[string]string{},
 		resolvedProfiles:        map[string]feishu.Profile{},
@@ -476,6 +498,8 @@ func NewController(cfg ControllerConfig) *Controller {
 		urlPreviewAttempts:      map[string]struct{}{},
 		urlPreviewInFlight:      map[string]bool{},
 		drafts:                  map[string]string{},
+		replyDrafts:             map[string]string{},
+		threadDrafts:            map[string]string{},
 		replies:                 map[string]*ReplyReference{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
@@ -544,13 +568,28 @@ func cloneActionState(state State) State {
 		}
 		state.ActiveReactions[id] = copied
 	}
-	state.ActionBusy = make(map[string]bool, len(state.ActionBusy))
-	for key, busy := range state.ActionBusy {
+	sourceActionBusy := state.ActionBusy
+	state.ActionBusy = make(map[string]bool, len(sourceActionBusy))
+	for key, busy := range sourceActionBusy {
 		state.ActionBusy[key] = busy
 	}
 	if state.ActiveReply != nil {
 		reply := *state.ActiveReply
 		state.ActiveReply = &reply
+	}
+	sourceReplyDrafts := state.ActiveReplyDrafts
+	state.ActiveReplyDrafts = make(map[string]bool, len(sourceReplyDrafts))
+	for id, present := range sourceReplyDrafts {
+		state.ActiveReplyDrafts[id] = present
+	}
+	if state.ActiveThread != nil {
+		thread := *state.ActiveThread
+		if thread.Root != nil {
+			root := *thread.Root
+			thread.Root = &root
+		}
+		thread.Replies = append([]coremodel.Message(nil), thread.Replies...)
+		state.ActiveThread = &thread
 	}
 	return state
 }
@@ -618,6 +657,17 @@ func (c *Controller) commitLocked() {
 		c.state.ActivePeerReadKnown = false
 	}
 	c.state.ActiveReactions = map[string][]ReactionView{}
+	c.state.ActiveReplyDrafts = map[string]bool{}
+	for key, text := range c.replyDrafts {
+		if text == "" {
+			continue
+		}
+		chatID, messageID, ok := strings.Cut(key, "/")
+		if ok && chatID == c.state.ActiveChatID && messageID != "" {
+			c.state.ActiveReplyDrafts[messageID] = true
+		}
+	}
+	c.syncActiveThreadLocked()
 	if rec, ok := c.chats[c.state.ActiveChatID]; ok {
 		for _, message := range rec.log {
 			c.state.ActiveReactions[message.ID] = c.reactionViewsLocked(message)
@@ -824,6 +874,8 @@ func (c *Controller) resetChatsLocked() {
 	c.state.ActiveReactions = map[string][]ReactionView{}
 	c.state.ActionBusy = map[string]bool{}
 	c.state.ActiveReply = nil
+	c.state.ActiveThread = nil
+	c.state.ActiveReplyDrafts = map[string]bool{}
 	c.selfReactionVersions = map[string]int64{}
 	c.reactionBusy = map[string]bool{}
 	c.forwardBusy = map[string]bool{}
@@ -834,6 +886,8 @@ func (c *Controller) resetChatsLocked() {
 	c.profileGen = map[string]uint64{}
 	c.stateRefreshGen = map[string]uint64{}
 	c.drafts = map[string]string{}
+	c.replyDrafts = map[string]string{}
+	c.threadDrafts = map[string]string{}
 	c.replies = map[string]*ReplyReference{}
 	c.urlPreviewAttempts = map[string]struct{}{}
 	c.urlPreviewInFlight = map[string]bool{}
@@ -943,21 +997,99 @@ func earliestPosition(messages []coremodel.Message) int32 {
 	return earliest
 }
 
+// replyPreviewText 派生回复条摘要：卡片优先标题/正文摘要，文本按既有
+// mention 显示名展开；保留完整文本，单行省略由 UI 按可用宽度处理。
+func replyPreviewText(message coremodel.Message) string {
+	text := strings.TrimSpace(message.Text)
+	if message.Kind == coremodel.MessageKindCard {
+		text = strings.TrimSpace(message.CardSummary)
+		if text == "" && message.Card != nil {
+			for _, segment := range message.Card.Body {
+				if segment.Text = strings.TrimSpace(segment.Text); segment.Text != "" {
+					text = segment.Text
+					break
+				}
+			}
+		}
+		if text == "" {
+			text = strings.TrimSpace(message.Text)
+		}
+	}
+	for _, mention := range message.Mentions {
+		name := strings.TrimSpace(mention.Text)
+		if name == "" {
+			continue
+		}
+		displayName := "@" + strings.TrimPrefix(name, "@")
+		text = strings.ReplaceAll(text, name, displayName)
+	}
+	return strings.TrimSpace(text)
+}
+
+// mergeMessageMetadata 合并同 ID 快照：仅在 ReplyCountKnown 时采纳计数，
+// 显式零可清旧值；V1/不完整实体不覆盖已有富信息。
+func mergeMessageMetadata(local, incoming coremodel.Message) coremodel.Message {
+	merged := incoming
+	if !incoming.ReplyCountKnown {
+		merged.ReplyCount = local.ReplyCount
+		merged.ReplyCountKnown = local.ReplyCountKnown
+	}
+	if merged.ChatType == coremodel.ChatTypeUnknown {
+		merged.ChatType = local.ChatType
+		if local.Card != nil {
+			merged.Kind = local.Kind
+			merged.CardSummary = local.CardSummary
+			if merged.Text == "" || merged.Text == legacyCardPlaceholderText {
+				merged.Text = local.Text
+			}
+		}
+	}
+	if merged.Kind == "" {
+		merged.Kind = local.Kind
+	}
+	if merged.Card == nil {
+		merged.Card = local.Card
+	}
+	if merged.CardSummary == "" {
+		merged.CardSummary = local.CardSummary
+	}
+	if merged.Text == "" {
+		merged.Text = local.Text
+	}
+	if merged.SenderName == "" {
+		merged.SenderName = local.SenderName
+	}
+	if merged.SenderAvatar == "" {
+		merged.SenderAvatar = local.SenderAvatar
+	}
+	if merged.RootID == "" {
+		merged.RootID = local.RootID
+	}
+	if merged.ParentID == "" {
+		merged.ParentID = local.ParentID
+	}
+	if merged.ThreadID == "" {
+		merged.ThreadID = local.ThreadID
+	}
+	return merged
+}
+
 // mergeMessages 合并去重并按 (position, message_id) 稳定排序；limit>0 时
 // 只保留最新 limit 条，limit<=0 表示不裁剪（用于加载更早的窗口增长）。
 func mergeMessages(limit int, batches ...[]coremodel.Message) []coremodel.Message {
 	merged := make([]coremodel.Message, 0)
-	seen := make(map[string]struct{})
+	indices := make(map[string]int)
 	for _, batch := range batches {
 		for _, message := range batch {
 			key := message.ID
 			if key == "" {
 				key = fmt.Sprintf("position:%d", message.Position)
 			}
-			if _, ok := seen[key]; ok {
+			if index, ok := indices[key]; ok {
+				merged[index] = mergeMessageMetadata(merged[index], message)
 				continue
 			}
-			seen[key] = struct{}{}
+			indices[key] = len(merged)
 			merged = append(merged, message)
 		}
 	}
@@ -2481,14 +2613,15 @@ func (c *Controller) resolveP2PPeerNames(client Client, accountID string, genera
 	}
 }
 
-// applyMessageStateUpdate 处理同 ID 重复推送携带的状态变更（撤回/修改）：
-// 去重路径原实现直接丢弃，导致服务端撤回事件不回写本地行。只接受
-// DELETED/MODIFIED 状态，合并后刷新内存行、转录、预览并落库。
+// applyMessageStateUpdate 处理同 ID 重复推送携带的状态变更（撤回/修改）与
+// ReplyCount 元数据：去重路径不能丢弃这些更新，合并后刷新内存、详情快照、
+// 转录和预览并落库。普通消息插入仍走 consume 的新增分支。
 func (c *Controller) applyMessageStateUpdate(client Client, accountID string, generation uint64, incoming coremodel.Message) {
-	if incoming.ID == "" || incoming.ChatID == "" || incoming.Status == coremodel.MessageStatusUnknown {
+	if incoming.ID == "" || incoming.ChatID == "" {
 		return
 	}
-	if incoming.Status != coremodel.MessageStatusDeleted && incoming.Status != coremodel.MessageStatusModified {
+	stateChange := incoming.Status == coremodel.MessageStatusDeleted || incoming.Status == coremodel.MessageStatusModified
+	if !stateChange && !incoming.ReplyCountKnown {
 		return
 	}
 	c.mu.Lock()
@@ -2513,12 +2646,24 @@ func (c *Controller) applyMessageStateUpdate(client Client, accountID string, ge
 		return
 	}
 	local := rec.log[idx]
-	if local.Status == incoming.Status && (incoming.Status != coremodel.MessageStatusModified ||
-		(incoming.Text == "" || incoming.Text == local.Text)) {
+	var merged coremodel.Message
+	if stateChange {
+		merged = c.mergeMentionBackfillMessage(local, incoming)
+	} else {
+		// 普通同 ID 推送在此仅携带计数元数据，其余字段全部保留本地快照。
+		merged = local
+		if incoming.ReplyCountKnown {
+			merged.ReplyCount = incoming.ReplyCount
+			merged.ReplyCountKnown = true
+		}
+		merged.Status = local.Status
+	}
+	statusChanged := local.Status != incoming.Status
+	modifiedText := incoming.Status == coremodel.MessageStatusModified && incoming.Text != "" && incoming.Text != local.Text
+	if !statusChanged && !modifiedText && merged.ReplyCount == local.ReplyCount && merged.ReplyCountKnown == local.ReplyCountKnown {
 		c.mu.Unlock()
 		return
 	}
-	merged := c.mergeMentionBackfillMessage(local, incoming)
 	if incoming.Status == coremodel.MessageStatusModified && incoming.Text == "" {
 		merged.Text = local.Text
 		merged.Mentions = local.Mentions
@@ -2642,6 +2787,8 @@ func (c *Controller) refreshChatMessageStates(client Client, accountID string, g
 		local := rec.log[i]
 		merged := c.mergeMentionBackfillMessage(local, server)
 		if merged.Status == local.Status && merged.Text == local.Text &&
+			merged.ReplyCount == local.ReplyCount &&
+			merged.ReplyCountKnown == local.ReplyCountKnown &&
 			len(merged.Mentions) == len(local.Mentions) &&
 			urlPreviewsEqual(merged.URLPreviews, local.URLPreviews) &&
 			reflect.DeepEqual(merged.Card, local.Card) && merged.CardSummary == local.CardSummary {
@@ -2729,6 +2876,10 @@ func (c *Controller) consume(client Client) {
 	if capability, ok := client.(ReactionClient); ok {
 		reactions = capability.ReactionEvents()
 	}
+	var threadCounts <-chan proto.ThreadCountUpdate
+	if capability, ok := client.(ThreadCountClient); ok {
+		threadCounts = capability.ThreadCountUpdates()
+	}
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -2752,6 +2903,17 @@ func (c *Controller) consume(client Client) {
 			if c.handleReactionEvent(client, event) {
 				c.changed()
 			}
+		case update, ok := <-threadCounts:
+			if !ok {
+				threadCounts = nil
+				continue
+			}
+			c.mu.Lock()
+			accountID, generation := c.accountID, c.generation
+			c.mu.Unlock()
+			if c.handleThreadCountUpdate(client, accountID, generation, update) {
+				c.changed()
+			}
 		case msg, ok := <-client.Messages():
 			if !ok {
 				return
@@ -2762,15 +2924,26 @@ func (c *Controller) consume(client Client) {
 				continue
 			}
 			accountID, generation := c.accountID, c.generation
+			duplicate := false
 			if c.store == nil && msg.ID != "" {
 				if rec := c.chats[msg.ChatID]; rec != nil {
 					if _, sent := rec.sentIDs[msg.ID]; sent {
 						c.mu.Unlock()
 						continue
 					}
+					for _, cached := range rec.log {
+						if cached.ID == msg.ID {
+							duplicate = true
+							break
+						}
+					}
 				}
 			}
 			c.mu.Unlock()
+			if duplicate {
+				c.applyMessageStateUpdate(client, accountID, generation, msg)
+				continue
+			}
 
 			stored, inserted, err := c.persistMessage(c.ctx, accountID, msg, store.OriginLive, false)
 			if err != nil {
@@ -2935,11 +3108,10 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	c.scheduleChatResolveLocked(chatID, client, accountID, generation)
 	// 草稿与引用条跟随会话（与 SelectChat 同规则）。
 	if prev := c.state.ActiveChatID; prev != "" {
-		c.drafts[prev] = c.state.Draft
+		c.saveActiveComposerDraftLocked()
 		c.replies[prev] = c.state.ActiveReply
 	}
-	c.state.Draft = c.drafts[chatID]
-	c.state.ActiveReply = c.replies[chatID]
+	c.restoreActiveComposerDraftLocked(chatID)
 	c.state.ActiveChatID = chatID
 	c.state.Transcript = transcriptOf(rec.lines)
 	c.state.CanLoadEarlier = c.store != nil && rec.hasEarlier
@@ -2967,6 +3139,36 @@ func (c *Controller) OpenChat(chatID, name string) error {
 		go c.ensureMentionBackfill(client, accountID, generation, chatID)
 	}
 	return nil
+}
+
+// saveActiveComposerDraftLocked 按当前是否回复态保存草稿，避免切会话时把
+// 回复草稿覆盖到主草稿。调用方必须持有 c.mu。
+func (c *Controller) saveActiveComposerDraftLocked() {
+	chatID := c.state.ActiveChatID
+	if chatID == "" {
+		return
+	}
+	if reply := c.state.ActiveReply; reply != nil {
+		key := chatID + "/" + reply.MessageID
+		if c.state.Draft == "" {
+			delete(c.replyDrafts, key)
+		} else {
+			c.replyDrafts[key] = c.state.Draft
+		}
+		return
+	}
+	c.drafts[chatID] = c.state.Draft
+}
+
+// restoreActiveComposerDraftLocked 恢复目标会话主草稿与回复草稿。
+func (c *Controller) restoreActiveComposerDraftLocked(chatID string) {
+	c.state.Draft = c.drafts[chatID]
+	c.state.ActiveReply = c.replies[chatID]
+	if reply := c.state.ActiveReply; reply != nil {
+		if draft, ok := c.replyDrafts[chatID+"/"+reply.MessageID]; ok {
+			c.state.Draft = draft
+		}
+	}
 }
 
 // SelectChat 把会话切换为活动会话：清零未读（内存与持久化投影）并把消息区
@@ -3029,11 +3231,10 @@ func (c *Controller) SelectChat(chatID string) error {
 				c.trimInactiveChatLocked(prevRec, c.accountID)
 			}
 		}
-		c.drafts[prev] = c.state.Draft
+		c.saveActiveComposerDraftLocked()
 		c.replies[prev] = c.state.ActiveReply
 	}
-	c.state.Draft = c.drafts[chatID]
-	c.state.ActiveReply = c.replies[chatID]
+	c.restoreActiveComposerDraftLocked(chatID)
 	c.state.ActiveChatID = chatID
 	if c.store != nil {
 		c.state.CanLoadEarlier = ok && rec.hasEarlier
@@ -3330,6 +3531,16 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 	merged.ReactionsKnown = local.ReactionsKnown
 	merged.AtMe = local.AtMe
 	merged.Kind = local.Kind
+	if !server.ReplyCountKnown {
+		merged.ReplyCount = local.ReplyCount
+		merged.ReplyCountKnown = local.ReplyCountKnown
+	}
+	if server.ChatType == coremodel.ChatTypeUnknown {
+		merged.ChatType = local.ChatType
+	}
+	if server.Card == nil {
+		merged.Card = local.Card
+	}
 	// 系统消息占位行回填（迭代 015）：旧行 Kind 为空、服务端投影携带
 	// system Kind 与 SystemEvent，服务端是事实源；AtMe/媒体等保留逻辑对
 	// 系统行无影响（占位行本就无这些信息）。
@@ -3633,8 +3844,16 @@ func (c *Controller) monitor(ctx context.Context, client Client) {
 func (c *Controller) SetDraft(text string) error {
 	c.mu.Lock()
 	c.state.Draft = text
-	// 草稿跟随会话：写入活动会话（无活动会话时仅更新全局投影）。
-	if chatID := c.state.ActiveChatID; chatID != "" {
+	chatID := c.state.ActiveChatID
+	if reply := c.state.ActiveReply; reply != nil && chatID != "" {
+		key := chatID + "/" + reply.MessageID
+		if text == "" {
+			delete(c.replyDrafts, key)
+		} else {
+			c.replyDrafts[key] = text
+		}
+	} else if chatID != "" {
+		// 草稿跟随会话：写入活动会话（无活动会话时仅更新全局投影）。
 		c.drafts[chatID] = text
 	}
 	c.commitLocked()
@@ -3708,7 +3927,10 @@ func (c *Controller) Send(ctx context.Context) error {
 		opts := feishu.SendTextOptions{EmojiKeys: emojiKeys}
 		if reply != nil {
 			opts.Quote = true
-			opts.RootID = reply.MessageID
+			opts.RootID = reply.RootID
+			if opts.RootID == "" {
+				opts.RootID = reply.MessageID
+			}
 			opts.ParentID = reply.MessageID
 		}
 		confirmedID, err = client.(SendTextWithOptionsClient).SendTextWithOptions(ctx, chatID, text, opts)
@@ -3762,7 +3984,10 @@ func (c *Controller) Send(ctx context.Context) error {
 		outgoing.P2P = true
 	}
 	if reply != nil {
-		outgoing.RootID = reply.MessageID
+		outgoing.RootID = reply.RootID
+		if outgoing.RootID == "" {
+			outgoing.RootID = reply.MessageID
+		}
 		outgoing.ParentID = reply.MessageID
 		outgoing.ThreadID = reply.ThreadID
 	}
@@ -3799,6 +4024,7 @@ func (c *Controller) Send(ctx context.Context) error {
 		return errors.New("message was sent but could not be saved")
 	}
 
+	var rootToPersist *coremodel.Message
 	c.mu.Lock()
 	if !c.connectionCurrentLocked(client, accountID, generation) {
 		c.mu.Unlock()
@@ -3837,16 +4063,25 @@ func (c *Controller) Send(ctx context.Context) error {
 	rec.atMe = false
 	c.touchChatLocked(chatID)
 	c.state.Transcript = transcriptOf(rec.lines)
+	if reply != nil {
+		rootToPersist, _ = c.bumpRootReplyCountLocked(chatID, outgoing.RootID, 1)
+		// 仅清理本次发送目标；发送期间用户已切换到另一目标时不破坏新草稿。
+		delete(c.replyDrafts, chatID+"/"+reply.MessageID)
+	}
 	c.state.Draft = ""
 	delete(c.drafts, chatID)
 	if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
 		c.state.ActiveReply = nil
 		delete(c.replies, chatID)
+		c.state.Draft = c.drafts[chatID]
 	}
 	c.state.Busy = false
 	c.state.Status = "Message sent."
 	c.commitLocked()
 	c.mu.Unlock()
+	if rootToPersist != nil && c.store != nil {
+		c.updateStoredMessage(c.ctx, accountID, *rootToPersist)
+	}
 	c.changed()
 	return nil
 }
@@ -4525,6 +4760,10 @@ func (c *Controller) handleReactionEvent(client Client, event coremodel.Reaction
 func (c *Controller) BeginReply(messageID string) error {
 	messageID = strings.TrimSpace(messageID)
 	c.mu.Lock()
+	if c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == messageID {
+		c.mu.Unlock()
+		return nil
+	}
 	rec := c.chats[c.state.ActiveChatID]
 	if rec == nil {
 		c.mu.Unlock()
@@ -4558,24 +4797,47 @@ func (c *Controller) BeginReply(messageID string) error {
 	if name == "" {
 		name = message.SenderID
 	}
-	text := []rune(strings.TrimSpace(message.Text))
-	if len(text) > 120 {
-		text = text[:120]
+	text := replyPreviewText(message)
+	rootID := message.RootID
+	if rootID == "" {
+		rootID = message.ID
 	}
-	c.state.ActiveReply = &ReplyReference{MessageID: messageID, SenderName: name, Text: string(text), ThreadID: message.ThreadID}
+	if previous := c.state.ActiveReply; previous != nil {
+		key := rec.chatID + "/" + previous.MessageID
+		if c.state.Draft == "" {
+			delete(c.replyDrafts, key)
+		} else {
+			c.replyDrafts[key] = c.state.Draft
+		}
+	}
+	c.state.ActiveReply = &ReplyReference{MessageID: messageID, RootID: rootID, SenderName: name, Text: text, ThreadID: message.ThreadID}
 	c.replies[rec.chatID] = c.state.ActiveReply
+	key := rec.chatID + "/" + messageID
+	if draft, ok := c.replyDrafts[key]; ok {
+		c.state.Draft = draft
+	}
 	c.commitLocked()
 	c.mu.Unlock()
 	c.changed()
 	return nil
 }
 
-// CancelReply 清空 composer 引用态（仅活动会话；其它会话的引用不受影响）。
+// CancelReply 保存当前目标回复草稿并恢复主草稿（仅活动会话）。
 func (c *Controller) CancelReply() {
 	c.mu.Lock()
+	chatID := c.state.ActiveChatID
+	if reply := c.state.ActiveReply; reply != nil && chatID != "" {
+		key := chatID + "/" + reply.MessageID
+		if c.state.Draft == "" {
+			delete(c.replyDrafts, key)
+		} else {
+			c.replyDrafts[key] = c.state.Draft
+		}
+	}
 	c.state.ActiveReply = nil
-	if chatID := c.state.ActiveChatID; chatID != "" {
+	if chatID != "" {
 		delete(c.replies, chatID)
+		c.state.Draft = c.drafts[chatID]
 	}
 	c.commitLocked()
 	c.mu.Unlock()

@@ -11,6 +11,9 @@ import (
 
 // storedMessageContent 保存核心消息模型没有独立数据库列的展示字段。
 type storedMessageContent struct {
+	// ReplyCount 是回复计数（iter-025）；显式零也写入，缺席字段旧行读为零。
+	ReplyCount        int32                       `json:"reply_count"`
+	ReplyCountKnown   bool                        `json:"reply_count_known,omitempty"`
 	Kind              coremodel.MessageKind       `json:"kind,omitempty"`
 	ChatType          coremodel.ChatType          `json:"chat_type,omitempty"`
 	P2P               bool                        `json:"p2p,omitempty"`
@@ -46,7 +49,7 @@ type storedMessageMedia struct {
 // 与提及回填重写（迭代 014 M4a）共用同一形状，保证读写对称。
 func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
 	return json.Marshal(storedMessageContent{
-		Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
+		ReplyCount: message.ReplyCount, ReplyCountKnown: message.ReplyCountKnown, Kind: message.Kind, ChatType: message.ChatType, P2P: message.P2P,
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
 		Mentions: message.Mentions, SystemEvent: message.SystemEvent, Card: message.Card,
@@ -96,6 +99,8 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		if err := json.Unmarshal([]byte(row.ContentJSON), &content); err != nil {
 			return coremodel.Message{}, fmt.Errorf("解码消息内容失败: %w", err)
 		}
+		message.ReplyCount = content.ReplyCount
+		message.ReplyCountKnown = content.ReplyCountKnown
 		message.Kind = content.Kind
 		message.ChatType = content.ChatType
 		message.P2P = content.P2P
