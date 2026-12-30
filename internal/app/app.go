@@ -1243,9 +1243,9 @@ func (a *App) viewDetail(c *ui.Context, state nativeState) {
 	a.stateMu.RLock()
 	section, contactsPane, searchPane, modules := a.section, a.contacts, a.searchPane, a.modules
 	a.stateMu.RUnlock()
-	if modules != nil && modules.manager() == nil {
-		_ = a.ensureModules()
-	}
+	// WebView 管理器按需创建：仅进入复杂模块 section 时由 selectSection
+	// 调用 ensureModules；普通视图渲染不再提前构造 Manager 与命名会话
+	// （2026-12-30 内存/生命周期优化）。
 	ui.Column(c).Grow(1).FillHeight().Gap(0).Background(pal(c).BgDetail).Children(func() {
 		if a.waveErr != nil {
 			ui.Text(c, "媒体缓存初始化失败，消息仍可查看。").FontSize(12).TextColor(pal(c).DangerText).Role(ui.RoleAlert)

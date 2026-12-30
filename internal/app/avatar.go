@@ -21,6 +21,9 @@ const (
 	// maxAvatarSide 是头像解码最大边（像素）：显示 32/40 DIP，2.5x DPI 约
 	// 80/100 物理像素，128 留足余量。
 	maxAvatarSide = 128
+	// maxCachedAvatarBytes 是头像解码缓存的总字节预算（w*h*4 近似）：64 张
+	// 128² 满额约 4MB，预算留余量并防止上限调整后无界增长（2026-12-30）。
+	maxCachedAvatarBytes int64 = 8 << 20
 )
 
 // AvatarDownloader 是头像字节下载边界；生产实现限制 HTTPS/CDN，测试可注入假实现。
@@ -35,14 +38,17 @@ type avatarEntry struct {
 }
 
 type avatarLoader struct {
-	downloader AvatarDownloader
-	mu         sync.Mutex
-	entries    map[string]*avatarEntry
-	order      []string
-	sem        chan struct{}
-	invalidate func()
-	ctx        context.Context
-	cancel     context.CancelFunc
+	downloader   AvatarDownloader
+	mu           sync.Mutex
+	entries      map[string]*avatarEntry
+	order        []string
+	decodedBytes map[string]int64
+	decodedTotal int64
+	avatarBudget int64
+	sem          chan struct{}
+	invalidate   func()
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 func newAvatarLoader(downloader AvatarDownloader) *avatarLoader {
@@ -52,6 +58,7 @@ func newAvatarLoader(downloader AvatarDownloader) *avatarLoader {
 	}
 	return &avatarLoader{
 		downloader: downloader, entries: map[string]*avatarEntry{},
+		decodedBytes: map[string]int64{}, avatarBudget: maxCachedAvatarBytes,
 		sem: make(chan struct{}, maxAvatarDownloads), ctx: ctx, cancel: cancel,
 	}
 }
@@ -110,17 +117,17 @@ func (l *avatarLoader) fetch(key, rawURL string, invalidate func()) {
 			source, err = ui.DecodeImage(data)
 		}
 		if err == nil {
+			width, height := ui.ImageSize(source)
+			bytes := int64(width) * int64(height) * 4
 			l.mu.Lock()
 			entry := l.entries[key]
 			if entry != nil {
 				entry.source, entry.loading, entry.failed = source, false, false
 			}
 			l.order = append(l.order, key)
-			for len(l.order) > maxCachedAvatars {
-				oldest := l.order[0]
-				l.order = l.order[1:]
-				delete(l.entries, oldest)
-			}
+			l.decodedBytes[key] = bytes
+			l.decodedTotal += bytes
+			l.evictLocked()
 			l.mu.Unlock()
 			if invalidate != nil {
 				invalidate()
@@ -132,9 +139,23 @@ func (l *avatarLoader) fetch(key, rawURL string, invalidate func()) {
 	if entry := l.entries[key]; entry != nil {
 		entry.loading, entry.failed = false, true
 	}
+	// 失败项同样计入淘汰队列：避免大量失败 URL 永久驻留 entries。
+	l.order = append(l.order, key)
+	l.evictLocked()
 	l.mu.Unlock()
 	if invalidate != nil {
 		invalidate()
+	}
+}
+
+// evictLocked 按条数与字节预算淘汰最旧项；单张超预算时保留最新一张。
+func (l *avatarLoader) evictLocked() {
+	for len(l.order) > maxCachedAvatars || (l.decodedTotal > l.avatarBudget && len(l.order) > 1) {
+		oldest := l.order[0]
+		l.order = l.order[1:]
+		l.decodedTotal -= l.decodedBytes[oldest]
+		delete(l.decodedBytes, oldest)
+		delete(l.entries, oldest)
 	}
 }
 
@@ -169,6 +190,8 @@ func (l *avatarLoader) Close() {
 	l.mu.Lock()
 	l.entries = map[string]*avatarEntry{}
 	l.order = nil
+	l.decodedBytes = map[string]int64{}
+	l.decodedTotal = 0
 	l.mu.Unlock()
 }
 

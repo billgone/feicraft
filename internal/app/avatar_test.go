@@ -516,3 +516,40 @@ func TestAvatarDecodeScalesToDisplaySize(t *testing.T) {
 		t.Fatalf("头像应缩放到 ≤ %d，got %vx%v", maxAvatarSide, w, h)
 	}
 }
+
+func avatarTestPNGSize(side int) []byte {
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, side, side))
+	for y := 0; y < side; y++ {
+		for x := 0; x < side; x++ {
+			img.Set(x, y, color.RGBA{R: 220, G: 30, B: 40, A: 255})
+		}
+	}
+	if err := png.Encode(&buf, img); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+// TestAvatarCacheEvictsByByteBudget 钉住头像解码缓存的字节预算：即使条数
+// 未超 maxCachedAvatars，解码字节总量超过 avatarBudget 时也按最旧淘汰。
+func TestAvatarCacheEvictsByByteBudget(t *testing.T) {
+	loader := newAvatarLoader(avatarDownloaderFunc(func(context.Context, string) ([]byte, error) {
+		return avatarTestPNGSize(256), nil
+	}))
+	defer loader.Close()
+	// 缩放后 128×128×4 = 64KiB/张；预算 100KiB → 第二张加载后淘汰第一张。
+	loader.avatarBudget = 100 << 10
+	const first = "https://sf3-cn.feishucdn.com/a.png"
+	const second = "https://sf3-cn.feishucdn.com/b.png"
+	_ = loader.source("acct_1", first, nil)
+	waitForAvatar(t, loader, "acct_1", first)
+	_ = loader.source("acct_1", second, nil)
+	waitForAvatar(t, loader, "acct_1", second)
+	if _, ok := loader.cachedImage("acct_1", first); ok {
+		t.Fatal("超过字节预算后最旧头像应被淘汰")
+	}
+	if _, ok := loader.cachedImage("acct_1", second); !ok {
+		t.Fatal("最新头像应保留在缓存中")
+	}
+}
