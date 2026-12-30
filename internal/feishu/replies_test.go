@@ -44,7 +44,7 @@ func TestGetRepliesRequestFieldsAndProjection(t *testing.T) {
 		return proto.MarshalPacket(proto.Packet{Payload: response})
 	})
 	replies, err := client.GetReplies(context.Background(), " om_root ")
-	if err != nil || len(replies) != 1 || replies[0].ID != "om_reply" || replies[0].RootID != "om_root" {
+	if err != nil || len(replies) != 2 || replies[0].ID != "om_root" || replies[1].ID != "om_reply" || replies[1].RootID != "om_root" {
 		t.Fatalf("GetReplies = %+v, %v", replies, err)
 	}
 	if _, err := client.GetReplies(context.Background(), " "); err == nil {

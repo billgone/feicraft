@@ -104,7 +104,11 @@ func ParseGetRepliesPayload(response *pbim.GetRepliesResponse, rootID string) ([
 	if root.GetId() != rootID {
 		return nil, fmt.Errorf("GetReplies: root entity ID %q != %q", root.GetId(), rootID)
 	}
-	replies := make([]model.Message, 0, len(response.GetChildIds()))
+	rootMessage, err := messageFromV1Entity(rootID, root)
+	if err != nil {
+		return nil, fmt.Errorf("GetReplies root: %w", err)
+	}
+	replies := []model.Message{rootMessage}
 	for _, childID := range response.GetChildIds() {
 		entity, ok := response.GetEntity().GetMessages()[childID]
 		if !ok || entity == nil {
@@ -169,7 +173,8 @@ func messageFromV1Entity(idHint string, m *pbbasicentities.Message) (model.Messa
 	}
 	out := model.Message{ID: id, ChatID: m.GetChatId(), SenderID: m.GetFromId(),
 		CreatedAt: time.Unix(m.GetCreateTime(), 0), Position: m.GetPosition(), ReplyCount: m.GetReplyCount(),
-		RootID: m.GetRootId(), ParentID: m.GetParentId(), ThreadID: m.GetThreadId(), AtMe: m.GetIsAtMe()}
+		ReplyCountKnown: m.ReplyCount != nil,
+		RootID:          m.GetRootId(), ParentID: m.GetParentId(), ThreadID: m.GetThreadId(), AtMe: m.GetIsAtMe()}
 	out.Status = model.MessageStatusNormal
 	if m.GetIsRecalled() || m.GetIsDeleted() {
 		out.Status = model.MessageStatusDeleted
@@ -227,10 +232,126 @@ func messageFromV1Entity(idHint string, m *pbbasicentities.Message) (model.Messa
 		out.Card = card
 		out.CardSummary = card.Header.Title
 		out.Text = placeholderCard
+	case pbbasicentities.Message_FILE, pbbasicentities.Message_FOLDER:
+		file, err := v1FileMetadata(content)
+		if err != nil {
+			return model.Message{}, err
+		}
+		if strings.TrimSpace(file.GetName()) == "" || file.GetSize() < 0 {
+			return model.Message{}, fmt.Errorf("FILE missing name or negative size")
+		}
+		out.Kind = model.MessageKindFile
+		out.FileName, out.FileSize, out.FileMIME = file.GetName(), file.GetSize(), file.GetMime()
+		out.Text = placeholderFile + out.FileName
+	case pbbasicentities.Message_AUDIO, pbbasicentities.Message_MEDIA:
+		if content.GetDuration() < 0 {
+			return model.Message{}, fmt.Errorf("%s negative duration %d", m.GetType(), content.GetDuration())
+		}
+		out.Duration = time.Duration(content.GetDuration()) * time.Millisecond
+		if m.GetType() == pbbasicentities.Message_AUDIO {
+			out.Kind, out.Text = model.MessageKindAudio, placeholderAudio
+		} else {
+			out.Kind, out.Text = model.MessageKindMedia, placeholderMedia
+		}
+	case pbbasicentities.Message_STICKER:
+		if content.GetKey() == "" {
+			return model.Message{}, fmt.Errorf("STICKER missing key")
+		}
+		out.Kind, out.ImageKey, out.Text = model.MessageKindImage, content.GetKey(), placeholderImage
+	case pbbasicentities.Message_SYSTEM:
+		event, err := v1SystemEvent(content)
+		if err != nil {
+			return model.Message{}, err
+		}
+		out.Kind, out.SystemEvent = model.MessageKindSystem, event
+		text, missing := systemEventText(event)
+		out.Text = text
+		out.Mentions = decodeSystemMentions(event)
+		if len(missing) > 0 && SystemTemplateVarsMissing != nil {
+			SystemTemplateVarsMissing(event.Template, missing)
+		}
 	default:
 		return model.Message{}, fmt.Errorf("unsupported V1 message type %s", m.GetType())
 	}
 	return out, nil
+}
+
+func v1FileMetadata(content *pbbasicentities.Content) (*pbbasicentities.File, error) {
+	for _, file := range content.GetAttachments() {
+		if file == nil {
+			return nil, fmt.Errorf("FILE nil attachment")
+		}
+	}
+	if content.GetName() != "" || len(content.GetAttachments()) == 0 {
+		return &pbbasicentities.File{Name: content.Name, Size: content.Size, Mime: content.Mime}, nil
+	}
+	file := content.GetAttachments()[0]
+	return &pbbasicentities.File{Name: file.Name, Size: file.Size, Mime: file.Mime}, nil
+}
+
+func v1SystemEvent(content *pbbasicentities.Content) (*model.SystemEvent, error) {
+	values, err := v1SystemValues(content)
+	if err != nil {
+		return nil, err
+	}
+	actions := make(map[int32]model.SystemItemAction, len(content.GetItemActions()))
+	for key, action := range content.GetItemActions() {
+		if action == nil {
+			return nil, fmt.Errorf("SYSTEM nil item action %d", key)
+		}
+		projected := model.SystemItemAction{}
+		switch action.GetAction().(type) {
+		case *pbbasicentities.SystemMessageItemAction_InviteAtChatters_:
+			projected.Kind = "invite_at_chatters"
+		case *pbbasicentities.SystemMessageItemAction_Url_:
+			projected.Kind = "url"
+		case *pbbasicentities.SystemMessageItemAction_LarkCommand_:
+			projected.Kind = "lark_command"
+		case *pbbasicentities.SystemMessageItemAction_ChatterTooltip_:
+			projected.Kind = "chatter_tooltip"
+		}
+		raw, err := goproto.Marshal(action)
+		if err != nil {
+			return nil, fmt.Errorf("SYSTEM action %d: %w", key, err)
+		}
+		projected.Raw = raw
+		actions[key] = projected
+	}
+	return &model.SystemEvent{Template: content.GetTemplate(), Type: content.GetSystemType().String(),
+		TypeNum: content.GetSystemTypeValue(), Contents: content.GetValues(), Values: values, Actions: actions}, nil
+}
+
+func v1SystemValues(content *pbbasicentities.Content) (map[string]model.SystemValue, error) {
+	if len(content.GetContentValues()) > 0 {
+		values := make(map[string]model.SystemValue, len(content.GetContentValues()))
+		for key, value := range content.GetContentValues() {
+			if value == nil {
+				return nil, fmt.Errorf("SYSTEM nil content value %q", key)
+			}
+			values[key] = model.SystemValue{Kind: value.GetType().String(), IDs: append([]string(nil), value.GetIds()...), Text: value.GetText()}
+		}
+		return values, nil
+	}
+	if len(content.GetSystemContentValues()) == 0 {
+		return nil, nil
+	}
+	values := make(map[string]model.SystemValue, len(content.GetSystemContentValues()))
+	for key, value := range content.GetSystemContentValues() {
+		if value == nil || len(value.GetContentValues()) == 0 {
+			return nil, fmt.Errorf("SYSTEM empty content value %q", key)
+		}
+		texts := make([]string, 0, len(value.GetContentValues()))
+		for _, item := range value.GetContentValues() {
+			if item == nil {
+				return nil, fmt.Errorf("SYSTEM nil nested value %q", key)
+			}
+			texts = append(texts, item.GetValue())
+		}
+		first := value.GetContentValues()[0]
+		values[key] = model.SystemValue{Kind: value.GetType().String(), Text: strings.Join(texts, ""),
+			IDs: []string{first.GetId()}, Clickable: first.GetIsClickable()}
+	}
+	return values, nil
 }
 
 func joinSegments(segments []model.Segment) string {

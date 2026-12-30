@@ -432,7 +432,8 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 		return model.Message{}, false, err
 	}
 	out := model.Message{
-		ReplyCount: replyCount,
+		ReplyCount:      replyCount,
+		ReplyCountKnown: m.ReplyCount != nil && m.GetReplyCount() != "",
 		// @提及段投影（迭代 014 M1）：push 与历史路径共用本入口，TEXT 与
 		// POST 的富文本 AT 元素在这里展开为 Mentions。
 		Mentions:  decodeMessageMentions(m),

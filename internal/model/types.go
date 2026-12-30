@@ -94,6 +94,8 @@ type Message struct {
 	// ReplyCount 来自 entities.Message.reply_count；随 content_json 持久化。
 	// 旧 schema 为十进制字符串，im.v1/basic.v1 为 int32，两路投影统一为此类型。
 	ReplyCount int32 `json:"reply_count,omitempty"`
+	// ReplyCountKnown 区分服务端显式 0 与字段缺席，供合并与持久化保留语义。
+	ReplyCountKnown bool `json:"reply_count_known,omitempty"`
 	// Status 来自 entities.Message.status=6；删除/修改检测由后续层使用。
 	Status MessageStatus `json:"status"`
 	// RootID/ParentID/ThreadID 描述话题归属（root_id=8/parent_id=9/

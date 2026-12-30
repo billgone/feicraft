@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/qiangyt/FeiCraft/internal/model"
 	pbbasic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
@@ -18,7 +19,7 @@ func TestMessageFromMessageReplyCountAndPersistence(t *testing.T) {
 	m := textEntityFixture(t, "om_root", "oc_group", "ou_self", "root", pbentities.Message_GROUP)
 	m.ReplyCount = proto.String("2")
 	msg, ok, err := MessageFromMessage("", m, false)
-	if err != nil || !ok || msg.ReplyCount != 2 {
+	if err != nil || !ok || msg.ReplyCount != 2 || !msg.ReplyCountKnown {
 		t.Fatalf("ReplyCount 投影 = %+v, ok=%v, err=%v", msg, ok, err)
 	}
 	encoded, err := json.Marshal(msg)
@@ -28,9 +29,14 @@ func TestMessageFromMessageReplyCountAndPersistence(t *testing.T) {
 	if !strings.Contains(string(encoded), `"reply_count":2`) {
 		t.Fatalf("content_json 缺少 reply_count: %s", encoded)
 	}
+	m.ReplyCount = proto.String("0")
+	zero, _, err := MessageFromMessage("", m, false)
+	if err != nil || zero.ReplyCount != 0 || !zero.ReplyCountKnown {
+		t.Fatalf("显式零计数 = %+v, %v", zero, err)
+	}
 	m.ReplyCount = proto.String("")
 	empty, _, err := MessageFromMessage("", m, false)
-	if err != nil || empty.ReplyCount != 0 {
+	if err != nil || empty.ReplyCount != 0 || empty.ReplyCountKnown {
 		t.Fatalf("空计数 = %+v, %v", empty, err)
 	}
 	for _, bad := range []string{"oops", "1.5", " 2", "-1", "2147483648"} {
@@ -104,12 +110,13 @@ func TestParseGetRepliesResponseSortsAndFailsClosed(t *testing.T) {
 			"om_a":    replyEntity(t, "om_a", 2), "om_b": replyEntity(t, "om_b", 2), "om_c": replyEntity(t, "om_c", 3),
 		}},
 	}
+	response.Entity.Messages["om_root"].ReplyCount = proto.Int32(7)
 	response.Entity.Messages["om_c"].ReplyCount = proto.Int32(6)
 	replies, err := ParseGetRepliesResponse(getRepliesPacket(t, response), "om_root")
-	if err != nil || len(replies) != 3 {
+	if err != nil || len(replies) != 4 {
 		t.Fatalf("回复 = %+v, %v", replies, err)
 	}
-	if replies[0].ID != "om_a" || replies[1].ID != "om_b" || replies[2].ID != "om_c" || replies[0].Text != "om_a" || replies[2].ReplyCount != 6 {
+	if replies[0].ID != "om_root" || !replies[0].ReplyCountKnown || replies[0].ReplyCount != 7 || replies[1].ID != "om_a" || replies[2].ID != "om_b" || replies[3].ID != "om_c" || replies[1].Text != "om_a" || replies[1].ReplyCountKnown || replies[3].ReplyCount != 6 {
 		t.Fatalf("排序错误: %+v", replies)
 	}
 	cases := []struct {
@@ -136,7 +143,7 @@ func TestParseGetRepliesResponseSortsAndFailsClosed(t *testing.T) {
 	// 有效空回复列表也必须带 root 实体。
 	response.ChildIds = nil
 	response.Entity.Messages = map[string]*pbbasicentities.Message{"om_root": replyEntity(t, "om_root", 1)}
-	if replies, err := ParseGetRepliesResponse(getRepliesPacket(t, response), "om_root"); err != nil || len(replies) != 0 {
+	if replies, err := ParseGetRepliesResponse(getRepliesPacket(t, response), "om_root"); err != nil || len(replies) != 1 || replies[0].ID != "om_root" {
 		t.Fatalf("空回复 = %+v, %v", replies, err)
 	}
 }
@@ -153,7 +160,7 @@ func TestParseGetRepliesResponseAcceptsSuccessfulNonEchoedCommand(t *testing.T) 
 	for _, command := range []int32{0, 1, 23} {
 		packet := MarshalPacket(Packet{Command: command, Payload: payload})
 		replies, err := ParseGetRepliesResponse(packet, "om_root")
-		if err != nil || len(replies) != 1 || replies[0].ID != "om_reply" {
+		if err != nil || len(replies) != 2 || replies[0].ID != "om_root" || replies[1].ID != "om_reply" {
 			t.Fatalf("成功响应 command=%d 被拒绝: %+v, %v", command, replies, err)
 		}
 	}
@@ -215,6 +222,83 @@ func TestMessageFromV1EntityProjectsRichTypes(t *testing.T) {
 	}
 }
 
+func TestMessageFromV1EntityProjectsAttachmentsAndSystem(t *testing.T) {
+	file := replyEntity(t, "om_file", 2)
+	file.Type = pbbasicentities.Message_FILE.Enum()
+	file.Content = &pbbasicentities.Content{Attachments: []*pbbasicentities.File{{Name: proto.String("a.pdf"), Size: proto.Int64(123), Mime: proto.String("application/pdf")}}}
+	msg, err := messageFromV1Entity("", file)
+	if err != nil || msg.Kind != model.MessageKindFile || msg.FileName != "a.pdf" || msg.FileSize != 123 || msg.FileMIME != "application/pdf" {
+		t.Fatalf("FILE 投影 = %+v, %v", msg, err)
+	}
+
+	for _, tc := range []struct {
+		kind      model.MessageKind
+		typeValue pbbasicentities.Message_Type
+	}{{model.MessageKindAudio, pbbasicentities.Message_AUDIO}, {model.MessageKindMedia, pbbasicentities.Message_MEDIA}} {
+		entity := replyEntity(t, "om_duration", 3)
+		entity.Type = tc.typeValue.Enum()
+		entity.Content = &pbbasicentities.Content{Duration: proto.Int32(1500)}
+		msg, err := messageFromV1Entity("", entity)
+		if err != nil || msg.Kind != tc.kind || msg.Duration != 1500*time.Millisecond {
+			t.Fatalf("%s 投影 = %+v, %v", tc.kind, msg, err)
+		}
+	}
+
+	sticker := replyEntity(t, "om_sticker", 4)
+	sticker.Type = pbbasicentities.Message_STICKER.Enum()
+	sticker.Content = &pbbasicentities.Content{Key: proto.String("sticker_key")}
+	msg, err = messageFromV1Entity("", sticker)
+	if err != nil || msg.Kind != model.MessageKindImage || msg.ImageKey != "sticker_key" {
+		t.Fatalf("STICKER 投影 = %+v, %v", msg, err)
+	}
+
+	folder := replyEntity(t, "om_folder", 5)
+	folder.Type = pbbasicentities.Message_FOLDER.Enum()
+	folder.Content = &pbbasicentities.Content{Name: proto.String("目录"), Size: proto.Int64(0)}
+	msg, err = messageFromV1Entity("", folder)
+	if err != nil || msg.Kind != model.MessageKindFile || msg.FileName != "目录" {
+		t.Fatalf("FOLDER 投影 = %+v, %v", msg, err)
+	}
+
+	system := replyEntity(t, "om_system", 6)
+	system.Type = pbbasicentities.Message_SYSTEM.Enum()
+	system.Content = &pbbasicentities.Content{Template: proto.String("{from_user} invite {to_chatters}"), SystemTypeValue: proto.Int32(7),
+		Values: map[string]string{"from_user": "Alice", "to_chatters": "Bob"},
+		ContentValues: map[string]*pbbasicentities.Content_ContentValue{
+			"from_user":   {Type: pbbasicentities.Content_USER.Enum(), Ids: []string{"ou_a"}},
+			"to_chatters": {Type: pbbasicentities.Content_CHATTER.Enum(), Ids: []string{"ou_b"}},
+		}}
+	msg, err = messageFromV1Entity("", system)
+	if err != nil || msg.Kind != model.MessageKindSystem || msg.SystemEvent == nil || msg.SystemEvent.TypeNum != 7 || !strings.Contains(msg.Text, "Alice") || !strings.Contains(msg.Text, "Bob") || len(msg.SystemEvent.Values) != 2 {
+		t.Fatalf("SYSTEM 投影 = %+v, %v", msg, err)
+	}
+}
+
+func TestMessageFromV1EntityRejectsBadAttachmentFields(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		typeValue pbbasicentities.Message_Type
+		content   *pbbasicentities.Content
+	}{
+		{"FILE缺名称", pbbasicentities.Message_FILE, &pbbasicentities.Content{Attachments: []*pbbasicentities.File{{Size: proto.Int64(1)}}}},
+		{"FILE负大小", pbbasicentities.Message_FILE, &pbbasicentities.Content{Name: proto.String("a"), Size: proto.Int64(-1)}},
+		{"FILE nil附件", pbbasicentities.Message_FILE, &pbbasicentities.Content{Attachments: []*pbbasicentities.File{nil}}},
+		{"AUDIO负时长", pbbasicentities.Message_AUDIO, &pbbasicentities.Content{Duration: proto.Int32(-1)}},
+		{"MEDIA负时长", pbbasicentities.Message_MEDIA, &pbbasicentities.Content{Duration: proto.Int32(-1)}},
+		{"STICKER缺key", pbbasicentities.Message_STICKER, &pbbasicentities.Content{}},
+		{"SYSTEM nil变量", pbbasicentities.Message_SYSTEM, &pbbasicentities.Content{ContentValues: map[string]*pbbasicentities.Content_ContentValue{"x": nil}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entity := replyEntity(t, "om_bad", 2)
+			entity.Type = tc.typeValue.Enum()
+			entity.Content = tc.content
+			if _, err := messageFromV1Entity("", entity); err == nil {
+				t.Fatal("坏字段被接受")
+			}
+		})
+	}
+}
+
 func TestMessageFromV1EntityRejectsMissingOrNegative(t *testing.T) {
 	for _, edit := range []func(*pbbasicentities.Message){
 		func(m *pbbasicentities.Message) { m.ReplyCount = proto.Int32(-1) },
@@ -230,9 +314,22 @@ func TestMessageFromV1EntityRejectsMissingOrNegative(t *testing.T) {
 	}
 }
 
+func TestMessageFromV1EntityReplyCountKnown(t *testing.T) {
+	entity := replyEntity(t, "om_known", 2)
+	absent, err := messageFromV1Entity("", entity)
+	if err != nil || absent.ReplyCountKnown {
+		t.Fatalf("V1 缺席计数 = %+v, %v", absent, err)
+	}
+	entity.ReplyCount = proto.Int32(0)
+	zero, err := messageFromV1Entity("", entity)
+	if err != nil || !zero.ReplyCountKnown || zero.ReplyCount != 0 {
+		t.Fatalf("V1 显式零计数 = %+v, %v", zero, err)
+	}
+}
+
 func TestMessageReplyCountJSONRoundTrip(t *testing.T) {
 	var msg model.Message
-	if err := json.Unmarshal([]byte(`{"id":"om_root","reply_count":7}`), &msg); err != nil || msg.ReplyCount != 7 {
+	if err := json.Unmarshal([]byte(`{"id":"om_root","reply_count":7,"reply_count_known":true}`), &msg); err != nil || msg.ReplyCount != 7 || !msg.ReplyCountKnown {
 		t.Fatalf("content_json 恢复 = %+v, %v", msg, err)
 	}
 }
