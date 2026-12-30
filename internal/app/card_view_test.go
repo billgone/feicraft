@@ -240,6 +240,159 @@ func TestCardMessageRendersReactionPillsInsideCard(t *testing.T) {
 	}
 }
 
+// cardOfficialReplicaView 是 2026-12-30 官方截图（"上班极速打卡成功"卡片）
+// 的中文内容投影：服务端按 locale 头本地化后的标题/正文/按钮。
+func cardOfficialReplicaView() *coremodel.CardView {
+	card := cardBlueView()
+	card.Header.Title = "上班极速打卡成功"
+	card.Body = []coremodel.Segment{
+		{Text: "打卡时间：09:54"},
+		{Text: "打卡地址：陆家嘴滨江中心T1座"},
+	}
+	card.Actions = []coremodel.CardAction{{
+		Method: "OPEN_URL",
+		URL:    "https://applink.feishu.cn/client/mini_program/open?appId=cli_9c21a4767c305107&mode=sidebar-semi&path=pages%2Fpunch%2Findex%3Ftype%3Dclock",
+		Label:  "查看详情",
+		Mode:   "primary",
+	}}
+	return card
+}
+
+// TestCardViewMatchesOfficialReplicaGeometry 对照 2026-12-30 官方截图复刻
+// 整张卡片：卡片外 1 DIP 内边距（横幅内缩）、三停渐变（中段 #13254B）、
+// 正文行距 38.2 DIP、卡片 pill 高 24 DIP/背景 #1F1F1F/名称 #A6A6A6/分隔线、
+// 行尾换行与 8 DIP 间距、按钮到 pill 16 DIP。
+func TestCardViewMatchesOfficialReplicaGeometry(t *testing.T) {
+	const cardWidth = 607.0
+	reactions := []messageReaction{
+		{emoji: "冰糖葫芦", reactionType: "CANDIEDHAWS", count: 1, names: "芜翼亭"},
+		{emoji: "调皮", reactionType: "WINK", count: 1, names: "芜翼亭"},
+		{emoji: "抱拳", reactionType: "SALUTE", count: 1, names: "芜翼亭"},
+		{emoji: "元宵", reactionType: "StickyRiceBalls", count: 1, names: "芜翼亭"},
+		{emoji: "微笑", reactionType: "SMILE", count: 1, names: "芜翼亭"},
+		{emoji: "勾号", reactionType: "CheckMark", count: 1, names: "芜翼亭"},
+		{emoji: "出差", reactionType: "GeneralBusinessTrip", count: 1, names: "芜翼亭"},
+	}
+	msg := cardMessage("om_card_official", cardOfficialReplicaView())
+	state := &messageListState{chatID: "oc_chat", selfID: "ou_me", Now: func() time.Time { return cardTestNow },
+		reactions: map[string][]messageReaction{"om_card_official": reactions}}
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Column(c).Width(cardWidth).Children(func() { state.cardBody(c, msg, false) })
+	}, 650, 460, ui.TesterOptions{Now: cardTestNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.SetDark(true)
+	tester.Frame()
+	img := tester.Image()
+
+	// 1 DIP 外内边距：横幅从 (1,1) 起，宽 605、高 49。
+	banner, ok := tester.Find("卡片横幅")
+	if !ok {
+		t.Fatalf("卡片横幅未渲染: %v", tester.Texts())
+	}
+	if absf(banner.X-1) > 0.6 || absf(banner.Y-1) > 0.6 || absf(banner.W-(cardWidth-2)) > 0.6 || absf(banner.H-49) > 0.6 {
+		t.Fatalf("横幅应内缩 1 DIP（宽 605 高 49）: %+v", banner)
+	}
+	// 三停渐变中段 #13254B（避开标题文字取横幅顶边内侧）。
+	midColor, _ := parseCardColor("#13254B")
+	midRegion := ui.Rect{X: banner.X + banner.W/2 - 2, Y: banner.Y + 2, W: 4, H: 8}
+	if n := countPixelsOfColor(img, midRegion, midColor, 3); n < 12 {
+		t.Fatalf("横幅中心应为三停渐变中段 #13254B（像素 = %d）: %+v", n, midRegion)
+	}
+	// 正文行距 38.2 DIP（官方实测 86px/2.25）。
+	line1, ok := tester.Find("打卡时间：09:54")
+	if !ok {
+		t.Fatalf("正文第一行未渲染: %v", tester.Texts())
+	}
+	line2, ok := tester.Find("打卡地址：陆家嘴滨江中心T1座")
+	if !ok {
+		t.Fatalf("正文第二行未渲染: %v", tester.Texts())
+	}
+	if pitch := line2.Y - line1.Y; absf(pitch-38.2) > 0.8 {
+		t.Fatalf("正文行距 = %.2f DIP，期望 38.2（官方截图）", pitch)
+	}
+	// 按钮到 pill 16 DIP；pill 高 24、胶囊圆角、背景 #1F1F1F、名称 #A6A6A6、
+	// 分隔线 #393939；前 6 枚一行、第 7 枚换行，横向/纵向间距 8 DIP。
+	button, ok := tester.AccessByRole(ui.RoleButton, "查看详情")
+	if !ok {
+		t.Fatalf("卡片按钮未渲染: %v", tester.Texts())
+	}
+	pillRects := make([]ui.Rect, 0, len(reactions))
+	for _, reaction := range reactions {
+		label := reactionPillEmojiText(reaction) + " " + reactionSummary(reaction)
+		rect, ok := tester.Find(label)
+		if !ok {
+			t.Fatalf("回应 pill %q 未渲染: %v", label, tester.Texts())
+		}
+		pillRects = append(pillRects, rect)
+	}
+	first := pillRects[0]
+	if absf(first.H-24) > 0.6 || absf(first.X-(1+cardPaddingX)) > 0.8 {
+		t.Fatalf("pill 高应 24 DIP 且左缘=外内边距+卡片内边距: %+v", first)
+	}
+	if gap := first.Y - (button.Bounds.Y + button.Bounds.H); absf(gap-16) > 0.8 {
+		t.Fatalf("按钮到 pill 间距 = %.2f DIP，期望 16（官方截图）", gap)
+	}
+	for i := 1; i < 6; i++ {
+		gap := pillRects[i].X - (pillRects[i-1].X + pillRects[i-1].W)
+		if absf(pillRects[i].Y-first.Y) > 0.6 || absf(gap-8) > 0.8 {
+			t.Fatalf("第 %d 枚 pill 应在首行且间距 8 DIP: prev=%+v cur=%+v", i, pillRects[i-1], pillRects[i])
+		}
+	}
+	seventh := pillRects[6]
+	if seventh.Y <= first.Y+first.H {
+		t.Fatalf("第 7 枚 pill 应换行: first=%+v seventh=%+v", first, seventh)
+	}
+	if vgap := seventh.Y - (first.Y + first.H); absf(vgap-8) > 0.8 {
+		t.Fatalf("换行纵向间距 = %.2f DIP，期望 8（官方截图）", vgap)
+	}
+	if absf(seventh.X-(1+cardPaddingX)) > 0.8 {
+		t.Fatalf("换行后 pill 应左对齐首行: %+v", seventh)
+	}
+	pillBg, _ := parseCardColor("#1F1F1F")
+	if n := countPixelsOfColor(img, first, pillBg, 1); n < 200 {
+		t.Fatalf("卡片 pill 背景应为 #1F1F1F（像素 = %d）: %+v", n, first)
+	}
+	pillText, _ := parseCardColor("#A6A6A6")
+	if n := countPixelsOfColor(img, first, pillText, 12); n < 8 {
+		t.Fatalf("卡片 pill 名称色应为 #A6A6A6（像素 = %d）: %+v", n, first)
+	}
+	pillDivider, _ := parseCardColor("#393939")
+	if n := countPixelsOfColor(img, first, pillDivider, 20); n < 2 {
+		t.Fatalf("卡片 pill 应有分隔线 #393939（像素 = %d）: %+v", n, first)
+	}
+	// 卡片底部内边距：末行 pill 底部到卡片底部（背景 #151515 边界）≈13 DIP
+	//（外内边距 1 + 卡片内边距 12）。
+	bg := img.At(620, 10)
+	cardBottom := -1
+	for y := int(seventh.Y + seventh.H + 34); y >= int(seventh.Y+seventh.H); y-- {
+		if img.At(int(seventh.X+4), y) != bg {
+			cardBottom = y + 1
+			break
+		}
+	}
+	if cardBottom < 0 {
+		t.Fatal("未找到卡片底部边界")
+	}
+	if bottomPad := float32(cardBottom) - (seventh.Y + seventh.H); absf(bottomPad-13) > 1 {
+		t.Fatalf("卡片底部内边距 = %.2f DIP，期望 13（官方截图）", bottomPad)
+	}
+}
+
+// TestCardGreenBannerMiddleStop 绿卡同样为三停渐变，中段 #132C10（官方
+// 调研实测基色）。
+func TestCardGreenBannerMiddleStop(t *testing.T) {
+	card := cardGreenView()
+	tester := renderCardMessages(t, []coremodel.Message{cardMessage("om_card_green_mid", card)})
+	banner, ok := tester.Find("卡片横幅")
+	if !ok {
+		t.Fatalf("绿卡横幅未渲染")
+	}
+	mid, _ := parseCardColor("#132C10")
+	region := ui.Rect{X: banner.X + banner.W/2 - 3, Y: banner.Y + 3, W: 6, H: 8}
+	if n := countPixelsOfColor(tester.Image(), region, mid, 3); n < 12 {
+		t.Fatalf("绿卡横幅中心应为三停渐变中段 #132C10（像素 = %d）: %+v", n, region)
+	}
+}
+
 // TestCardButtonOpensHTTPURL 点击蓝卡按钮经系统默认浏览器打开（假 URL
 // handler：headless tester 记录 OpenedURLs）。
 func TestCardButtonOpensHTTPURL(t *testing.T) {

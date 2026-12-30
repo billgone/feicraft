@@ -683,6 +683,17 @@ func putMessagePayload(chatID, text, requestCID, elementID string) ([]byte, erro
 	return payload, nil
 }
 
+// gatewayLocaleHeader 返回网关 HTTP locale 头的默认值：区域 Locale 为
+// 下划线形式（zh_CN/en_US），HTTP 头按惯例转连字符（zh-CN/en-US）；零值
+// 区域回退 zh-CN。
+func gatewayLocaleHeader(region auth.Region) string {
+	locale := strings.TrimSpace(region.Locale)
+	if locale == "" {
+		return "zh-CN"
+	}
+	return strings.ReplaceAll(locale, "_", "-")
+}
+
 // gatewayPost 以裸 Packet 信封向 HTTP 网关发送一次 cmd 请求（cmd 5 发送、
 // cmd 12001 sid 补拉、cmd 8 按 id 补拉共用），返回响应 body。请求头与官方
 // web 客户端一致；错误信息不携带 cookie、ticket 或请求 URL。
@@ -717,6 +728,11 @@ func (c *Client) gatewayPostWithHeaders(ctx context.Context, command int32, payl
 	req.Header.Set("X-Source", "web")
 	req.Header.Set("X-Web-Version", "3.9.32")
 	req.Header.Set("X-Request-Id", requestID)
+	// HTTP locale 头是服务端本地化组件的权威开关（URL 预览已实证仅该头
+	// 生效；2026-12-30 真机只读探针确认消息网关同规则：带 locale 头拉取
+	// CARD 消息返回中文标题/正文/按钮，不带返回英文原文）。默认按区域
+	// 语言发送（feishu zh-CN / lark en-US），显式 headers 可覆盖。
+	req.Header.Set("locale", gatewayLocaleHeader(c.region))
 	for name, value := range headers {
 		req.Header.Set(name, value)
 	}

@@ -35,22 +35,34 @@ func cardHookInit() {
 func init() { cardHookInit() }
 
 const (
-	// 卡片几何（实测：卡圆角 5-6、内边距 12、横幅高 49、横幅→正文 17、
-	// 正文行距 ≈38（行高 22-24 + 间距 14-16，取 14）、正文→按钮 20、
-	// 按钮→卡底 12）。
-	cardRadius          = 6
-	cardPaddingX        = 12
-	cardBannerHeight    = 49
-	cardBannerToBody    = 17
-	cardBodyLineGap     = 14
-	cardBodyToActions   = 20
+	// 卡片几何（2026-12-30 官方截图逐像素校准：卡片圆角 6 DIP、卡片外内边距
+	// 1 DIP、左右内边距 12 DIP、横幅高 49 DIP、正文行距 38.2 DIP、
+	// 正文→按钮、按钮→pill 16、按钮→卡底 12、pill 高 24）。
+	// cardOuterInset 是卡片外内边距（官方截图：横幅四周露出 2px@225% ≈1 DIP
+	// 卡片底色边，卡片底部 pill 下方留白 12+1=13 DIP）。
+	cardOuterInset = 1
+	cardRadius     = 6
+	cardPaddingX   = 12
+	// cardBannerHeight 横幅高（官方 225% 截图 110px ≈49 DIP）。
+	cardBannerHeight = 49
+	// cardBannerToBody 横幅→正文容器间距按官方截图正文墨迹起点相对横幅底
+	// 17.7 DIP 校准（本渲染器 14 DIP 正文行框内墨迹上留白约 4.6 DIP，故取
+	// 13）；cardBodyLineGap 正文行距按官方 38.2 DIP 校准（行高 18.67 + 19.5
+	// = 38.17）；cardBodyToActions 正文→按钮按官方按钮顶位校准为 18.5。
+	cardBannerToBody  = 13
+	cardBodyLineGap   = 19.5
+	cardBodyToActions = 18.5
+	// cardActionsToBottom 按钮行底距 12 DIP；卡片 pill 顶部另加 4 DIP，合计
+	// 按钮→pill 16 DIP（官方截图 36px@225%）。
 	cardActionsToBottom = 12
 	// 按钮几何（实测：高 32、圆角 5、描边 1px、水平内边距 13-15 取 14、
 	// 宽度随文字自适应；dump 声明值与此不符，以实测为准并已记录差异）。
-	cardButtonHeight   = 32
-	cardButtonRadius   = 5
-	cardButtonBorder   = 1
-	cardButtonPaddingX = 14
+	cardButtonHeight = 32
+	cardButtonRadius = 5
+	cardButtonBorder = 1
+	// cardButtonPaddingX 按 2026-12-30 官方截图按钮外宽 81.8 DIP 与文字墨迹
+	// 左右留白 13.3 DIP 校准（border 1 + 11.5 = 12.5 + 字形侧留白≈13.3）。
+	cardButtonPaddingX = 11.5
 	cardButtonGap      = 8
 
 	// 卡体底色（暗色实测 #292929，比气泡 #262626 亮一档；亮色无官方实测，
@@ -73,9 +85,9 @@ const (
 // 像素测量）直接冲突实证，官方按自有设计令牌渲染（2026-12-23 用户批准实测
 // 权威）。蓝卡官方渐变三段 #172F61→#13254B→#162F60 取两端（#13254B 是中位
 // 基色）；绿卡渐变端 #173812/#173A12。
-var cardThemeBannerDark = map[string][2]string{
-	"blue":  {"#172F61", "#162F60"},
-	"green": {"#173812", "#173A12"},
+var cardThemeBannerDark = map[string][3]string{
+	"blue":  {"#172F61", "#13254B", "#162F60"},
+	"green": {"#173812", "#132C10", "#173A12"},
 }
 
 // cardThemeBannerLight 是亮色主题横幅渐变回退：无官方明色实测，取 dump
@@ -142,9 +154,9 @@ func cardBannerColors(card *coremodel.CardView, dark bool) (ui.Color, ui.Color, 
 	header := card.Header
 	theme := strings.ToLower(strings.TrimSpace(header.Theme))
 	if dark {
-		if pair, ok := cardThemeBannerDark[theme]; ok {
-			start, okStart := parseCardColor(pair[0])
-			end, okEnd := parseCardColor(pair[1])
+		if stops, ok := cardThemeBannerDark[theme]; ok {
+			start, okStart := parseCardColor(stops[0])
+			end, okEnd := parseCardColor(stops[2])
 			if okStart && okEnd {
 				return start, end, true
 			}
@@ -171,6 +183,22 @@ func cardBannerColors(card *coremodel.CardView, dark bool) (ui.Color, ui.Color, 
 		}
 	}
 	return ui.Color{}, ui.Color{}, false
+}
+
+// cardBannerMidColor 返回暗色已知 theme 横幅的三停渐变中段色（2026-12-22
+// 官方调研实测基色：blue #13254B、green #132C10）；亮色/未知 theme 无
+// 中段证据返回 false（走两端声明色渐变）。
+func cardBannerMidColor(card *coremodel.CardView, dark bool) (ui.Color, bool) {
+	if !dark {
+		return ui.Color{}, false
+	}
+	theme := strings.ToLower(strings.TrimSpace(card.Header.Theme))
+	stops, ok := cardThemeBannerDark[theme]
+	if !ok {
+		return ui.Color{}, false
+	}
+	mid, ok := parseCardColor(stops[1])
+	return mid, ok
 }
 
 // cardTitleColor 返回横幅标题色。暗色已知 theme 以官方实测标题色优先
@@ -238,14 +266,19 @@ func (s *messageListState) cardBody(c *ui.Context, message coremodel.Message, se
 	dark := cardThemeDark(c)
 	startColor, endColor, hasBanner := cardBannerColors(card, dark)
 	title := strings.TrimSpace(card.Header.Title)
-	return ui.Column(c).FillWidth().Radius(cardRadius).Background(cardBackgroundColor(c)).Clip().Children(func() {
+	return ui.Column(c).FillWidth().Padding(cardOuterInset).Radius(cardRadius).Background(cardBackgroundColor(c)).Clip().Children(func() {
 		if title != "" {
-			// 横幅：线性渐变（ui 有渐变 API，无需"基色+两端色块"近似），
-			// 水平 start→end（Angle 90 = 左→右）；样式色与 theme 语义色并存
-			// 时以样式色为准。Label 供像素测试定位与无障碍语义。
+			// 横幅：三停线性渐变（2026-12-30 官方截图：blue 左#172F61→中
+			// #13254B→右#162F60，中段明显压暗；样式色与 theme 语义色并存
+			// 时以样式色为准）。Label 供像素测试定位与无障碍语义。
 			banner := ui.Row(c).FillWidth().Height(cardBannerHeight).Label("卡片横幅")
 			if hasBanner {
-				banner = banner.Gradient(startColor, endColor, 90)
+				stops := []ui.GradientStop{{Color: startColor, At: 0}}
+				if midColor, ok := cardBannerMidColor(card, dark); ok {
+					stops = append(stops, ui.GradientStop{Color: midColor, At: 0.5})
+				}
+				stops = append(stops, ui.GradientStop{Color: endColor, At: 1})
+				banner = banner.LinearGradient(ui.LinearGradient{Angle: 90, Stops: stops})
 			}
 			// 样式与 theme 均无色时无渐变：横幅退卡体底色（确定性降态）。
 			banner.PaddingX(cardPaddingX).AlignItems(ui.Center).Children(func() {
@@ -276,10 +309,11 @@ func (s *messageListState) cardBody(c *ui.Context, message coremodel.Message, se
 				}
 			})
 		}
-		// 卡片回应 pill（2026-12-29 热修）：官方客户端将回应显示在卡片
-		// 内部底部（按钮下方、与正文同左内边距）；无回应时不渲染，卡片
-		// 高度不变。按钮行自带 12 底距，pill 顶部 8 形成官方实测间距。
-		s.reactionPillRow(c, message.ID, 8, cardPaddingX, cardActionsToBottom, cardPaddingX)
+		// 卡片回应 pill（2026-12-30 官方截图精修）：卡片内部底部（按钮下方
+		// 16 DIP=按钮行底距 12+pill 顶距 4）、与正文同左内边距；pill 样式
+		// 按官方实测（背景 #1F1F1F、高 24 DIP、18 DIP 表情、名称 #A6A6A6、
+		// 分隔线 #393939、缓存行换行、间距 8 DIP）；无回应不渲染卡高不变。
+		s.reactionPillRowWithStyle(c, message.ID, cardReactionPillStyle(c), 4, cardPaddingX, cardActionsToBottom, cardPaddingX)
 	})
 }
 
@@ -332,4 +366,47 @@ func (s *messageListState) cardActionButton(c *ui.Context, action coremodel.Card
 		appLogger.Error("卡片按钮 URL 未放行（仅 http/https 可经系统浏览器打开）",
 			"method", action.Method, "url", action.URL)
 	}
+}
+
+// 卡片回应 pill 官方实测样式（2026-12-30 官方截图 @225%：高 54px≈24 DIP、
+// 背景 #1F1F1F、表情区 ≈18 DIP、名称 #A6A6A6、分隔线 #393939 高 12 DIP、
+// 行内间距 4 DIP、行间/胶囊间距 8 DIP、圆角 12 DIP 胶囊）。
+const (
+	cardPillBgDark      = "#1F1F1F"
+	cardPillTextDark    = "#A6A6A6"
+	cardPillDividerDark = "#393939"
+	cardPillEmojiSize   = float32(18)
+	cardPillPaddingY    = float32(3)
+	cardPillPaddingX    = float32(8)
+	cardPillInnerGap    = float32(4)
+	cardPillRowGap      = float32(8)
+	cardPillDividerH    = float32(12)
+	cardPillDividerW    = float32(0.5)
+	cardPillHeight      = float32(24)
+)
+
+// cardReactionPillStyle 返回卡片内回应 pill 的实测样式；暗色取官方截图
+// 实测值，明色无官方截图回退既有主题令牌（BgDetail/TextMuted/HoverDivider）。
+func cardReactionPillStyle(c *ui.Context) reactionPillStyle {
+	style := reactionPillStyle{
+		background: pal(c).BgDetail, textColor: pal(c).TextMuted, dividerColor: pal(c).HoverDivider,
+		emojiSize: cardPillEmojiSize, paddingY: cardPillPaddingY, paddingX: cardPillPaddingX,
+		innerGap: cardPillInnerGap, rowGap: cardPillRowGap, wrap: true, showDivider: true,
+		dividerHeight: cardPillDividerH, dividerWidth: cardPillDividerW, minHeight: cardPillHeight,
+	}
+	if !cardThemeDark(c) {
+		style.emojiSize, style.paddingY, style.paddingX = 16, 2, 8
+		style.rowGap, style.wrap, style.showDivider, style.minHeight = 4, false, false, 0
+		return style
+	}
+	if bg, ok := parseCardColor(cardPillBgDark); ok {
+		style.background = bg
+	}
+	if text, ok := parseCardColor(cardPillTextDark); ok {
+		style.textColor = text
+	}
+	if divider, ok := parseCardColor(cardPillDividerDark); ok {
+		style.dividerColor = divider
+	}
+	return style
 }

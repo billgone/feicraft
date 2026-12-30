@@ -1142,8 +1142,18 @@ func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
 // 官方橙色加粗艺术字 "OK"（ReactionOK 令牌）；其余协议类型命中官方雪碧图
 // 时渲染表情子图（占位名反查自协议键），未收录/unicode 回退保持文本。
 func (s *messageListState) reactionPillEmoji(c *ui.Context, reaction messageReaction) {
+	s.reactionPillEmojiWithStyle(c, reaction, bubbleReactionPillStyle(c))
+}
+
+// reactionPillEmojiWithStyle 渲染 pill 首元素：命中官方雪碧图时按样式尺寸
+// 绘制子图（气泡 16 DIP / 卡片 18 DIP）；OK 艺术字与未收录键文本回退不变。
+func (s *messageListState) reactionPillEmojiWithStyle(c *ui.Context, reaction messageReaction, style reactionPillStyle) {
 	if src := reactionPillEmojiSource(reaction); src != nil {
-		ui.Image(c, src).Fit(ui.Contain).Size(16, 16)
+		size := style.emojiSize
+		if size <= 0 {
+			size = 16
+		}
+		ui.Image(c, src).Fit(ui.Contain).Size(size, size)
 		return
 	}
 	ui.Text(c, reactionPillEmojiText(reaction)).FontSize(FontAux).
@@ -1192,28 +1202,70 @@ func (s *messageListState) reactionPillInline(c *ui.Context, messageID string) {
 	s.reactionPillRow(c, messageID, 6, 0, 0, 0)
 }
 
+// reactionPillStyle 描述一条消息回应 pill 行的可调样式：气泡默认样式与
+// 卡片实测样式共用同一渲染器（2026-12-30 官方卡片截图精修）。
+type reactionPillStyle struct {
+	background    ui.Color
+	textColor     ui.Color
+	dividerColor  ui.Color
+	emojiSize     float32
+	paddingY      float32
+	paddingX      float32
+	innerGap      float32
+	rowGap        float32
+	wrap          bool
+	showDivider   bool
+	dividerHeight float32
+	dividerWidth  float32
+	minHeight     float32
+}
+
+// bubbleReactionPillStyle 文本气泡/图片/文件卡的既有回应 pill 样式（iter-014
+// 形态，官方卡片样式另行传入 cardReactionPillStyle）。
+func bubbleReactionPillStyle(c *ui.Context) reactionPillStyle {
+	return reactionPillStyle{
+		background: pal(c).BgDetail, textColor: pal(c).TextMuted,
+		emojiSize: 16, paddingY: 2, paddingX: 8, innerGap: 4, rowGap: 4,
+	}
+}
+
 // reactionPillRow 渲染消息回应 pill 行；padding 顺序同 ui.Padding
 // （top, right, bottom, left）。无回应时不渲染任何元素（不占行高）。
-// 文本气泡与卡片消息共用同一 pill 样式与雪碧图渲染；卡片在卡体内部底部
-// 调用（官方卡片截图：按钮下方、与卡片正文同左内边距，2026-12-29 热修）。
 func (s *messageListState) reactionPillRow(c *ui.Context, messageID string, padding ...float32) {
+	s.reactionPillRowWithStyle(c, messageID, bubbleReactionPillStyle(c), padding...)
+}
+
+// reactionPillRowWithStyle 按给定样式渲染回应 pill 行（文本气泡与卡片消息
+// 共用雪碧图渲染；卡片在卡体内部底部调用，2026-12-30 官方卡片截图精修）。
+func (s *messageListState) reactionPillRowWithStyle(c *ui.Context, messageID string, style reactionPillStyle, padding ...float32) {
 	reactions := s.reactions[messageID]
 	if len(reactions) == 0 {
 		return
 	}
-	row := ui.Row(c).Gap(4).AlignItems(ui.Center)
+	row := ui.Row(c).Gap(style.rowGap).AlignItems(ui.Center)
+	if style.wrap {
+		row = row.Wrap()
+	}
 	if len(padding) > 0 {
 		row = row.Padding(padding...)
 	}
 	row.Children(func() {
 		for _, reaction := range reactions {
 			summary := reactionSummary(reaction)
-			pill := ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgDetail).AlignItems(ui.Center).
+			pill := ui.Row(c).Gap(style.innerGap).Padding(style.paddingY, style.paddingX).Radius(12).
+				Background(style.background).AlignItems(ui.Center).
 				Label(reactionPillEmojiText(reaction) + " " + summary)
+			if style.minHeight > 0 {
+				pill = pill.MinHeight(style.minHeight)
+			}
 			pill.Children(func() {
-				s.reactionPillEmoji(c, reaction)
+				s.reactionPillEmojiWithStyle(c, reaction, style)
+				if style.showDivider {
+					ui.Box(c).Width(style.dividerWidth).Height(style.dividerHeight).
+						Background(style.dividerColor).Shrink(0)
+				}
 				if summary != "" {
-					ui.Text(c, summary).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
+					ui.Text(c, summary).FontSize(FontAux).TextColor(style.textColor).SingleLine()
 				}
 			})
 			ui.TooltipBase(c, pill, func(tip ui.Element) {

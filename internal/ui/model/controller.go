@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -2596,7 +2597,8 @@ func (c *Controller) refreshChatMessageStates(client Client, accountID string, g
 		merged := c.mergeMentionBackfillMessage(local, server)
 		if merged.Status == local.Status && merged.Text == local.Text &&
 			len(merged.Mentions) == len(local.Mentions) &&
-			urlPreviewsEqual(merged.URLPreviews, local.URLPreviews) {
+			urlPreviewsEqual(merged.URLPreviews, local.URLPreviews) &&
+			reflect.DeepEqual(merged.Card, local.Card) && merged.CardSummary == local.CardSummary {
 			continue
 		}
 		rec.log[i] = merged
