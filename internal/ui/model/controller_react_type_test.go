@@ -246,6 +246,36 @@ func TestReactionEventDeltaRemovalKeepsOtherTypes(t *testing.T) {
 	}
 }
 
+// TestReactionViewsPreserveAppendOrder 缺陷复现（2026-12-30 用户真机实测）：
+// 回应 pill 应按追加顺序显示（新表情追加在末尾），不得按协议键字母序
+// 重新插入排序（SMILE 后加 OK 被插到前面）。覆盖本地新增与增量事件两条
+// 路径。
+func TestReactionViewsPreserveAppendOrder(t *testing.T) {
+	chat := newReactionTypeChat()
+	msg := knownMessage()
+	msg.SelfReactionTypes = []string{"THUMBSUP"}
+	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
+		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_peer"}}}}}
+	c := reactionTypeController(t, chat, msg)
+	// CLAP 字母序在 THUMBSUP 之前，追加顺序应保持 THUMBSUP 在前。
+	if err := c.ReactToMessageWith(context.Background(), "om_a", "CLAP"); err != nil {
+		t.Fatal(err)
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 2 || views[0].Type != "THUMBSUP" || views[1].Type != "CLAP" {
+		t.Fatalf("本地新增后回应顺序应保持追加顺序 THUMBSUP→CLAP: %#v", views)
+	}
+	// 增量事件新增 FISTBUMP（字母序在两者之前）也应追加在末尾。
+	if !c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 20,
+		Reactions: []coremodel.Reaction{{Type: "FISTBUMP", Count: 1, UserIDs: []string{"ou_peer"}}}}) {
+		t.Fatal("增量事件未被接受")
+	}
+	views = reactionState(c, "om_a")
+	if len(views) != 3 || views[0].Type != "THUMBSUP" || views[1].Type != "CLAP" || views[2].Type != "FISTBUMP" {
+		t.Fatalf("增量事件后回应顺序应为 THUMBSUP→CLAP→FISTBUMP: %#v", views)
+	}
+}
+
 func TestReactToMessageWithPersistsTypeKey(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)

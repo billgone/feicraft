@@ -314,6 +314,13 @@ func TestReactionPickerDeltaPushPreservesEarlierPills(t *testing.T) {
 			t.Fatalf("增量推送后卡片应保留全部回应 pill（缺 %q）: %v", want, tester.Texts())
 		}
 	}
+	// 显示顺序应按追加顺序（OK→赞→碰拳），不得按字母序把 FISTBUMP 插到最前。
+	first, okFirst := tester.Find("OK ou_me")
+	second, okSecond := tester.Find("赞 ou_me")
+	third, okThird := tester.Find("碰拳 ou_peer")
+	if !okFirst || !okSecond || !okThird || !(first.X < second.X && second.X < third.X) {
+		t.Fatalf("回应 pill 应按追加顺序排列: OK=%+v 赞=%+v 碰拳=%+v", first, second, third)
+	}
 }
 
 // TestReactionPickerEscapeAndOutsideClickClose 选择器 Esc/外部点击关闭

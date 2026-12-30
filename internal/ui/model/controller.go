@@ -3764,10 +3764,15 @@ func (c *Controller) Send(ctx context.Context) error {
 // reactionViewsLocked 从消息快照派生稳定、去重的回应展示。调用方持有 c.mu。
 func (c *Controller) reactionViewsLocked(message coremodel.Message) []ReactionView {
 	byType := map[string]ReactionView{}
+	// 顺序按快照内首次出现顺序保留（本地新增/增量推送均追加在末尾，服务端
+	// 拉取列表亦按时间序返回）；不得按协议键字母序重排，否则新表情会被
+	// "插入"到既有 pill 之间而不是追加（2026-12-30 用户真机实测）。
+	order := make([]string, 0, 4)
 	for _, snapshot := range message.Reactions {
 		for _, reaction := range snapshot.Reactions {
 			view, ok := byType[reaction.Type]
 			if !ok {
+				order = append(order, reaction.Type)
 				view = ReactionView{Type: reaction.Type}
 				if reaction.Type == "OK" {
 					view.Emoji = "👍"
@@ -3794,13 +3799,8 @@ func (c *Controller) reactionViewsLocked(message coremodel.Message) []ReactionVi
 			byType[reaction.Type] = view
 		}
 	}
-	types := make([]string, 0, len(byType))
-	for reactionType := range byType {
-		types = append(types, reactionType)
-	}
-	sort.Strings(types)
-	views := make([]ReactionView, 0, len(types))
-	for _, reactionType := range types {
+	views := make([]ReactionView, 0, len(order))
+	for _, reactionType := range order {
 		view := byType[reactionType]
 		for _, selfType := range message.SelfReactionTypes {
 			if selfType == reactionType {
