@@ -204,6 +204,7 @@ type App struct {
 	waveMu      sync.Mutex
 	waveOptions Wave3Options
 	waveAccount string
+	mediaChatID string
 	waveErr     error
 
 	avatarMu sync.RWMutex
@@ -571,6 +572,7 @@ func (a *App) NativeView() func(*ui.Context) { return a.view }
 func (a *App) refresh(state uimodel.State) {
 	a.waveMu.Lock()
 	a.syncWaveAccountLocked(a.controller.AccountID(), state.SignedIn)
+	a.syncMediaChatLocked(state.ActiveChatID)
 	a.waveMu.Unlock()
 	a.resetAccountScopedState(state.SignedIn)
 	a.windowMu.RLock()
@@ -735,6 +737,7 @@ func (a *App) syncWaveAccountLocked(accountID string, signedIn bool) {
 	if a.waveAccount == accountID {
 		return
 	}
+	a.mediaChatID = ""
 	if a.messageList.Media != nil {
 		_ = a.messageList.Media.Close()
 		a.messageList.Media = nil
@@ -767,6 +770,18 @@ func (a *App) syncWaveAccountLocked(accountID string, signedIn bool) {
 	}
 	a.waveErr = nil
 	a.messageList.Media = NewMediaUI(service, a.waveOptions.Media.Preview, NewMediaFileSaver(service), a.waveOptions.Media.Chooser)
+}
+
+// syncMediaChatLocked 在活动会话切换时释放上一会话的解码位图缓存（调用方
+// 持有 waveMu）：避免切换后旧会话图片仍驻留内存。
+func (a *App) syncMediaChatLocked(chatID string) {
+	if a.mediaChatID == chatID {
+		return
+	}
+	a.mediaChatID = chatID
+	if a.messageList.Media != nil {
+		a.messageList.Media.ReleaseDecoded()
+	}
 }
 
 func (a *App) ensureModules() error {

@@ -4,9 +4,12 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
+	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/qiangyt/FeiCraft/internal/app"
@@ -85,7 +88,38 @@ func isInformationOnlyCommand(rest []string) bool {
 	return len(rest) == 2 && rest[0] == "login" && (rest[1] == "-h" || rest[1] == "--help")
 }
 
+// defaultMemoryLimitMB 是 Go 堆软上限默认值（MiB）：限制 GC 留出的堆余量
+// 并更积极归还内存，降低常驻 RSS；FEICRAFT_MEMORY_LIMIT_MB 可覆盖（0 关闭）。
+const defaultMemoryLimitMB = 96
+
+// memoryLimitBytes 解析 Go 堆软上限；非法值返回默认值并附告警（禁止静默
+// 兜底，AGENTS.md 第 19 条）。
+func memoryLimitBytes(getenv func(string) string) (int64, string) {
+	raw := strings.TrimSpace(getenv("FEICRAFT_MEMORY_LIMIT_MB"))
+	if raw == "" {
+		return defaultMemoryLimitMB << 20, ""
+	}
+	mb, err := strconv.Atoi(raw)
+	if err != nil || mb < 0 {
+		return defaultMemoryLimitMB << 20, fmt.Sprintf("FEICRAFT_MEMORY_LIMIT_MB=%q 非法，使用默认 %dMiB", raw, defaultMemoryLimitMB)
+	}
+	if mb == 0 {
+		return math.MaxInt64, ""
+	}
+	return int64(mb) << 20, ""
+}
+
+// applyMemoryLimit 应用堆软上限并返回告警文本（空表示正常）。
+func applyMemoryLimit(getenv func(string) string, set func(int64) int64) string {
+	limit, warning := memoryLimitBytes(getenv)
+	set(limit)
+	return warning
+}
+
 func start(region auth.Region) error {
+	if warning := applyMemoryLimit(os.Getenv, debug.SetMemoryLimit); warning != "" {
+		logging.Component("main").Warn(warning)
+	}
 	logging.Component("main").Info("启动 FeiCraft", "region", region.Name)
 	a, err := desktop.New(desktop.Options{Region: region})
 	if err != nil {

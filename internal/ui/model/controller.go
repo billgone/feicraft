@@ -245,6 +245,10 @@ type ChatEntry struct {
 // 内存里无限增长。
 const maxChatLogLines = 200
 
+// inactiveChatLogLines 是非活动会话在内存中保留的消息条数：其余从 SQLite
+// 按需重载（2026-12-30 内存优化，避免上百会话各常驻 200 条）。
+const inactiveChatLogLines = 20
+
 // cursorKindPeerRead 是对端已读水位的持久化游标 kind（iter-010）：复用
 // cursors 表（零 schema 改动），只前进不回退；对端已读证据见
 // docs/research/iter-010-read-receipt-protocol.md §3。
@@ -306,6 +310,9 @@ type chatRecord struct {
 	// windowLimit 是本会话的显示窗口上限。默认 200；用户加载更早消息后
 	// 向上增长（锚点在最新一端），实时消息按该上限滑动裁剪。
 	windowLimit int
+	// trimmed 表示内存窗口已裁剪为 inactiveChatLogLines，激活时需从
+	// SQLite 重载完整显示窗口（2026-12-30 内存优化）。
+	trimmed bool
 	// sentIDs 在无存储兼容模式下抑制发送回显。
 	sentIDs map[string]struct{}
 }
@@ -316,6 +323,35 @@ func (r *chatRecord) limit() int {
 		return maxChatLogLines
 	}
 	return r.windowLimit
+}
+
+// activeWindowLimitLocked 返回会话在内存中应保留的窗口：活动会话用用户
+// 窗口（默认 200），非活动会话在有存储时压到 inactiveChatLogLines。
+func (c *Controller) activeWindowLimitLocked(rec *chatRecord, chatID string) int {
+	limit := rec.limit()
+	if c.store != nil && c.state.ActiveChatID != chatID && limit > inactiveChatLogLines {
+		return inactiveChatLogLines
+	}
+	return limit
+}
+
+// trimInactiveChatLocked 把切出会话的内存窗口裁到 inactiveChatLogLines，
+// 标记 trimmed 以便再次激活时从库重载。调用方持有 c.mu。
+func (c *Controller) trimInactiveChatLocked(rec *chatRecord, accountID string) {
+	if c.store == nil || rec == nil {
+		return
+	}
+	limit := rec.limit()
+	if limit > inactiveChatLogLines {
+		limit = inactiveChatLogLines
+	}
+	if len(rec.log) <= limit {
+		return
+	}
+	rec.log = append([]coremodel.Message(nil), rec.log[len(rec.log)-limit:]...)
+	rec.trimmed = true
+	rec.hasEarlier = true
+	c.rebuildChatLinesLocked(rec, accountID)
 }
 
 // Controller serializes session and presentation transitions. Network work runs
@@ -1332,7 +1368,9 @@ func (c *Controller) hydrateStore(accountID string) ([]hydratedChat, bool) {
 	result := make([]hydratedChat, 0, len(chats))
 	failed := false
 	for _, chat := range chats {
-		messages, hasEarlier, err := c.loadStorePage(c.ctx, accountID, chat.ChatID, 0, maxChatLogLines)
+		// 非活动会话初始只加载最近 inactiveChatLogLines 条；选中时按需从
+		// SQLite 重载完整显示窗口（2026-12-30 内存优化）。
+		messages, hasEarlier, err := c.loadStorePage(c.ctx, accountID, chat.ChatID, 0, inactiveChatLogLines)
 		if err != nil {
 			failed = true
 			continue
@@ -1536,6 +1574,7 @@ func (c *Controller) install(data coremodel.SessionData) error {
 			c.rebuildChatLinesLocked(rec, accountID)
 			rec.unread = chat.unread
 			rec.hasEarlier = chat.hasEarlier
+			rec.trimmed = len(rec.log) >= inactiveChatLogLines && chat.hasEarlier
 			rec.historyBefore = int64(earliestPosition(rec.log))
 			if len(rec.log) > 0 {
 				last := rec.log[len(rec.log)-1]
@@ -1852,7 +1891,12 @@ func (c *Controller) applyCatchup(ctx context.Context, client Client, accountID 
 		if message.ChatType != coremodel.ChatTypeUnknown {
 			rec.chatType = message.ChatType
 		}
-		rec.log = mergeMessages(rec.limit(), rec.log, []coremodel.Message{message})
+		window := c.activeWindowLimitLocked(rec, message.ChatID)
+		before := len(rec.log)
+		rec.log = mergeMessages(window, rec.log, []coremodel.Message{message})
+		if window < rec.limit() && (len(rec.log) < before || len(rec.log) >= window) {
+			rec.trimmed = true
+		}
 		c.rebuildChatLinesLocked(rec, accountID)
 		c.noteChatTailLocked(rec, message, accountID)
 		rec.atMe = message.AtMe
@@ -2750,10 +2794,14 @@ func (c *Controller) consume(client Client) {
 					rec.chatType = stored.ChatType
 				}
 				rec.log = append(rec.log, stored)
-				if len(rec.log) > rec.limit() {
-					rec.log = rec.log[len(rec.log)-rec.limit():]
+				window := c.activeWindowLimitLocked(rec, stored.ChatID)
+				if len(rec.log) > window {
+					rec.log = rec.log[len(rec.log)-window:]
+					if window < rec.limit() {
+						rec.trimmed = true
+					}
 				}
-				rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, false), rec.limit())
+				rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, false), window)
 				c.noteChatTailLocked(rec, stored, accountID)
 				c.bumpChatRankLocked(rec)
 				rec.atMe = stored.AtMe
@@ -2926,11 +2974,40 @@ func (c *Controller) SelectChat(chatID string) error {
 	if chatID == "" {
 		return errors.New("chat ID is required")
 	}
+	// 目标会话若因非活动被裁剪，先在锁外从 SQLite 重载完整显示窗口
+	// （2026-12-30 内存优化）。
+	c.mu.Lock()
+	needReload := false
+	reloadLimit := maxChatLogLines
+	accountID := c.accountID
+	if rec, ok := c.chats[chatID]; ok && rec.trimmed && c.store != nil {
+		needReload = true
+		reloadLimit = rec.limit()
+	}
+	c.mu.Unlock()
+	var reloaded []coremodel.Message
+	var reloadedHasEarlier bool
+	reloadOK := false
+	if needReload {
+		messages, hasEarlier, err := c.loadStorePage(c.ctx, accountID, chatID, 0, reloadLimit)
+		if err != nil {
+			c.logger.Error("会话窗口重载失败", "chat_id", chatID, "error", logging.RedactText(err.Error()))
+		} else {
+			reloaded, reloadedHasEarlier, reloadOK = messages, hasEarlier, true
+		}
+	}
 	c.mu.Lock()
 	rec, ok := c.chats[chatID]
 	var last coremodel.Message
 	hasLast := false
 	if ok {
+		if reloadOK && rec.trimmed {
+			rec.log = reloaded
+			rec.hasEarlier = reloadedHasEarlier
+			rec.trimmed = false
+			rec.historyBefore = int64(earliestPosition(rec.log))
+			c.backfillCachedSenderNamesLocked(rec, accountID)
+		}
 		rec.unread = 0
 		// F4：选中时按最新解析缓存重建消息行，其他会话解析出的发送者名
 		// 立即反映到本会话转录。
@@ -2943,8 +3020,13 @@ func (c *Controller) SelectChat(chatID string) error {
 	}
 	// 草稿与引用条跟随会话（官方 handleUpdatePostDraft 以 chatId 为键）：
 	// 切出会话收起当前草稿/引用，切入会话恢复其草稿/引用（无则空），互不
-	// 串扰。
+	// 串扰。切出会话同时裁剪其内存窗口（2026-12-30 内存优化）。
 	if prev := c.state.ActiveChatID; prev != "" {
+		if prev != chatID {
+			if prevRec, ok := c.chats[prev]; ok {
+				c.trimInactiveChatLocked(prevRec, c.accountID)
+			}
+		}
 		c.drafts[prev] = c.state.Draft
 		c.replies[prev] = c.state.ActiveReply
 	}
@@ -3739,10 +3821,14 @@ func (c *Controller) Send(ctx context.Context) error {
 	}
 	if !found {
 		rec.log = append(rec.log, stored)
-		if len(rec.log) > rec.limit() {
-			rec.log = rec.log[len(rec.log)-rec.limit():]
+		window := c.activeWindowLimitLocked(rec, chatID)
+		if len(rec.log) > window {
+			rec.log = rec.log[len(rec.log)-window:]
+			if window < rec.limit() {
+				rec.trimmed = true
+			}
 		}
-		rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, true), rec.limit())
+		rec.lines = appendBounded(rec.lines, c.messageLineLocked(accountID, stored, true), window)
 	}
 	c.noteChatTailLocked(rec, stored, accountID)
 	c.bumpChatRankLocked(rec)

@@ -546,3 +546,45 @@ func TestDecodedImageEvictsByByteBudget(t *testing.T) {
 		t.Fatalf("超字节预算应淘汰最旧解码图，缓存数 = %d，want 1", n)
 	}
 }
+
+// 内存优化（2026-12-30 续）：切换会话时释放已解码位图缓存，切回后按需
+// 重新解码；避免旧会话图片在切换后继续驻留。
+func TestMediaUIReleaseDecodedClearsCacheAndReloads(t *testing.T) {
+	mediaUI := NewMediaUI(newFakeMediaStore(t), nil, nil, nil)
+	entry := media.Entry{Path: writeTestPNG(t, "release.png", 64), Size: 1}
+	if _, err := mediaUI.decodedImage(entry); err != nil {
+		t.Fatal(err)
+	}
+	if mediaUI.decodes() != 1 {
+		t.Fatalf("首次解码次数 = %d，want 1", mediaUI.decodes())
+	}
+	mediaUI.ReleaseDecoded()
+	mediaUI.mu.Lock()
+	cached := len(mediaUI.decoded)
+	total := mediaUI.decodedTotal
+	mediaUI.mu.Unlock()
+	if cached != 0 || total != 0 {
+		t.Fatalf("ReleaseDecoded 后缓存应为空，cached=%d total=%d", cached, total)
+	}
+	if _, err := mediaUI.decodedImage(entry); err != nil {
+		t.Fatal(err)
+	}
+	if mediaUI.decodes() != 2 {
+		t.Fatalf("释放后再次解码次数 = %d，want 2", mediaUI.decodes())
+	}
+}
+
+func writeTestPNG(t *testing.T, name string, side int) string {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, side, side))
+	path := filepath.Join(t.TempDir(), name)
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(file, img); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	return path
+}

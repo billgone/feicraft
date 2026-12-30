@@ -89,7 +89,7 @@ const maxDecodedSide = 1024
 
 // maxDecodedBytes 是解码位图缓存的总字节预算（w*h*4 近似）：即使缩放后
 // 仍按预算淘汰最旧项，防止长会话滚动积累。单张超过预算时保留最新一张。
-const maxDecodedBytes int64 = 48 << 20
+const maxDecodedBytes int64 = 32 << 20
 
 // NewMediaUI 创建富媒体 UI；nil 保存器采用安全的错误回退。
 func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, chooser SaveChooser) *MediaUI {
@@ -103,15 +103,24 @@ func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, cho
 	}
 }
 
-// Close 取消尚未完成的下载与保存，释放解码位图缓存与原生预览资源。
-func (m *MediaUI) Close() error {
-	m.cancel()
+// ReleaseDecoded 清空已解码位图缓存（保留下载/行状态）：切换会话时调用，
+// 常驻解码内存由"历史累计"降为当前会话；切回旧会话按需从磁盘重新解码。
+func (m *MediaUI) ReleaseDecoded() {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	m.decoded = map[string]ui.ImageSource{}
 	m.decodeBytes = map[string]int64{}
 	m.decodeOrder = nil
 	m.decodedTotal = 0
 	m.mu.Unlock()
+}
+
+// Close 取消尚未完成的下载与保存，释放解码位图缓存与原生预览资源。
+func (m *MediaUI) Close() error {
+	m.cancel()
+	m.ReleaseDecoded()
 	if m.preview != nil {
 		return m.preview.Close()
 	}
