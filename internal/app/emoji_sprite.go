@@ -10,6 +10,7 @@ import (
 	"embed"
 	"encoding/json"
 	"image"
+	"image/color"
 	_ "image/png"
 	"os"
 	"path/filepath"
@@ -142,7 +143,69 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 	if err != nil {
 		return nil
 	}
-	return &emojiSpriteAtlas{image: img, coords: coords, keys: keys, sources: map[string]ui.ImageSource{}}
+	// 预裁剪为显示所需尺寸并丢弃整张原图（2026-12-30 内存优化）：原图
+	// 1785×1728 RGBA 常驻 12.3MB，全部 266 个表情子图再占 9.8MB；按显示
+	// 24 DIP（2.5x DPI≈60px）裁剪为 ≤64px 子图后合计约 4MB。
+	return &emojiSpriteAtlas{coords: coords, keys: keys, sources: compactEmojiSources(img, coords)}
+}
+
+// emojiCellMaxSide 是表情子图预裁剪的最大边（像素）：24 DIP 在 2.5x DPI
+// 下约 60px，64 留少量余量。
+const emojiCellMaxSide = 64
+
+// compactEmojiSources 把雪碧图坐标区按 ≤emojiCellMaxSide 均值缩小为独立
+// Bitmap，原图随后可被 GC 回收。
+func compactEmojiSources(img image.Image, coords map[string]emojiSpriteCoord) map[string]ui.ImageSource {
+	sources := make(map[string]ui.ImageSource, len(coords))
+	for name, c := range coords {
+		cell := shrinkEmojiCell(img, image.Rect(c.X, c.Y, c.X+c.W, c.Y+c.H), emojiCellMaxSide)
+		sources[name] = ui.NewBitmap(cell)
+	}
+	return sources
+}
+
+// shrinkEmojiCell 对源矩形做均值缩小（与 MyGo DecodeBitmapScaled 同思路），
+// 保持宽高比且不超过 maxSide；源本身不超过上限时原样拷贝。
+func shrinkEmojiCell(img image.Image, r image.Rectangle, maxSide int) *image.RGBA {
+	sw, sh := r.Dx(), r.Dy()
+	w, h := sw, sh
+	if sw > maxSide || sh > maxSide {
+		if sw > sh {
+			w, h = maxSide, max(sh*maxSide/sw, 1)
+		} else {
+			w, h = max(sw*maxSide/sh, 1), maxSide
+		}
+	}
+	out := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		y0, y1 := y*sh/h, (y+1)*sh/h
+		if y1 <= y0 {
+			y1 = y0 + 1
+		}
+		for x := 0; x < w; x++ {
+			x0, x1 := x*sw/w, (x+1)*sw/w
+			if x1 <= x0 {
+				x1 = x0 + 1
+			}
+			var sum [4]uint32
+			var n uint32
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					cr, cg, cb, ca := img.At(r.Min.X+sx, r.Min.Y+sy).RGBA()
+					sum[0] += cr
+					sum[1] += cg
+					sum[2] += cb
+					sum[3] += ca
+					n++
+				}
+			}
+			out.SetRGBA(x, y, color.RGBA{
+				R: uint8(sum[0] / n >> 8), G: uint8(sum[1] / n >> 8),
+				B: uint8(sum[2] / n >> 8), A: uint8(sum[3] / n >> 8),
+			})
+		}
+	}
+	return out
 }
 
 // emojiSpriteKeyMap 返回占位名→官方 EMOTION key 的独立副本，供控制器构造
@@ -174,8 +237,8 @@ func emojiPlaceholderForKey(key string) string {
 	return ""
 }
 
-// emojiSpriteSource 返回占位名对应的雪碧图子图 ImageSource（裁剪 96x96
-// 源区）；占位名不带方括号。未收录返回 nil（调用方保留原文本）。
+// emojiSpriteSource 返回占位名对应的表情子图 ImageSource（生产图集已在
+// 加载时按 ≤64px 预裁剪并缓存）；占位名不带方括号。未收录返回 nil。
 func emojiSpriteSource(placeholder string) ui.ImageSource {
 	if emojiAtlas == nil {
 		return nil
@@ -200,6 +263,9 @@ func emojiSpriteSource(placeholder string) ui.ImageSource {
 		if existing, ok := emojiAtlas.sources[placeholder]; ok {
 			emojiAtlas.srcMu.Unlock()
 			return existing
+		}
+		if emojiAtlas.sources == nil {
+			emojiAtlas.sources = map[string]ui.ImageSource{}
 		}
 		emojiAtlas.sources[placeholder] = src
 		emojiAtlas.srcMu.Unlock()

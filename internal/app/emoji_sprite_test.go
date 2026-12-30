@@ -156,3 +156,26 @@ func TestEmojiSpriteSourceCached(t *testing.T) {
 		t.Fatal("同一占位名应复用缓存的 ImageSource（避免每帧重新拷贝 Bitmap）")
 	}
 }
+
+// TestEmojiAtlasCompactNoFullSheetRetained 钉住表情图集内存上限：生产加载
+// 后不再常驻整张 1785×1728 原图（RGBA 12.3MB），而是启动时按显示所需
+// （24 DIP，2.5x DPI≈60px）预裁剪为 ≤64px 的子图，全部 266 个表情常驻
+// 解码内存由 ~22MB 降到 ~4MB。
+func TestEmojiAtlasCompactNoFullSheetRetained(t *testing.T) {
+	if emojiAtlas == nil {
+		t.Fatal("内嵌表情图集应已加载")
+	}
+	if emojiAtlas.image != nil {
+		t.Fatalf("生产图集不应保留整张原图（bounds=%v）", emojiAtlas.image.Bounds())
+	}
+	for name := range emojiAtlas.coords {
+		src := emojiSpriteSource(name)
+		if src == nil {
+			t.Fatalf("占位 %q 缺少预裁剪子图", name)
+		}
+		w, h := ui.ImageSize(src)
+		if w <= 0 || h <= 0 || w > 64 || h > 64 {
+			t.Fatalf("占位 %q 子图尺寸 %vx%v 应 ≤64px", name, w, h)
+		}
+	}
+}
