@@ -274,6 +274,48 @@ func TestMessageFromV1EntityProjectsAttachmentsAndSystem(t *testing.T) {
 	}
 }
 
+func TestMessageFromV1EntityProjectsNestedSystemValuesAndActions(t *testing.T) {
+	system := replyEntity(t, "om_system_nested", 7)
+	system.Type = pbbasicentities.Message_SYSTEM.Enum()
+	system.Content = &pbbasicentities.Content{
+		Template: proto.String("{user}"),
+		SystemContentValues: map[string]*pbbasicentities.Content_SystemContentValue{
+			"user": {Type: pbbasicentities.Content_USER.Enum(), ContentValues: []*pbbasicentities.Content_SystemContentValue_ContentValue{
+				{Value: proto.String("Alice"), Id: proto.String("ou_a"), IsClickable: proto.Bool(true)},
+				{Value: proto.String("!"), Id: proto.String("ou_b")},
+			}},
+		},
+		ItemActions: map[int32]*pbbasicentities.SystemMessageItemAction{
+			1: {Action: &pbbasicentities.SystemMessageItemAction_InviteAtChatters_{InviteAtChatters: &pbbasicentities.SystemMessageItemAction_InviteAtChatters{AtChatterIds: []int64{42}}}},
+			2: {Action: &pbbasicentities.SystemMessageItemAction_Url_{Url: &pbbasicentities.SystemMessageItemAction_Url{Web: proto.String("https://example.test")}}},
+			3: {Action: &pbbasicentities.SystemMessageItemAction_LarkCommand_{LarkCommand: &pbbasicentities.SystemMessageItemAction_LarkCommand{Cmd: proto.Int32(99)}}},
+			4: {Action: &pbbasicentities.SystemMessageItemAction_ChatterTooltip_{ChatterTooltip: &pbbasicentities.SystemMessageItemAction_ChatterTooltip{}}},
+		},
+	}
+	msg, err := messageFromV1Entity("", system)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := msg.SystemEvent.Values["user"]
+	if value.Text != "Alice!" || len(value.IDs) != 1 || value.IDs[0] != "ou_a" || !value.Clickable {
+		t.Fatalf("嵌套系统变量 = %+v", value)
+	}
+	if len(msg.SystemEvent.Actions) != 4 || msg.SystemEvent.Actions[1].Kind != "invite_at_chatters" || msg.SystemEvent.Actions[2].Kind != "url" || msg.SystemEvent.Actions[3].Kind != "lark_command" || msg.SystemEvent.Actions[4].Kind != "chatter_tooltip" {
+		t.Fatalf("系统动作 = %+v", msg.SystemEvent.Actions)
+	}
+
+	for _, bad := range []*pbbasicentities.Content{
+		{SystemContentValues: map[string]*pbbasicentities.Content_SystemContentValue{"user": {}}},
+		{SystemContentValues: map[string]*pbbasicentities.Content_SystemContentValue{"user": {ContentValues: []*pbbasicentities.Content_SystemContentValue_ContentValue{nil}}}},
+		{ItemActions: map[int32]*pbbasicentities.SystemMessageItemAction{1: nil}},
+	} {
+		system.Content = bad
+		if _, err := messageFromV1Entity("", system); err == nil {
+			t.Fatalf("坏系统内容被静默接受: %+v", bad)
+		}
+	}
+}
+
 func TestMessageFromV1EntityRejectsBadAttachmentFields(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
