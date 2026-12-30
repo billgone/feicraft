@@ -31,6 +31,27 @@ const (
 	threadPanelGap        = float32(8)
 )
 
+// releaseThreadPanelResources 在侧栏完全关闭后释放虚拟列表、摘要与回应缓存，
+// 避免已关闭详情继续持有可见行、文本测量与 GPU 图片引用。
+func (a *App) releaseThreadPanelResources() {
+	a.threadList.list = ui.ListState{}
+	a.threadList.selected = -1
+	a.threadList.revealID = ""
+	a.threadList.hoverKeep = ""
+	a.threadList.quoteSummaries = nil
+	a.threadList.reactions = nil
+	a.threadList.card = nil
+	a.threadList.cardAnchor = ui.Element{}
+	a.threadList.cardAnchorSet = false
+	a.threadList.labelMu.Lock()
+	a.threadList.labelTexts = nil
+	a.threadList.labelSummary = ""
+	a.threadList.labelPrint = 0
+	a.threadList.labelRows = nil
+	a.threadList.labelMu.Unlock()
+	a.messageActions.threadHovered = map[string]bool{}
+}
+
 // viewThreadPanel 渲染固定 351 DIP 的回复详情页。外层宽度含 1px 左边框；
 // 主控负责 margin-right 动画与 ≤700 DIP cover 包装，本函数不读取窗口宽度。
 func (a *App) viewThreadPanel(c *ui.Context, state nativeState, thread *uimodel.ThreadDetailState, actions threadPanelActions) ui.Element {
@@ -49,7 +70,6 @@ func (a *App) viewThreadPanel(c *ui.Context, state nativeState, thread *uimodel.
 	a.threadList.selfAvatarURL = state.selfAvatarURL
 	a.threadList.threadPlain = true
 	a.threadList.reactions = projectMessageReactions(state.activeReactions)
-	a.threadList.rebuildQuoteSummaries(appendThreadMessages(thread))
 	panel := ui.Box(c).Width(ThreadPanelWidth).FillHeight().Shrink(0).
 		Border(1, threadPanelBorderColor(c)).Background(threadPanelBackground(c)).Label("回复详情页")
 	panel.Children(func() {
@@ -106,7 +126,8 @@ func (a *App) threadPanelHeader(c *ui.Context, thread *uimodel.ThreadDetailState
 
 func (a *App) threadRootMessage(c *ui.Context, state nativeState, thread *uimodel.ThreadDetailState, actions threadPanelActions) {
 	message := *thread.Root
-	ui.Column(c).FillWidth().Shrink(0).Padding(threadPanelGap, 14, 0, 14).Label("线程根消息").Children(func() {
+	container := ui.Column(c).FillWidth().Shrink(0).Padding(threadPanelGap, 14, 0, 14).Label("线程根消息")
+	container.Children(func() {
 		a.threadMetadata(c, state, message, actions)
 		content := ui.Column(c).MaxWidth(threadPanelContentMax).MarginLeft(threadPanelAvatarSize + threadPanelGap).Gap(2).Label("根消息内容")
 		content.Children(func() {
@@ -115,6 +136,10 @@ func (a *App) threadRootMessage(c *ui.Context, state nativeState, thread *uimode
 		})
 		a.threadReplyMeta(c, message)
 	})
+	if a.messageActions.threadHovered == nil {
+		a.messageActions.threadHovered = map[string]bool{}
+	}
+	a.messageActions.threadHovered[message.ID] = container.Hovered()
 }
 
 // threadReplyMeta 保留官方根消息蓝色 N 条回复展示；详情页内没有 onClick，
@@ -144,15 +169,16 @@ func (a *App) threadMetadata(c *ui.Context, state nativeState, message coremodel
 			ui.Text(c, sender).FontSize(12).FixedLineHeight(20).TextColor(pal(c).TextMuted).SingleLine().Shrink(1)
 			ui.Text(c, message.CreatedAt.Format("15:04")).FontSize(12).FixedLineHeight(20).TextColor(pal(c).TextMuted).SingleLine()
 		})
-		a.threadToolbar(c, state, message, actions, row)
 	})
+	if a.messageActions.threadHovered[message.ID] || (a.messageActions.moreOpen && a.messageActions.moreMessageID == message.ID) {
+		a.threadToolbar(c, state, message, actions, row)
+	}
 }
 
 // threadToolbar 是 metadata 行内的 absolute top4/right14 hover 工具条，
 // 不使用主消息列表的浮动 Overlay。官方直接动作为 Reaction/Forward/
 // ViewInChat/More；Reedit 明确置于 More 并标注暂未接入。
 func (a *App) threadToolbar(c *ui.Context, state nativeState, message coremodel.Message, actions threadPanelActions, row ui.Element) {
-	var keep bool
 	bar := ui.Row(c).Absolute().Top(4).Right(14).Height(hoverBarHeight).Radius(8).
 		Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).AlignItems(ui.Center).
 		Opacity(0).Label("线程消息操作")
@@ -209,23 +235,10 @@ func (a *App) threadToolbar(c *ui.Context, state nativeState, message coremodel.
 			a.messageActions.moreOpen = open
 			a.messageActions.moreMessageID = message.ID
 		}
-		keep = bar.Hovered() || open || trigger.Hovered()
 	})
-	if keep || row.Hovered() {
-		bar.Opacity(1)
-	}
-}
-
-// appendThreadMessages 返回根与回复的只读拼接，供回应 pill 查询；不修改快照。
-func appendThreadMessages(thread *uimodel.ThreadDetailState) []coremodel.Message {
-	if thread == nil {
-		return nil
-	}
-	messages := make([]coremodel.Message, 0, len(thread.Replies)+1)
-	if thread.Root != nil {
-		messages = append(messages, *thread.Root)
-	}
-	return append(messages, thread.Replies...)
+	// 仅在整条消息处于 hover 或 More 已展开时构建工具条，因此构建即可见；
+	// 若继续以 row.Hovered() 判定，指针悬停正文时会把已构建工具条再次隐藏。
+	bar.Opacity(1)
 }
 
 func (a *App) threadBody(c *ui.Context, state nativeState, message coremodel.Message, key string) {
@@ -241,6 +254,17 @@ func (a *App) threadRootReactionPill(c *ui.Context, state nativeState, message c
 		return // 卡片内部已渲染回应 pill
 	}
 	a.threadList.reactionRow(c, message.ID)
+}
+
+// orderedThreadReplies 在控制器已排序的常态下直接复用切片，避免每帧复制；
+// 仅当测试/旧快照乱序时才复制并排序，不修改调用方数据。
+func orderedThreadReplies(replies []coremodel.Message) []coremodel.Message {
+	if sort.SliceIsSorted(replies, func(i, j int) bool { return replies[i].Position < replies[j].Position }) {
+		return replies
+	}
+	ordered := append([]coremodel.Message(nil), replies...)
+	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].Position < ordered[j].Position })
+	return ordered
 }
 
 func (a *App) threadReplies(c *ui.Context, state nativeState, thread *uimodel.ThreadDetailState, actions threadPanelActions) {
@@ -265,8 +289,7 @@ func (a *App) threadReplies(c *ui.Context, state nativeState, thread *uimodel.Th
 			ui.Text(c, "暂无回复消息").FontSize(FontBody).TextColor(pal(c).TextMuted).Label("暂无回复消息")
 			return
 		}
-		replies := append([]coremodel.Message(nil), thread.Replies...)
-		sort.SliceStable(replies, func(i, j int) bool { return replies[i].Position < replies[j].Position })
+		replies := orderedThreadReplies(thread.Replies)
 		keys := make([]string, len(replies))
 		for i := range replies {
 			keys[i] = "thread-reply:" + replies[i].ID
@@ -291,7 +314,8 @@ func (a *App) threadReplies(c *ui.Context, state nativeState, thread *uimodel.Th
 }
 
 func (a *App) threadReplyRow(c *ui.Context, state nativeState, message coremodel.Message, key string, actions threadPanelActions) {
-	ui.Column(c).FillWidth().Gap(threadPanelGap).Label("线程回复:" + message.ID).Key(key).Children(func() {
+	container := ui.Column(c).FillWidth().Gap(threadPanelGap).Label("线程回复:" + message.ID).Key(key)
+	container.Children(func() {
 		a.threadMetadata(c, state, message, actions)
 		content := ui.Column(c).MaxWidth(threadPanelContentMax).MarginLeft(threadPanelAvatarSize + threadPanelGap).Gap(2)
 		content.Children(func() {
@@ -299,6 +323,10 @@ func (a *App) threadReplyRow(c *ui.Context, state nativeState, message coremodel
 			a.threadRootReactionPill(c, state, message)
 		})
 	})
+	if a.messageActions.threadHovered == nil {
+		a.messageActions.threadHovered = map[string]bool{}
+	}
+	a.messageActions.threadHovered[message.ID] = container.Hovered()
 }
 
 func (a *App) threadPanelComposer(c *ui.Context, state nativeState, thread *uimodel.ThreadDetailState, actions threadPanelActions) {

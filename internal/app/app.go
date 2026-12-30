@@ -253,13 +253,13 @@ type App struct {
 	emojiList      ui.ListState
 
 	// iter-025：主/详情页输入框焦点句柄，由动作线程请求聚焦。
-	composerInputRef ui.Handle
-	threadInputRef   ui.Handle
-	threadList       messageListState
-	threadPanelWidth float32
-	threadPanelLast  *uimodel.ThreadDetailState
+	composerInputRef   ui.Handle
+	threadInputRef     ui.Handle
+	threadList         messageListState
+	threadPanelWidth   float32
+	threadPanelLast    *uimodel.ThreadDetailState
 	threadFocusPending bool
-	chatDetailBounds ui.Rect
+	chatDetailBounds   ui.Rect
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；
@@ -1373,8 +1373,9 @@ func (a *App) viewChatDetailWithThread(c *ui.Context, state nativeState) {
 			a.threadInputRef.Focus()
 		}
 	})
-	if panelWidth <= 0 && state.activeThread == nil {
+	if panelWidth <= 0 && state.activeThread == nil && a.threadPanelLast != nil {
 		a.threadPanelLast = nil
+		a.releaseThreadPanelResources()
 	}
 }
 

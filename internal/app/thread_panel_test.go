@@ -51,6 +51,51 @@ func newThreadPanelTester(t *testing.T, state *uimodel.ThreadDetailState, action
 	return a, tester
 }
 
+func TestOrderedThreadRepliesAvoidsCopyWhenAlreadySorted(t *testing.T) {
+	sorted := []coremodel.Message{threadPanelMessage("om_a", "一", 2, false), threadPanelMessage("om_b", "二", 3, false)}
+	if got := orderedThreadReplies(sorted); &got[0] != &sorted[0] {
+		t.Fatal("已排序回复不应每帧复制切片")
+	}
+	unsorted := []coremodel.Message{sorted[1], sorted[0]}
+	got := orderedThreadReplies(unsorted)
+	if got[0].ID != "om_a" || got[1].ID != "om_b" || unsorted[0].ID != "om_b" {
+		t.Fatalf("乱序回复应排序且不修改原切片: got=%v original=%v", got, unsorted)
+	}
+}
+
+func TestThreadPanelDoesNotRebuildQuoteSummaries(t *testing.T) {
+	state, actions := threadPanelFixture()
+	a, tester := newThreadPanelTester(t, state, actions)
+	sentinel := map[string]replyQuoteSummary{"sentinel": {sender: "保留", preview: "不应被详情页重建"}}
+	a.threadList.quoteSummaries = sentinel
+	tester.Frame()
+	if got := a.threadList.quoteSummaries["sentinel"]; got.sender != "保留" || got.preview != "不应被详情页重建" {
+		t.Fatalf("详情页平铺列表无需引用摘要，却每帧重建 map: %+v", a.threadList.quoteSummaries)
+	}
+}
+
+func TestReleaseThreadPanelResources(t *testing.T) {
+	a := &App{}
+	a.threadList.list.Key = func(int) any { return "retained" }
+	a.threadList.quoteSummaries = map[string]replyQuoteSummary{"om": {sender: "同事", preview: "保留引用"}}
+	a.threadList.reactions = map[string][]messageReaction{"om": {{emoji: "OK"}}}
+	a.threadList.selected = 3
+	a.releaseThreadPanelResources()
+	if a.threadList.list.Key != nil || a.threadList.quoteSummaries != nil || a.threadList.reactions != nil || a.threadList.selected != -1 {
+		t.Fatalf("详情关闭后应释放列表与摘要缓存: key=%v summaries=%v reactions=%v selected=%d", a.threadList.list.Key != nil, a.threadList.quoteSummaries != nil, a.threadList.reactions != nil, a.threadList.selected)
+	}
+}
+
+func TestThreadPanelDoesNotBuildHiddenToolbars(t *testing.T) {
+	state, actions := threadPanelFixture()
+	_, tester := newThreadPanelTester(t, state, actions)
+	for _, label := range []string{"线程操作-Reaction", "线程操作-Forward", "线程操作-ViewInChat", "线程操作-More"} {
+		if _, ok := tester.Access(label); ok {
+			t.Fatalf("非 hover 的回复行不应预构建隐藏工具条: %s", label)
+		}
+	}
+}
+
 func TestThreadPanelGeometryAndMetadata(t *testing.T) {
 	state, actions := threadPanelFixture()
 	_, tester := newThreadPanelTester(t, state, actions)
@@ -191,6 +236,7 @@ func TestThreadPanelToolbarActionsAndRootReplyMetaReadOnly(t *testing.T) {
 	root, _ := tester.Find("根消息正文")
 	tester.Move(root.X+root.W/2, root.Y+root.H/2)
 	tester.Frame()
+	tester.Frame()
 	for _, label := range []string{"Reaction", "Forward", "ViewInChat", "More"} {
 		if _, ok := tester.Access("线程操作-" + label); !ok {
 			t.Fatalf("工具条缺少 %s: %v", label, tester.Texts())
@@ -222,6 +268,7 @@ func TestThreadPanelMoreCopyAndReeditExplicitlyUnavailable(t *testing.T) {
 	_, tester := newThreadPanelTester(t, state, actions)
 	root, _ := tester.Find("根消息正文")
 	tester.Move(root.X+root.W/2, root.Y+root.H/2)
+	tester.Frame()
 	tester.Frame()
 	if err := tester.Click("线程操作-More"); err != nil {
 		t.Fatal(err)
@@ -271,6 +318,7 @@ func TestThreadPanelForwardTooltipIsChinese(t *testing.T) {
 	_, tester := newThreadPanelTester(t, state, actions)
 	root, _ := tester.Find("根消息正文")
 	tester.Move(root.X+root.W/2, root.Y+root.H/2)
+	tester.Frame()
 	tester.Frame()
 	button, ok := tester.Access("线程操作-Forward")
 	if !ok || button.Disabled {

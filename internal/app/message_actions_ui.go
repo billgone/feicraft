@@ -44,8 +44,10 @@ type messageActionsUIState struct {
 	moreOpen                 bool
 	moreMessageID            string
 	moreText                 string
-	notice                   string
-	noticeDone               chan string
+	// threadHovered 记录上一帧整个详情消息行的 hover，用于按需构建隐藏工具条。
+	threadHovered map[string]bool
+	notice        string
+	noticeDone    chan string
 }
 
 func (a *App) initMessageActionsUI() {
@@ -57,6 +59,9 @@ func (a *App) initMessageActionsUI() {
 	}
 	if a.messageActions.reactionDone == nil {
 		a.messageActions.reactionDone = map[string]chan error{}
+	}
+	if a.messageActions.threadHovered == nil {
+		a.messageActions.threadHovered = map[string]bool{}
 	}
 }
 
@@ -201,6 +206,7 @@ func (a *App) openThreadNow(rootID, targetReplyID string) {
 
 func (a *App) closeThreadNow() {
 	a.controller.CloseThread()
+	a.messageActions.threadHovered = map[string]bool{}
 	a.invalidateWindow()
 }
 
