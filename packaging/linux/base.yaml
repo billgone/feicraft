@@ -3,7 +3,7 @@ arch: amd64
 platform: linux
 version: "@VERSION@"
 maintainer: FeiCraft
-description: FeiCraft 私有候选桌面客户端
+description: FeiCraft 桌面客户端
 contents:
   - src: "@BINARY@"
     dst: /opt/feicraft/feicraft
@@ -19,5 +19,13 @@ contents:
 @ICONS@
   - src: "@NOTICE@"
     dst: /usr/share/doc/feicraft/copyright
+    file_info:
+      mode: 0644
+  - src: "@LICENSE@"
+    dst: /usr/share/doc/feicraft/LICENSE
+    file_info:
+      mode: 0644
+  - src: "@THIRD_PARTY@"
+    dst: /usr/share/doc/feicraft/THIRD-PARTY-NOTICES.txt
     file_info:
       mode: 0644

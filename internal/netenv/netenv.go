@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // requestTimeout 与生产 auth/feishu 客户端的 15 秒超时一致。

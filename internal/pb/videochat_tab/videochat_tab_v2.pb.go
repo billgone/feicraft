@@ -7,9 +7,9 @@
 package videochat_tab
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	videochat "github.com/qiangyt/FeiCraft/internal/pb/videochat"
-	videochat_common "github.com/qiangyt/FeiCraft/internal/pb/videochat_common"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	videochat "github.com/billgone/feicraft/internal/pb/videochat"
+	videochat_common "github.com/billgone/feicraft/internal/pb/videochat_common"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // TestStoreMessageSystemEventRoundTrip SystemEvent 随 content_json 完整往返。

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 type memoryVault struct {

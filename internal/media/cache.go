@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/feishu"
 )
 
 var (

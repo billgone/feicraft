@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	pbpan "github.com/qiangyt/FeiCraft/internal/pb/pan/pan"
+	pbpan "github.com/billgone/feicraft/internal/pb/pan/pan"
 	goproto "google.golang.org/protobuf/proto"
 )
 

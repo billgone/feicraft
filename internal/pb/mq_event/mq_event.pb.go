@@ -7,9 +7,9 @@
 package mq_event
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	feed "github.com/qiangyt/FeiCraft/internal/pb/feed"
-	improto "github.com/qiangyt/FeiCraft/internal/pb/improto"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	feed "github.com/billgone/feicraft/internal/pb/feed"
+	improto "github.com/billgone/feicraft/internal/pb/improto"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

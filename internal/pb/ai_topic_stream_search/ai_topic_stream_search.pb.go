@@ -7,7 +7,7 @@
 package ai_topic_stream_search
 
 import (
-	usearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	usearch "github.com/billgone/feicraft/internal/pb/usearch"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

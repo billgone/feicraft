@@ -7,9 +7,9 @@
 package videochat_calendar
 
 import (
-	videochat "github.com/qiangyt/FeiCraft/internal/pb/videochat"
-	videochat_common "github.com/qiangyt/FeiCraft/internal/pb/videochat_common"
-	videochat_material "github.com/qiangyt/FeiCraft/internal/pb/videochat_material"
+	videochat "github.com/billgone/feicraft/internal/pb/videochat"
+	videochat_common "github.com/billgone/feicraft/internal/pb/videochat_common"
+	videochat_material "github.com/billgone/feicraft/internal/pb/videochat_material"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

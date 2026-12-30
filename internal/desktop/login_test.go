@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/app"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/app"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/feishu"
 
 	"github.com/egoist/mygo/ui"
 )

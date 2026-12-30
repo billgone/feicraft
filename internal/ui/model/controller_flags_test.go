@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // flagsFakeChat 在 fakeChat 上叠加 cmd 2484 标记列表能力。

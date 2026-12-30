@@ -5,8 +5,8 @@ import (
 	"errors"
 	"sort"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbfeed "github.com/billgone/feicraft/internal/pb/feed"
 	goproto "google.golang.org/protobuf/proto"
 )
 

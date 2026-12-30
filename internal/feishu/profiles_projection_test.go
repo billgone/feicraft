@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbchatters "github.com/billgone/feicraft/internal/pb/chatters"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

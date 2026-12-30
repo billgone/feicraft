@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/app"
+	"github.com/billgone/feicraft/internal/app"
 )
 
 type stubTransport func(*http.Request) (*http.Response, error)

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // 2026-12-28 REA 官方调研（messenger.asar 模块 900519）：同一发送者连续消息

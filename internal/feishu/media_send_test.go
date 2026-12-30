@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 )
 
 func TestSendImageAndFileUseUploadResults(t *testing.T) {

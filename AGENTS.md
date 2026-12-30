@@ -17,7 +17,7 @@
 
 ## 必须遵守
 
-1. 模块为 `github.com/qiangyt/FeiCraft`，二进制为 `feicraft` / `feicraft.exe`。
+1. 模块为 `github.com/billgone/feicraft`，二进制为 `feicraft` / `feicraft.exe`。
 2. MyGo 使用 `v0.11.1`；所有依赖通过 vendor 提交，构建和测试使用 `-mod=vendor`，禁止本地 `replace`。
 3. tracked `build.ps1` 已删除；替代入口使用 Python 标准库脚本，支持 windows/amd64、darwin/arm64、linux/amd64。省略参数时构建当前主机平台；全目标构建命令为 `python -I scripts/build.py --target all`（在 app 根目录执行）。
 4. 每个实现任务先写失败测试，再实现；每个阶段必须有确定性 E2E 或产物验收。UI 行为测试使用 MyGo `ui.Tester`，固定时钟并用 `Advance` 推进，禁止真实飞书和固定等待。

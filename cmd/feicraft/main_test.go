@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/logging"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/logging"
 )
 
 func TestRunParsesLogLevel(t *testing.T) {

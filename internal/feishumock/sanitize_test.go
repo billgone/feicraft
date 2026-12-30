@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // TestExportSanitizedCassette 基于录制阶段产出做脱敏导出并核对报告。

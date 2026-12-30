@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbim "github.com/qiangyt/FeiCraft/internal/pb/im/v1/messages"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	"github.com/billgone/feicraft/internal/model"
+	pbbasicentities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbim "github.com/billgone/feicraft/internal/pb/im/v1/messages"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
 	goproto "google.golang.org/protobuf/proto"
 )
 

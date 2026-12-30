@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // system_text.go 是系统消息展示文本生成层（迭代 015）。

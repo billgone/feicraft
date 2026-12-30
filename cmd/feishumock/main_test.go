@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/feishumock"
 )
 
 func TestParseArgsDefaults(t *testing.T) {

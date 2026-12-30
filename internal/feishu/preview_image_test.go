@@ -11,7 +11,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // 迭代 023 链接预览图（2026-12-28 真机 + 官方 JS module 858956 实证）：

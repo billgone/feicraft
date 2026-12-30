@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // 迭代 016：旧卡片消息占位行回填。016 解码前 CARD 消息以"[卡片]"占位入库

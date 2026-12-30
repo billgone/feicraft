@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // writeMockProfileFiles 生成 CA 证书与 server-profile.json，返回 Profile 路径。

@@ -7,8 +7,8 @@
 package calendar_entities
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

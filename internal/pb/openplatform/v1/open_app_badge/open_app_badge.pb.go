@@ -7,7 +7,7 @@
 package open_app_badge
 
 import (
-	open_app_public "github.com/qiangyt/FeiCraft/internal/pb/openplatform/v1/open_app_public"
+	open_app_public "github.com/billgone/feicraft/internal/pb/openplatform/v1/open_app_public"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

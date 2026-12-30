@@ -8,13 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
-	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
-	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	"github.com/billgone/feicraft/internal/contacts"
+	pbchatters "github.com/billgone/feicraft/internal/pb/chatters"
+	pbcontact "github.com/billgone/feicraft/internal/pb/contact"
+	pbcontacts "github.com/billgone/feicraft/internal/pb/contacts"
+	pbdepartment "github.com/billgone/feicraft/internal/pb/department"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbusearch "github.com/billgone/feicraft/internal/pb/usearch"
 	goproto "google.golang.org/protobuf/proto"
 )
 

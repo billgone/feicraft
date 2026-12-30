@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 )
 
 func TestEmojiPanelNamesPreferredUniqueAndSorted(t *testing.T) {

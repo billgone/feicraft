@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	"github.com/qiangyt/FeiCraft/internal/proto"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/feishumock"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	"github.com/billgone/feicraft/internal/proto"
+	"github.com/billgone/feicraft/internal/serverprofile"
 	goproto "google.golang.org/protobuf/proto"
 )
 

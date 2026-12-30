@@ -8,11 +8,11 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/notify"
-	"github.com/qiangyt/FeiCraft/internal/tray"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/notify"
+	"github.com/billgone/feicraft/internal/tray"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 )
 
 type testNotificationSink struct {

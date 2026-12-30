@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
+	"github.com/billgone/feicraft/internal/calendar"
 )
 
 var errCalendarClientUnavailable = errors.New("请先登录并连接飞书")

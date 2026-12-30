@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbchats "github.com/billgone/feicraft/internal/pb/chats"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

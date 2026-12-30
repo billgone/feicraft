@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 // Module 是允许使用 WebView 的复杂模块；核心聊天、联系人、会话与登录不在此列。

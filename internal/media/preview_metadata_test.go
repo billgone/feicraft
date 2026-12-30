@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/feishu"
 )
 
 // 迭代 023 链接预览缩略图：媒体缓存层接受 Kind=preview_image，键为

@@ -8,7 +8,7 @@ import (
 	"crypto/x509"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // allowedProxySuffixes 与 feishumock 的 CONNECT 白名单一致（登记域）。

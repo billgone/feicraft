@@ -7,8 +7,8 @@
 package widget
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	_ "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

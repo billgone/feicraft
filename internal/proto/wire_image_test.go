@@ -5,8 +5,8 @@ import (
 
 	goproto "google.golang.org/protobuf/proto"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 )
 
 // 迭代 022：图片消息渲染。此前 IMAGE 消息只回 "[图片]" 占位文本（P1 接收

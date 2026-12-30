@@ -1,0 +1,32 @@
+FeiCraft 第三方组件许可通知
+
+本文件汇总随 FeiCraft 构建的第三方 Go 组件。各组件的完整许可证文本保留在仓库
+vendor/<模块路径>/ 目录下的 LICENSE 等文件中；安装器与发行包随附本通知及
+项目 LICENSE（AGPL-3.0）文件。
+
+模块                                           版本                                          许可证
+github.com/dustin/go-humanize                  v1.1.0                                        MIT
+github.com/ebitengine/purego                   v0.11.1                                       Apache-2.0
+github.com/egoist/mygo                         v0.11.1                                       MIT
+github.com/go-text/typesetting                 v0.3.5                                        Unlicense OR BSD-3-Clause
+github.com/google/uuid                         v1.6.0                                        BSD-3-Clause
+github.com/gorilla/websocket                   v1.5.3                                        BSD-2-Clause
+github.com/mattn/go-isatty                     v0.0.24                                       MIT
+github.com/mozillazg/go-pinyin                 v0.21.0                                       MIT
+github.com/ncruces/go-strftime                 v1.1.0                                        MIT
+github.com/remyoudompheng/bigfft               v0.0.0-20230129092748-24d4a6f8daec             BSD-3-Clause
+github.com/skip2/go-qrcode                     v0.0.0-20200617195104-da1b6568686e             MIT
+golang.org/x/image                             v0.46.0                                       BSD-3-Clause
+golang.org/x/net                               v0.59.0                                       BSD-3-Clause
+golang.org/x/sys                               v0.49.0                                       BSD-3-Clause
+golang.org/x/text                              v0.45.0                                       BSD-3-Clause
+google.golang.org/protobuf                     v1.36.5                                       BSD-3-Clause
+gopkg.in/natefinch/lumberjack.v2               v2.2.1                                        MIT
+modernc.org/libc                               v1.80.1                                       BSD-3-Clause（另附 LICENSE-3RD-PARTY.md）
+modernc.org/mathutil                           v1.7.1                                        BSD-3-Clause
+modernc.org/memory                             v1.12.1                                       BSD-3-Clause（另附 LICENSE-GO、LICENSE-MMAP-GO、LICENSE-LOGO 说明）
+modernc.org/sqlite                             v1.64.0                                       BSD-3-Clause（另附 LICENSE-SQLITE、LICENSE-SQLITE_VEC、LICENSE-3RD-PARTY.md）
+
+说明：
+1. 各模块的许可证全文与版权声明以其 vendor 目录下原文件为准，本文件不替代原文。
+2. internal/pb 生成代码由 google.golang.org/protobuf 的 protoc-gen-go 生成，遵循其 BSD-3-Clause 许可证。

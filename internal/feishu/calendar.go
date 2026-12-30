@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
-	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/calendar"
+	"github.com/billgone/feicraft/internal/logging"
+	pbcalendarevents "github.com/billgone/feicraft/internal/pb/calendarevents"
+	pbcalendars "github.com/billgone/feicraft/internal/pb/calendars"
+	pbchatters "github.com/billgone/feicraft/internal/pb/chatters"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

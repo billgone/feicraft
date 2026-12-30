@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbreactions "github.com/billgone/feicraft/internal/pb/reactions"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // 迭代 022：旧图片消息占位行回填。022 解码前 IMAGE 消息以"[图片]"占位入库

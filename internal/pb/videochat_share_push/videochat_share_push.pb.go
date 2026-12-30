@@ -7,7 +7,7 @@
 package videochat_share_push
 
 import (
-	videochat_whiteboard "github.com/qiangyt/FeiCraft/internal/pb/videochat_whiteboard"
+	videochat_whiteboard "github.com/billgone/feicraft/internal/pb/videochat_whiteboard"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

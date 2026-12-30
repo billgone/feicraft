@@ -12,12 +12,12 @@ import (
 	"strings"
 	"sync"
 
-	pbcalendarentities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
-	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
-	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbcalendarentities "github.com/billgone/feicraft/internal/pb/calendar_entities"
+	pbcalendarevents "github.com/billgone/feicraft/internal/pb/calendarevents"
+	pbcalendars "github.com/billgone/feicraft/internal/pb/calendars"
+	pbcalendarweb "github.com/billgone/feicraft/internal/pb/calendarweb"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

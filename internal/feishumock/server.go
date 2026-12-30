@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // Mode 是 Mock 服务模式（迭代 021）：offline 有状态合成；record 转发真实

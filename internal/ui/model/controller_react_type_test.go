@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // reactionTypeChat 在基础 fake 上实现任意表情键回应能力（iter-024 M1）；

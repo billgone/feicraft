@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
-	"github.com/qiangyt/FeiCraft/internal/webview"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/webview"
 )
 
 // TestModulesManagerNotCreatedBeforeModulesSection 钉住 WebView 生命周期：

@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
-	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
-	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/calendar"
+	pbcalendars "github.com/billgone/feicraft/internal/pb/calendars"
+	pbcalendarweb "github.com/billgone/feicraft/internal/pb/calendarweb"
+	pbchatters "github.com/billgone/feicraft/internal/pb/chatters"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

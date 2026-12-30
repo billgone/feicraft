@@ -7,9 +7,9 @@
 package v1
 
 import (
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/v1"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
-	universal_search "github.com/qiangyt/FeiCraft/internal/pb/search/v2/universal_search"
+	v1 "github.com/billgone/feicraft/internal/pb/search/v1"
+	basic "github.com/billgone/feicraft/internal/pb/search/v2/basic"
+	universal_search "github.com/billgone/feicraft/internal/pb/search/v2/universal_search"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -7,9 +7,9 @@
 package as_feedback
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	searches "github.com/qiangyt/FeiCraft/internal/pb/searches"
-	usearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	searches "github.com/billgone/feicraft/internal/pb/searches"
+	usearch "github.com/billgone/feicraft/internal/pb/usearch"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

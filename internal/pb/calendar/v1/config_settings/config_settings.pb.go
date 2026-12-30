@@ -7,7 +7,7 @@
 package config_settings
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

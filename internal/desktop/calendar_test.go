@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
+	"github.com/billgone/feicraft/internal/calendar"
 )
 
 func TestDesktopCalendarGatewayRequiresActiveClient(t *testing.T) {

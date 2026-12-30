@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // iter-017 M1：会话分组面板需要按单聊/群组/话题过滤会话列表（需求 R4）。

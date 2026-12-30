@@ -7,7 +7,7 @@
 package moments_event
 
 import (
-	moments_entities "github.com/qiangyt/FeiCraft/internal/pb/moments_entities"
+	moments_entities "github.com/billgone/feicraft/internal/pb/moments_entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

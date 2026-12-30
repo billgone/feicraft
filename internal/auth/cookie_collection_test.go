@@ -14,7 +14,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // TestCollectCookiesHandlesRealDeviceShapes 覆盖真机 Set-Cookie 的各类形状。

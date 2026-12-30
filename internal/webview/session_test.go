@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 func TestStoredCookieAdapterIsExplicitAndRejectsForeignDomains(t *testing.T) {

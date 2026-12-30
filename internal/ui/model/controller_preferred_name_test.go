@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // TestP2PChatNamePrefersAlias 钉住官方显示名优先级（2026-12-26 REA 对照：

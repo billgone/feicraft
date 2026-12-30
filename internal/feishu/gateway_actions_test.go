@@ -12,13 +12,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	pbpan "github.com/qiangyt/FeiCraft/internal/pb/pan/pan"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/auth"
+	pbchats "github.com/billgone/feicraft/internal/pb/chats"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbfeed "github.com/billgone/feicraft/internal/pb/feed"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	pbpan "github.com/billgone/feicraft/internal/pb/pan/pan"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

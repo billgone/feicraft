@@ -7,7 +7,7 @@
 package mailentities
 
 import (
-	improto "github.com/qiangyt/FeiCraft/internal/pb/improto"
+	improto "github.com/billgone/feicraft/internal/pb/improto"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

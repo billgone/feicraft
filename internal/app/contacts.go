@@ -8,8 +8,8 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	"github.com/qiangyt/FeiCraft/internal/logging"
+	"github.com/billgone/feicraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/logging"
 )
 
 // ContactsService 是原生联系人窗格依赖的最小服务能力。

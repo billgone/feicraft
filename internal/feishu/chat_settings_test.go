@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbchats "github.com/billgone/feicraft/internal/pb/chats"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

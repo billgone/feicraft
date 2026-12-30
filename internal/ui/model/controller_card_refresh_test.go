@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // TestSelectChatRefreshesLocalizedCardFromServer 缺陷复现（2026-12-30 官方

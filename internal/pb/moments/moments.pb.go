@@ -7,9 +7,9 @@
 package moments
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	moments_entities "github.com/qiangyt/FeiCraft/internal/pb/moments_entities"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	moments_entities "github.com/billgone/feicraft/internal/pb/moments_entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

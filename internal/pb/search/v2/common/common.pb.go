@@ -7,14 +7,14 @@
 package common
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	common "github.com/qiangyt/FeiCraft/internal/pb/search/common"
-	resource "github.com/qiangyt/FeiCraft/internal/pb/search/resource/resource"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/sections/v1"
-	v11 "github.com/qiangyt/FeiCraft/internal/pb/search/v1"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
-	meta_maps "github.com/qiangyt/FeiCraft/internal/pb/search/v2/meta_maps"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	common "github.com/billgone/feicraft/internal/pb/search/common"
+	resource "github.com/billgone/feicraft/internal/pb/search/resource/resource"
+	v1 "github.com/billgone/feicraft/internal/pb/search/sections/v1"
+	v11 "github.com/billgone/feicraft/internal/pb/search/v1"
+	basic "github.com/billgone/feicraft/internal/pb/search/v2/basic"
+	meta_maps "github.com/billgone/feicraft/internal/pb/search/v2/meta_maps"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

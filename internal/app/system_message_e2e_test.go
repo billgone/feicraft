@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbchatters "github.com/qiangyt/FeiCraft/internal/pb/chatters"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/model"
+	pbchatters "github.com/billgone/feicraft/internal/pb/chatters"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 	goproto "google.golang.org/protobuf/proto"
 )
 

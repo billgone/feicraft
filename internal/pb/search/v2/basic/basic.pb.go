@@ -7,10 +7,10 @@
 package basic
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	common "github.com/qiangyt/FeiCraft/internal/pb/search/common"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/v1"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	common "github.com/billgone/feicraft/internal/pb/search/common"
+	v1 "github.com/billgone/feicraft/internal/pb/search/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

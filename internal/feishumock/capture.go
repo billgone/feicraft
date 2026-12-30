@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/proto"
 )
 
 // CaptureFormatVersion 是 fcap 格式版本。

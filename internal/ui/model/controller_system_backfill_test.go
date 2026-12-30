@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // 迭代 015：旧系统消息占位行回填。015 解码前 SYSTEM 消息以"[系统消息]"

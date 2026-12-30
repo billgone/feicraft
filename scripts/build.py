@@ -37,7 +37,7 @@ HOST_SYSTEMS = {
 }
 DEFAULT_GOPROXY = "https://goproxy.cn,direct"
 DEFAULT_COVERAGE_THRESHOLD = 80.0
-MODULE_PATH = "github.com/qiangyt/FeiCraft"
+MODULE_PATH = "github.com/billgone/feicraft"
 PB_PATH_SEGMENT = "/internal/pb/"
 KEEP_PROFILE_NAME = "cover.out"
 

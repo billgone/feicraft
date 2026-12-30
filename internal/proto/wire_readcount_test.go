@@ -3,7 +3,7 @@ package proto
 import (
 	"testing"
 
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
 	goproto "google.golang.org/protobuf/proto"
 )
 

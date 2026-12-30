@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

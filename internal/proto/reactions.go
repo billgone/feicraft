@@ -3,9 +3,9 @@ package proto
 import (
 	"fmt"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbreactions "github.com/billgone/feicraft/internal/pb/reactions"
 	goproto "google.golang.org/protobuf/proto"
 )
 

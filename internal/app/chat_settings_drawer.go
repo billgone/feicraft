@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 
 	"github.com/egoist/mygo/ui"
 )

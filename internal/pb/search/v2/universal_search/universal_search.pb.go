@@ -7,13 +7,13 @@
 package universal_search
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	common "github.com/qiangyt/FeiCraft/internal/pb/search/common"
-	sidecard "github.com/qiangyt/FeiCraft/internal/pb/search/sidecard"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/v1"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
-	common1 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/common"
-	meta_maps "github.com/qiangyt/FeiCraft/internal/pb/search/v2/meta_maps"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	common "github.com/billgone/feicraft/internal/pb/search/common"
+	sidecard "github.com/billgone/feicraft/internal/pb/search/sidecard"
+	v1 "github.com/billgone/feicraft/internal/pb/search/v1"
+	basic "github.com/billgone/feicraft/internal/pb/search/v2/basic"
+	common1 "github.com/billgone/feicraft/internal/pb/search/v2/common"
+	meta_maps "github.com/billgone/feicraft/internal/pb/search/v2/meta_maps"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

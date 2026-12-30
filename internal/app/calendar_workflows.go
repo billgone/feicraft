@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/calendar"
+	"github.com/billgone/feicraft/internal/calendar"
 )
 
 type calendarEditorState struct {

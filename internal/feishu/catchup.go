@@ -8,10 +8,10 @@ import (
 	"sort"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbfeed "github.com/billgone/feicraft/internal/pb/feed"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

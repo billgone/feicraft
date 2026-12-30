@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/calendar"
+	"github.com/billgone/feicraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/netenv"
 )
 
 func TestMockMediaUploadDownloadAndAvatar(t *testing.T) {

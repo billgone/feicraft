@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // scriptDoer 是一个纯内存假 HTTP 客户端：按脚本依次返回响应并记录每个请求，

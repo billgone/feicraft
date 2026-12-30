@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbshare "github.com/qiangyt/FeiCraft/internal/pb/calendars"
+	"github.com/billgone/feicraft/internal/calendar"
+	pbshare "github.com/billgone/feicraft/internal/pb/calendars"
 	goproto "google.golang.org/protobuf/proto"
 )
 

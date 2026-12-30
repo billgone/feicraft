@@ -9,7 +9,7 @@ description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵
 
 ## 1. 固定基线
 
-- Go module：`github.com/qiangyt/FeiCraft`
+- Go module：`github.com/billgone/feicraft`
 - 命令：`./cmd/feicraft`
 - 二进制：`feicraft`，Windows 为 `feicraft.exe`
 - MyGo：`github.com/egoist/mygo v0.11.1`

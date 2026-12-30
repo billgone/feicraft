@@ -21,12 +21,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbframe "github.com/qiangyt/FeiCraft/internal/pb/frame"
-	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	"github.com/billgone/feicraft/internal/model"
+	pbchats "github.com/billgone/feicraft/internal/pb/chats"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbframe "github.com/billgone/feicraft/internal/pb/frame"
+	pbimproto "github.com/billgone/feicraft/internal/pb/improto"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
 	"google.golang.org/protobuf/encoding/protowire"
 	goproto "google.golang.org/protobuf/proto"
 )

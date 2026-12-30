@@ -17,7 +17,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 func TestLoginFetchesCSRFTokenWhenMissing(t *testing.T) {

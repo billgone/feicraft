@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	coremodel "github.com/billgone/feicraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )

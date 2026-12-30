@@ -1,7 +1,7 @@
 package desktop
 
 import (
-	"github.com/qiangyt/FeiCraft/internal/logging"
+	"github.com/billgone/feicraft/internal/logging"
 )
 
 // appShortcutFile 是开始菜单快捷方式文件名；Explorer 的任务栏显示名取

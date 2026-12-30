@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // chatterChat 在补收假客户端上记录 cmd 46 的逐次调用并返回注入的资料。

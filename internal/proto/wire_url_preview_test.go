@@ -3,7 +3,7 @@ package proto
 import (
 	"testing"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

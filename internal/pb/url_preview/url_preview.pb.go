@@ -7,8 +7,8 @@
 package url_preview
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

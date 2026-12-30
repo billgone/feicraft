@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 
 	"github.com/egoist/mygo/ui"
 )

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // 输入框草稿跟随会话（2026-12-29 用户报告：会话 A 输入 "a" 切到其它会话

@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // iter-010 M1：对端已读水位状态 UT（设计 §2）。receiptChat 在基础 fake 上

@@ -7,8 +7,8 @@
 package local_search
 
 import (
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/v1"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
+	v1 "github.com/billgone/feicraft/internal/pb/search/v1"
+	basic "github.com/billgone/feicraft/internal/pb/search/v2/basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

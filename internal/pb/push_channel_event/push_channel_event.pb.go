@@ -7,10 +7,10 @@
 package push_channel_event
 
 import (
-	chats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pin "github.com/qiangyt/FeiCraft/internal/pb/pin"
-	thread "github.com/qiangyt/FeiCraft/internal/pb/thread"
-	videochat "github.com/qiangyt/FeiCraft/internal/pb/videochat"
+	chats "github.com/billgone/feicraft/internal/pb/chats"
+	pin "github.com/billgone/feicraft/internal/pb/pin"
+	thread "github.com/billgone/feicraft/internal/pb/thread"
+	videochat "github.com/billgone/feicraft/internal/pb/videochat"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

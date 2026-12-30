@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/notify"
+	"github.com/billgone/feicraft/internal/notify"
 )
 
 // gatingSink 用门闩模拟 macOS 首次授权等阻塞式系统投递：Show 进入后阻塞，

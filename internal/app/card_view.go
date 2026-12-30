@@ -15,8 +15,8 @@ import (
 	"net/url"
 	"strings"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/proto"
 
 	"github.com/egoist/mygo/ui"
 )

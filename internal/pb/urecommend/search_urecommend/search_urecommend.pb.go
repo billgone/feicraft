@@ -7,8 +7,8 @@
 package search_urecommend
 
 import (
-	search_reco "github.com/qiangyt/FeiCraft/internal/pb/as_feedback/search_reco"
-	usearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	search_reco "github.com/billgone/feicraft/internal/pb/as_feedback/search_reco"
+	usearch "github.com/billgone/feicraft/internal/pb/usearch"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

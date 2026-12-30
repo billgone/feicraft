@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"sort"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // messageRefreshFlight 标识会话当前激活刷新任务；旧 client/generation 的

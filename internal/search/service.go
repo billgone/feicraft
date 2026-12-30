@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	"github.com/billgone/feicraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 const (

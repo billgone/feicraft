@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbwebentities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
-	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
+	"github.com/billgone/feicraft/internal/calendar"
+	pbwebentities "github.com/billgone/feicraft/internal/pb/calendar_entities"
+	pbcalendarevents "github.com/billgone/feicraft/internal/pb/calendarevents"
 	goproto "google.golang.org/protobuf/proto"
 )
 

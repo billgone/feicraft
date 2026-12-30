@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 type fakeSession struct {

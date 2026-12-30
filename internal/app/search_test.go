@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/search"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	"github.com/billgone/feicraft/internal/search"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 func TestSearchPaneTesterSearchSelectAndJump(t *testing.T) {

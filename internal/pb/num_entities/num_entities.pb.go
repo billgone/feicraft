@@ -7,8 +7,8 @@
 package num_entities
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	num_basic "github.com/qiangyt/FeiCraft/internal/pb/num_basic"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	num_basic "github.com/billgone/feicraft/internal/pb/num_basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

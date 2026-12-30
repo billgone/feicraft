@@ -11,7 +11,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

@@ -1,4 +1,4 @@
-module github.com/qiangyt/FeiCraft
+module github.com/billgone/feicraft
 
 go 1.27.3
 

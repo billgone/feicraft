@@ -7,8 +7,8 @@
 package videochat_webinar
 
 import (
-	videochat "github.com/qiangyt/FeiCraft/internal/pb/videochat"
-	videochat_im "github.com/qiangyt/FeiCraft/internal/pb/videochat_im"
+	videochat "github.com/billgone/feicraft/internal/pb/videochat"
+	videochat_im "github.com/billgone/feicraft/internal/pb/videochat_im"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

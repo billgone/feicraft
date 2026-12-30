@@ -7,7 +7,7 @@
 package im_oapi
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

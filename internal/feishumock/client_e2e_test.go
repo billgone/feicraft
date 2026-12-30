@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/netenv"
 )
 
 const (

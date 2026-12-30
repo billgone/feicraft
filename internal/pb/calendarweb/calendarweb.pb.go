@@ -7,8 +7,8 @@
 package calendarweb
 
 import (
-	calendar_entities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	calendar_entities "github.com/billgone/feicraft/internal/pb/calendar_entities"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

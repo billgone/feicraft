@@ -3,8 +3,8 @@ package feishumock
 import (
 	"testing"
 
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/replies"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbreactions "github.com/billgone/feicraft/internal/pb/replies"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

@@ -7,8 +7,8 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/skip2/go-qrcode"

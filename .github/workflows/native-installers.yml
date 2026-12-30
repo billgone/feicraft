@@ -204,4 +204,4 @@ jobs:
           test -x "$exe"
           test "$("$exe" --version)" = "FeiCraft $source"
           "$exe" --smoke-test
-          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/FeiCraft.app/Contents/Info.plist" | grep -x 'com.qiangyt.feicraft'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/FeiCraft.app/Contents/Info.plist" | grep -x 'com.wxcount.feicraft'

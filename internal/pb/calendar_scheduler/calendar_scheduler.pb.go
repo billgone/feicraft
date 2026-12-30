@@ -7,8 +7,8 @@
 package calendar_scheduler
 
 import (
-	calendar_entities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
+	calendar_entities "github.com/billgone/feicraft/internal/pb/calendar_entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

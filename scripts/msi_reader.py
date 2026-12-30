@@ -439,7 +439,7 @@ def verify_windows_package(package: MsiPackage, version: str) -> None:
         raise MsiError("MSI 安装目录未指向 per-user FeiCraft")
     files = package.table("File")
     file_names = {row.get("File", "") for row in files} | {row.get("FileName", "").split("|")[-1] for row in files}
-    required = {"feicraft.exe", "SetShortcutAumid.ps1", "StopFeiCraft.ps1", "postinstall.bat", "PRIVATE-NOTICE.txt"}
+    required = {"feicraft.exe", "SetShortcutAumid.ps1", "StopFeiCraft.ps1", "postinstall.bat", "PRIVATE-NOTICE.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"}
     if not required.issubset(file_names):
         raise MsiError(f"MSI 文件表缺少：{sorted(required - file_names)}")
     if package.table("Shortcut"):

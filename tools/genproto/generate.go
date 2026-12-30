@@ -16,16 +16,16 @@ import (
 )
 
 // DefaultImportPath 是生成代码的默认 Go 导入路径前缀：每个 proto 包映射为
-// <前缀>/<proto 包路径>（如 github.com/qiangyt/FeiCraft/internal/pb/messages）。
-const DefaultImportPath = "github.com/qiangyt/FeiCraft/internal/pb"
+// <前缀>/<proto 包路径>（如 github.com/billgone/feicraft/internal/pb/messages）。
+const DefaultImportPath = "github.com/billgone/feicraft/internal/pb"
 
 // DefaultModulePath 是当前模块路径，用于让插件输出相对模块根的文件名。
-const DefaultModulePath = "github.com/qiangyt/FeiCraft"
+const DefaultModulePath = "github.com/billgone/feicraft"
 
 // Config 是一次生成任务的路径参数。
 type Config struct {
-	ImportPrefix string // Go 导入路径前缀，如 github.com/qiangyt/FeiCraft/internal/pb
-	ModulePath   string // 当前 Go 模块路径，如 github.com/qiangyt/FeiCraft
+	ImportPrefix string // Go 导入路径前缀，如 github.com/billgone/feicraft/internal/pb
+	ModulePath   string // 当前 Go 模块路径，如 github.com/billgone/feicraft
 }
 
 // ImportPathFor 返回无环 proto 文件的整包 Go 导入路径（供 PlanLayout 使用）：

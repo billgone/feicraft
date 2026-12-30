@@ -7,8 +7,8 @@
 package open_calendar
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	time_container "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/time_container"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	time_container "github.com/billgone/feicraft/internal/pb/calendar/v1/time_container"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

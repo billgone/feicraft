@@ -7,8 +7,8 @@
 package contact
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/collaboration"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/collaboration"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

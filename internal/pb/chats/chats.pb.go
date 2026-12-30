@@ -7,12 +7,12 @@
 package chats
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	misc "github.com/qiangyt/FeiCraft/internal/pb/misc"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/open"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/topic_group"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	misc "github.com/billgone/feicraft/internal/pb/misc"
+	_ "github.com/billgone/feicraft/internal/pb/open"
+	_ "github.com/billgone/feicraft/internal/pb/topic_group"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

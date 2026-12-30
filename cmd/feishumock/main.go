@@ -23,7 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/feishumock"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }

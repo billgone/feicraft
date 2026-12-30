@@ -14,8 +14,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // loginDebugEnabled 默认开启（真机排障要求）；显式设置

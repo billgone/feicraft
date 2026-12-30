@@ -23,12 +23,12 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // certPoolFromPEM 解析 PEM 证书串为证书池。

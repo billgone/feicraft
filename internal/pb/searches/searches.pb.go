@@ -7,8 +7,8 @@
 package searches
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	section "github.com/qiangyt/FeiCraft/internal/pb/section"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	section "github.com/billgone/feicraft/internal/pb/section"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

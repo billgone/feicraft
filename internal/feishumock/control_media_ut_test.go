@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // redirectionFor 返回指定 Profile 的统一传输。

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // iter-009 M2：会话列表预览派生的保真度 UT（#3 发送者前缀 AC-4、#4 预览

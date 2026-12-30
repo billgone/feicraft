@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/contacts"
 )
 
 func (p *ContactsPane) openProfile(person contacts.Person) {

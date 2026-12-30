@@ -292,3 +292,12 @@ func mustCwd(t *testing.T) string {
 	}
 	return wd
 }
+
+func TestDefaultModuleAndImportPathAreBillgone(t *testing.T) {
+	if DefaultModulePath != "github.com/billgone/feicraft" {
+		t.Fatalf("DefaultModulePath = %q", DefaultModulePath)
+	}
+	if DefaultImportPath != "github.com/billgone/feicraft/internal/pb" {
+		t.Fatalf("DefaultImportPath = %q", DefaultImportPath)
+	}
+}

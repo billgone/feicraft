@@ -24,6 +24,8 @@ def deb_bytes(version="1.2.3"):
             "./usr/bin/feicraft": b"/opt/feicraft/feicraft",
             "./usr/share/applications/feicraft.desktop": b"[Desktop Entry]\nType=Application\nName=FeiCraft\nExec=/usr/bin/feicraft\nIcon=feicraft\nTerminal=false\n",
             "./usr/share/doc/feicraft/copyright": (installers.PACKAGING / "PRIVATE-NOTICE.txt").read_bytes(),
+            "./usr/share/doc/feicraft/LICENSE": (installers.PROJECT_ROOT / "LICENSE").read_bytes(),
+            "./usr/share/doc/feicraft/THIRD-PARTY-NOTICES.txt": (installers.PROJECT_ROOT / "THIRD-PARTY-NOTICES.txt").read_bytes(),
         }
         for size in installers.ICON_SIZES:
             payloads[f"./usr/share/icons/hicolor/{size}x{size}/apps/feicraft.png"] = (installers.PROJECT_ROOT / "assets" / "icons" / "png" / f"feicraft-{size}.png").read_bytes()
@@ -178,6 +180,8 @@ class ArtifactVerificationTests(unittest.TestCase):
             self.assertNotIn('""', text)
             self.assertIn('version: "1.2.3"', text)
             self.assertIn('preinstall: "', text)
+            self.assertIn('LICENSE', text)
+            self.assertIn('THIRD-PARTY-NOTICES.txt', text)
 
     def test_linux_config_has_no_data_deleting_maintenance_script(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -257,6 +261,9 @@ class ArtifactVerificationTests(unittest.TestCase):
             installers.verify_macos_app(app, "1.2.3", source_notice)
             info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
             self.assertEqual(info["CFBundleIconFile"], "feicraft.icns")
+            self.assertEqual(info["CFBundleIdentifier"], "com.wxcount.feicraft")
+            self.assertEqual((app / "Contents" / "Resources" / "LICENSE").read_bytes(), (installers.PROJECT_ROOT / "LICENSE").read_bytes())
+            self.assertEqual((app / "Contents" / "Resources" / "THIRD-PARTY-NOTICES.txt").read_bytes(), (installers.PROJECT_ROOT / "THIRD-PARTY-NOTICES.txt").read_bytes())
             dmg = root / "x.dmg"
             import struct
             trailer = bytearray(512)

@@ -11,7 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/mozillazg/go-pinyin"
-	"github.com/qiangyt/FeiCraft/internal/calendar"
+	"github.com/billgone/feicraft/internal/calendar"
 )
 
 // CalendarPaneOptions 固定日历视图的时钟、时区与周起始日，供生产与 ui.Tester 共用。

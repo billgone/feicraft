@@ -7,12 +7,12 @@
 package meta_maps
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	auth "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/auth"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/v1"
-	basic1 "github.com/qiangyt/FeiCraft/internal/pb/search/v2/basic"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	auth "github.com/billgone/feicraft/internal/pb/basic/v1/auth"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	v1 "github.com/billgone/feicraft/internal/pb/search/v1"
+	basic1 "github.com/billgone/feicraft/internal/pb/search/v2/basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

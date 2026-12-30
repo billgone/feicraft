@@ -7,7 +7,7 @@
 package ai_engine
 
 import (
-	office_ai "github.com/qiangyt/FeiCraft/internal/pb/office_ai"
+	office_ai "github.com/billgone/feicraft/internal/pb/office_ai"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

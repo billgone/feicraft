@@ -23,13 +23,13 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/logging"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbimproto "github.com/billgone/feicraft/internal/pb/improto"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

@@ -7,7 +7,7 @@
 package approval
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pblegacy "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	pburlpreview "github.com/qiangyt/FeiCraft/internal/pb/url_preview"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pblegacy "github.com/billgone/feicraft/internal/pb/messages"
+	pburlpreview "github.com/billgone/feicraft/internal/pb/url_preview"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

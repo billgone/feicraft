@@ -7,10 +7,10 @@
 package chat_pin
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/pin"
+	_ "github.com/billgone/feicraft/internal/pb/chats"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	_ "github.com/billgone/feicraft/internal/pb/pin"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

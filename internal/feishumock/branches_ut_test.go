@@ -20,8 +20,8 @@ import (
 	"context"
 
 	"github.com/gorilla/websocket"
-	pbpan "github.com/qiangyt/FeiCraft/internal/pb/pan/pan"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbpan "github.com/billgone/feicraft/internal/pb/pan/pan"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

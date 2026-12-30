@@ -8,13 +8,13 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/app"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	pbreplies "github.com/qiangyt/FeiCraft/internal/pb/replies"
-	"github.com/qiangyt/FeiCraft/internal/proto"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/app"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	pbreplies "github.com/billgone/feicraft/internal/pb/replies"
+	"github.com/billgone/feicraft/internal/proto"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 	goproto "google.golang.org/protobuf/proto"
 )
 

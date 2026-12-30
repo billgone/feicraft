@@ -7,9 +7,9 @@
 package visibility
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	misc "github.com/qiangyt/FeiCraft/internal/pb/misc"
-	users "github.com/qiangyt/FeiCraft/internal/pb/users"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	misc "github.com/billgone/feicraft/internal/pb/misc"
+	users "github.com/billgone/feicraft/internal/pb/users"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

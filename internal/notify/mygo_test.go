@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
-	"github.com/qiangyt/FeiCraft/internal/notify"
+	"github.com/billgone/feicraft/internal/notify"
 )
 
 type fakeNotification struct {

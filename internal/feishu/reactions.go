@@ -5,10 +5,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbreactions "github.com/billgone/feicraft/internal/pb/reactions"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

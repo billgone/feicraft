@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // dualActivationHistoryChat 模拟生产 Client 同时实现状态刷新与历史回填，

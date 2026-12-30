@@ -7,10 +7,10 @@
 package resource
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	meta_maps "github.com/qiangyt/FeiCraft/internal/pb/search/v2/meta_maps"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	meta_maps "github.com/billgone/feicraft/internal/pb/search/v2/meta_maps"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

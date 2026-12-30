@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbframe "github.com/qiangyt/FeiCraft/internal/pb/frame"
-	pbimproto "github.com/qiangyt/FeiCraft/internal/pb/improto"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbframe "github.com/billgone/feicraft/internal/pb/frame"
+	pbimproto "github.com/billgone/feicraft/internal/pb/improto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

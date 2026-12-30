@@ -6,7 +6,7 @@ package serverprofile
 import (
 	"context"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 type KeyedVault struct {

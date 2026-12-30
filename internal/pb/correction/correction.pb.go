@@ -7,7 +7,7 @@
 package correction
 
 import (
-	as_setting "github.com/qiangyt/FeiCraft/internal/pb/as_setting"
+	as_setting "github.com/billgone/feicraft/internal/pb/as_setting"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -7,9 +7,9 @@
 package office_ai
 
 import (
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	office_ai_common "github.com/qiangyt/FeiCraft/internal/pb/im/v1/office_ai_common"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	office_ai_common "github.com/billgone/feicraft/internal/pb/im/v1/office_ai_common"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

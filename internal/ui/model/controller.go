@@ -14,13 +14,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	"github.com/qiangyt/FeiCraft/internal/proto"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/logging"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/proto"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 const (

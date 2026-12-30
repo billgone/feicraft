@@ -7,13 +7,13 @@
 package entities
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	calendar_attendee_number_control "github.com/qiangyt/FeiCraft/internal/pb/calendar_attendee_number_control"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	improto "github.com/qiangyt/FeiCraft/internal/pb/improto"
-	num_basic "github.com/qiangyt/FeiCraft/internal/pb/num_basic"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/open"
-	todo_basic "github.com/qiangyt/FeiCraft/internal/pb/todo_basic"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	calendar_attendee_number_control "github.com/billgone/feicraft/internal/pb/calendar_attendee_number_control"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	improto "github.com/billgone/feicraft/internal/pb/improto"
+	num_basic "github.com/billgone/feicraft/internal/pb/num_basic"
+	_ "github.com/billgone/feicraft/internal/pb/open"
+	todo_basic "github.com/billgone/feicraft/internal/pb/todo_basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

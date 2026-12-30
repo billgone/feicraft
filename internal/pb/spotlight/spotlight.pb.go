@@ -7,8 +7,8 @@
 package spotlight
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	usearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	usearch "github.com/billgone/feicraft/internal/pb/usearch"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

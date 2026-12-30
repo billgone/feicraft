@@ -7,13 +7,13 @@
 package users
 
 import (
-	chats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	im_settings "github.com/qiangyt/FeiCraft/internal/pb/im_settings"
-	misc "github.com/qiangyt/FeiCraft/internal/pb/misc"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/open"
-	url_preview "github.com/qiangyt/FeiCraft/internal/pb/url_preview"
+	chats "github.com/billgone/feicraft/internal/pb/chats"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	im_settings "github.com/billgone/feicraft/internal/pb/im_settings"
+	misc "github.com/billgone/feicraft/internal/pb/misc"
+	_ "github.com/billgone/feicraft/internal/pb/open"
+	url_preview "github.com/billgone/feicraft/internal/pb/url_preview"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

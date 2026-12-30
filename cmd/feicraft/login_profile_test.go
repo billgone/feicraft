@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 func writeLoginProfile(t *testing.T) *serverprofile.Profile {

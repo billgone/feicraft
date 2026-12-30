@@ -7,7 +7,7 @@
 package open
 
 import (
-	protobuf "github.com/qiangyt/FeiCraft/internal/pb/google/protobuf"
+	protobuf "github.com/billgone/feicraft/internal/pb/google/protobuf"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

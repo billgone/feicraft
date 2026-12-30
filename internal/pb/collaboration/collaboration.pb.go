@@ -7,9 +7,9 @@
 package collaboration
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	flow "github.com/qiangyt/FeiCraft/internal/pb/flow"
-	misc "github.com/qiangyt/FeiCraft/internal/pb/misc"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	flow "github.com/billgone/feicraft/internal/pb/flow"
+	misc "github.com/billgone/feicraft/internal/pb/misc"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbfeed "github.com/qiangyt/FeiCraft/internal/pb/feed"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbchats "github.com/billgone/feicraft/internal/pb/chats"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbfeed "github.com/billgone/feicraft/internal/pb/feed"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

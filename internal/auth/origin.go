@@ -3,7 +3,7 @@ package auth
 import (
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // dedupeCookiesByName 对同名 cookie 去重：更通用域（域名更短）优先——

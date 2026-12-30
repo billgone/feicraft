@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // proxyTransport 构建走 CONNECT 代理并信任 Mock CA 的客户端传输。

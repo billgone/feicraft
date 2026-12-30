@@ -6,9 +6,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/webview"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/webview"
 )
 
 type shellPage struct {

@@ -7,7 +7,7 @@
 package file
 
 import (
-	errors "github.com/qiangyt/FeiCraft/internal/pb/errors"
+	errors "github.com/billgone/feicraft/internal/pb/errors"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

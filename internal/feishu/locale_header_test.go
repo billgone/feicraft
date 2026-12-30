@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 // TestGatewayRequestsSendRegionLocaleHeader 缺陷复现（2026-12-30 官方卡片

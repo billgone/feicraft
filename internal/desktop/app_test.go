@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	"github.com/billgone/feicraft/internal/auth"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 func TestMain(m *testing.M) {

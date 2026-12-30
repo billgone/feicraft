@@ -7,8 +7,8 @@
 package vote
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

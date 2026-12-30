@@ -6,7 +6,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/webview"
+	"github.com/billgone/feicraft/internal/webview"
 )
 
 // WebViewShell 是复杂模块的原生导航壳；主聊天仍由原生视图负责。

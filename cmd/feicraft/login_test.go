@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 // pngSignature 是 PNG 文件头的固定签名。

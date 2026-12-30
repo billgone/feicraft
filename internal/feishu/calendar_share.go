@@ -5,9 +5,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbshare "github.com/qiangyt/FeiCraft/internal/pb/calendars"
-	pbshareentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/calendar"
+	pbshare "github.com/billgone/feicraft/internal/pb/calendars"
+	pbshareentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

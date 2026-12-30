@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/search"
+	"github.com/billgone/feicraft/internal/search"
 )
 
 const (

@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	"github.com/qiangyt/FeiCraft/internal/search"
+	"github.com/billgone/feicraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/search"
 )
 
 // iter-006 T2：窗口骨架与导航列的布局/交互 E2E（ui.Tester headless）。

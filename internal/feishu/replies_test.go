@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/replies"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	pbreactions "github.com/billgone/feicraft/internal/pb/replies"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

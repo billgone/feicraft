@@ -7,10 +7,10 @@
 package v1
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
-	office_ai "github.com/qiangyt/FeiCraft/internal/pb/im/v1/office_ai"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	v1 "github.com/billgone/feicraft/internal/pb/contact/v1"
+	office_ai "github.com/billgone/feicraft/internal/pb/im/v1/office_ai"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

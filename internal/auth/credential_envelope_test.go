@@ -22,8 +22,8 @@ import (
 
 	mygo "github.com/egoist/mygo"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // fixtureCredentialExpires 是夹具 cookie 的固定过期时间（晚于测试时钟）。

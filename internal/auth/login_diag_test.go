@@ -22,7 +22,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
+	"github.com/billgone/feicraft/internal/logging"
 )
 
 func TestSafeFinalizeModeDoesNotEchoUntrustedText(t *testing.T) {

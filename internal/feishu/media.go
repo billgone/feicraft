@@ -14,8 +14,8 @@ import (
 	"path"
 	"strings"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
 	goproto "google.golang.org/protobuf/proto"
 )
 

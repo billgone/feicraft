@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // 链接预览拉取（iter-023 方案 C 第三阶段，cmd 1310 PULL_MESSAGE_PREVIEWS，

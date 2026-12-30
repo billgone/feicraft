@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // TestFileBackfillRestoresLegacyFileNamePreview 钉住旧文件占位行的会话预览

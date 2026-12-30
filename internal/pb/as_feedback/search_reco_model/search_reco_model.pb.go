@@ -7,8 +7,8 @@
 package search_reco_model
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	urecommend "github.com/qiangyt/FeiCraft/internal/pb/urecommend/urecommend"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	urecommend "github.com/billgone/feicraft/internal/pb/urecommend/urecommend"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

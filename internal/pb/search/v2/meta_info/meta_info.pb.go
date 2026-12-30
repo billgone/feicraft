@@ -7,7 +7,7 @@
 package meta_info
 
 import (
-	meta_maps "github.com/qiangyt/FeiCraft/internal/pb/search/v2/meta_maps"
+	meta_maps "github.com/billgone/feicraft/internal/pb/search/v2/meta_maps"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

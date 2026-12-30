@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 const (

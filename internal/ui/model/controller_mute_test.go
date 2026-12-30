@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // muteChat 在基础 fake 上叠加可选的会话设置能力（iter-020 M1 cmd 60），

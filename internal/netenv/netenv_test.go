@@ -24,8 +24,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // testCA 生成自签 CA 与给定主机名的服务端证书，返回 CA PEM 与服务端

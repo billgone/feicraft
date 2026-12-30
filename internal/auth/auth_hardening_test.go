@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 func TestCookiePathMatchFollowsRFCBoundary(t *testing.T) {

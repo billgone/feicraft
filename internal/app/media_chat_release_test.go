@@ -11,10 +11,10 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/media"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/media"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 )
 
 // TestRefreshReleasesDecodedImagesOnChatSwitch 钉住会话切换释放解码图缓存：

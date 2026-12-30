@@ -7,7 +7,7 @@
 package videochat_groot_cell
 
 import (
-	videochat_common "github.com/qiangyt/FeiCraft/internal/pb/videochat_common"
+	videochat_common "github.com/billgone/feicraft/internal/pb/videochat_common"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

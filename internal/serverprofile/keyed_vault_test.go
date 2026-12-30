@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 type recordingVault struct {

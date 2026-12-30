@@ -7,7 +7,7 @@
 package enterprise_qa
 
 import (
-	ai_topic_stream_search "github.com/qiangyt/FeiCraft/internal/pb/ai_topic_stream_search"
+	ai_topic_stream_search "github.com/billgone/feicraft/internal/pb/ai_topic_stream_search"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

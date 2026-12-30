@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/notify"
+	"github.com/billgone/feicraft/internal/notify"
 )
 
 type sink struct {

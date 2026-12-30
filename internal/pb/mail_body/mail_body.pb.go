@@ -7,7 +7,7 @@
 package mail_body
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/mailentities"
+	_ "github.com/billgone/feicraft/internal/pb/mailentities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

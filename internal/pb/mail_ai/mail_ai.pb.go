@@ -7,8 +7,8 @@
 package mail_ai
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	mailentities "github.com/qiangyt/FeiCraft/internal/pb/mailentities"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	mailentities "github.com/billgone/feicraft/internal/pb/mailentities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

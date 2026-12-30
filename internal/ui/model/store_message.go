@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/store"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/store"
 )
 
 // storedMessageContent 保存核心消息模型没有独立数据库列的展示字段。

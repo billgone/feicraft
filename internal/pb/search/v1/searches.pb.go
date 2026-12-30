@@ -7,13 +7,13 @@
 package v1
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	auth "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/auth"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/search/sections/v1"
-	sidecard "github.com/qiangyt/FeiCraft/internal/pb/search/sidecard"
-	v11 "github.com/qiangyt/FeiCraft/internal/pb/search/slash/v1"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	auth "github.com/billgone/feicraft/internal/pb/basic/v1/auth"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	v1 "github.com/billgone/feicraft/internal/pb/search/sections/v1"
+	sidecard "github.com/billgone/feicraft/internal/pb/search/sidecard"
+	v11 "github.com/billgone/feicraft/internal/pb/search/slash/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

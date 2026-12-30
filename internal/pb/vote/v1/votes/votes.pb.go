@@ -7,8 +7,8 @@
 package votes
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	vote_basic "github.com/qiangyt/FeiCraft/internal/pb/vote/v1/vote_basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	vote_basic "github.com/billgone/feicraft/internal/pb/vote/v1/vote_basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

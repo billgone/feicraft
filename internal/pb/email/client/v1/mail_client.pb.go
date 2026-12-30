@@ -7,8 +7,8 @@
 package v1
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/space/drive/v1"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	v1 "github.com/billgone/feicraft/internal/pb/space/drive/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

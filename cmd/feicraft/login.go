@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/desktop"
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/desktop"
+	"github.com/billgone/feicraft/internal/logging"
+	"github.com/billgone/feicraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/serverprofile"
 
 	"github.com/skip2/go-qrcode"
 )

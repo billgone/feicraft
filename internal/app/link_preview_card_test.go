@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // scriptedQrHTTP 按脚本依次返回二维码 init/polling 响应，并补齐 ticket、

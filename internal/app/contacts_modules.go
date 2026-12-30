@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/contacts"
 )
 
 type contactsModulesState struct {

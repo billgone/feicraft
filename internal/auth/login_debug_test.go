@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 // 控制字符必须剔除，防止服务端可控文本伪造诊断日志行；普通文本（含中文）

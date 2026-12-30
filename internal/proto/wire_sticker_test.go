@@ -5,8 +5,8 @@ import (
 
 	goproto "google.golang.org/protobuf/proto"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 )
 
 // 迭代 023：表情贴纸（STICKER）消息渲染。此前 STICKER 走 default 分支显示

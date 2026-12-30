@@ -12,15 +12,15 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/media"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/search"
-	"github.com/qiangyt/FeiCraft/internal/store"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
-	"github.com/qiangyt/FeiCraft/internal/webview"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/contacts"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/media"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/search"
+	"github.com/billgone/feicraft/internal/store"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/webview"
 )
 
 type waveDownloader struct {

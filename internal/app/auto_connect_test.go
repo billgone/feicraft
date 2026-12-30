@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
-	app "github.com/qiangyt/FeiCraft/internal/app"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	app "github.com/billgone/feicraft/internal/app"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 )
 
 // waitAppConnected 轮询等待应用进入已连接；超时打印当前状态辅助排障。

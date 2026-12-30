@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 func chatRecordLastActive(rec *chatRecord) time.Time {

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	coremodel "github.com/billgone/feicraft/internal/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 
 	"github.com/egoist/mygo/ui"
 )

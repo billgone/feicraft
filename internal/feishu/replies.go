@@ -7,10 +7,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/replies"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	"github.com/billgone/feicraft/internal/model"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	pbreactions "github.com/billgone/feicraft/internal/pb/replies"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 

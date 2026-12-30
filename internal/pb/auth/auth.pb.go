@@ -7,9 +7,9 @@
 package auth
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	misc "github.com/qiangyt/FeiCraft/internal/pb/misc"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/open"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	misc "github.com/billgone/feicraft/internal/pb/misc"
+	_ "github.com/billgone/feicraft/internal/pb/open"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

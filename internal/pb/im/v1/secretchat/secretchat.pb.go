@@ -7,7 +7,7 @@
 package secretchat
 
 import (
-	auth "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/auth"
+	auth "github.com/billgone/feicraft/internal/pb/basic/v1/auth"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

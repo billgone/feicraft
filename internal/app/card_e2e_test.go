@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/model"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
-	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/reactions"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbmessages "github.com/billgone/feicraft/internal/pb/messages"
+	pbreactions "github.com/billgone/feicraft/internal/pb/reactions"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 	goproto "google.golang.org/protobuf/proto"
 )
 

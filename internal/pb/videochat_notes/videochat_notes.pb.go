@@ -7,8 +7,8 @@
 package videochat_notes
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/videochat_common"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	_ "github.com/billgone/feicraft/internal/pb/videochat_common"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

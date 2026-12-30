@@ -7,11 +7,11 @@
 package videochat_im
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
-	videochat "github.com/qiangyt/FeiCraft/internal/pb/videochat"
-	videochat_common "github.com/qiangyt/FeiCraft/internal/pb/videochat_common"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
+	videochat "github.com/billgone/feicraft/internal/pb/videochat"
+	videochat_common "github.com/billgone/feicraft/internal/pb/videochat_common"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

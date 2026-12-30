@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 func TestPolicyRejectsUnregisteredAndUnsafeURLs(t *testing.T) {

@@ -6,14 +6,14 @@ import (
 	"math"
 	"strings"
 
-	"github.com/qiangyt/FeiCraft/internal/contacts"
-	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	pbchats "github.com/qiangyt/FeiCraft/internal/pb/chats"
-	pbcontact "github.com/qiangyt/FeiCraft/internal/pb/contact"
-	pbcontacts "github.com/qiangyt/FeiCraft/internal/pb/contacts"
-	pbdepartment "github.com/qiangyt/FeiCraft/internal/pb/department"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbusearch "github.com/qiangyt/FeiCraft/internal/pb/usearch"
+	"github.com/billgone/feicraft/internal/contacts"
+	pbbasicentities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	pbchats "github.com/billgone/feicraft/internal/pb/chats"
+	pbcontact "github.com/billgone/feicraft/internal/pb/contact"
+	pbcontacts "github.com/billgone/feicraft/internal/pb/contacts"
+	pbdepartment "github.com/billgone/feicraft/internal/pb/department"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pbusearch "github.com/billgone/feicraft/internal/pb/usearch"
 	goproto "google.golang.org/protobuf/proto"
 )
 

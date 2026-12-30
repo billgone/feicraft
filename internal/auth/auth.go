@@ -23,8 +23,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/logging"
-	"github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/logging"
+	"github.com/billgone/feicraft/internal/model"
 )
 
 const (

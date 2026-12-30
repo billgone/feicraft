@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/feishu"
 )
 
 type fakeDownloader struct {

@@ -24,7 +24,7 @@ class MsiReaderTests(unittest.TestCase):
         package = self.read(make_msi())
         self.assertEqual(package.summary_property("ProductVersion"), "1.2.3")
         self.assertEqual(package.summary_property("ProductName"), None)
-        self.assertEqual([row["FileName"] for row in package.table("File")], ["feicraft.exe", "SETSHO~1.PS1|SetShortcutAumid.ps1", "STOPFE~1.PS1|StopFeiCraft.ps1", "PRIVAT~1.TXT|PRIVATE-NOTICE.txt", "POSTIN~1.BAT|postinstall.bat"])
+        self.assertEqual([row["FileName"] for row in package.table("File")], ["feicraft.exe", "SETSHO~1.PS1|SetShortcutAumid.ps1", "STOPFE~1.PS1|StopFeiCraft.ps1", "PRIVAT~1.TXT|PRIVATE-NOTICE.txt", "POSTIN~1.BAT|postinstall.bat", "LICENSE.txt", "THIRD-~1.TXT|THIRD-PARTY-NOTICES.txt"])
         self.assertEqual(package.table("File")[1]["FileSize"], 200)
         self.assertEqual(len(package.table("Shortcut")), 0)
         self.assertIn("CustomAction", package.table_names)

@@ -7,13 +7,13 @@
 package usearch
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	misc "github.com/qiangyt/FeiCraft/internal/pb/misc"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/open"
-	searches "github.com/qiangyt/FeiCraft/internal/pb/searches"
-	section "github.com/qiangyt/FeiCraft/internal/pb/section"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/security"
-	side_card "github.com/qiangyt/FeiCraft/internal/pb/side_card"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	misc "github.com/billgone/feicraft/internal/pb/misc"
+	_ "github.com/billgone/feicraft/internal/pb/open"
+	searches "github.com/billgone/feicraft/internal/pb/searches"
+	section "github.com/billgone/feicraft/internal/pb/section"
+	_ "github.com/billgone/feicraft/internal/pb/security"
+	side_card "github.com/billgone/feicraft/internal/pb/side_card"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

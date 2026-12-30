@@ -5,9 +5,9 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/webview"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/webview"
 )
 
 // WebViewManagerOptions 是 Wave-3E 挂载时的显式装配参数。

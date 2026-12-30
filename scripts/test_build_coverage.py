@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build
 
 
-MODULE = "github.com/qiangyt/FeiCraft"
+MODULE = "github.com/billgone/feicraft"
 
 SAMPLE_PROFILE = "\n".join(
     [
@@ -138,7 +138,7 @@ class AggregateTests(unittest.TestCase):
 
 class ModulePathTests(unittest.TestCase):
     def test_module_path_is_read_from_go_mod_declaration(self):
-        text = "module github.com/qiangyt/FeiCraft\n\ngo 1.24\n"
+        text = "module github.com/billgone/feicraft\n\ngo 1.24\n"
 
         self.assertEqual(build.parse_module_path(text), MODULE)
 

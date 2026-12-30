@@ -7,9 +7,9 @@
 package ai_knowledge
 
 import (
-	ai_topic_stream_search "github.com/qiangyt/FeiCraft/internal/pb/ai_topic_stream_search"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	_ "github.com/qiangyt/FeiCraft/internal/pb/fieldinfo"
+	ai_topic_stream_search "github.com/billgone/feicraft/internal/pb/ai_topic_stream_search"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	_ "github.com/billgone/feicraft/internal/pb/fieldinfo"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

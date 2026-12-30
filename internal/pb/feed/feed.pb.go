@@ -7,8 +7,8 @@
 package feed
 
 import (
-	ai_knowledge "github.com/qiangyt/FeiCraft/internal/pb/ai_knowledge"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	ai_knowledge "github.com/billgone/feicraft/internal/pb/ai_knowledge"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

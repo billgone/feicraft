@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/media"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/media"
+	coremodel "github.com/billgone/feicraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )

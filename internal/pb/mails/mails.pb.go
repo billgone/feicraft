@@ -7,10 +7,10 @@
 package mails
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	mailchanges "github.com/qiangyt/FeiCraft/internal/pb/mailchanges"
-	mailentities "github.com/qiangyt/FeiCraft/internal/pb/mailentities"
-	namecard "github.com/qiangyt/FeiCraft/internal/pb/namecard"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	mailchanges "github.com/billgone/feicraft/internal/pb/mailchanges"
+	mailentities "github.com/billgone/feicraft/internal/pb/mailentities"
+	namecard "github.com/billgone/feicraft/internal/pb/namecard"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

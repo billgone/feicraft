@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/tray"
+	"github.com/billgone/feicraft/internal/tray"
 )
 
 type backend struct {

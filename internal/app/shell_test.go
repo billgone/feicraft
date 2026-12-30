@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	"github.com/qiangyt/FeiCraft/internal/model"
-	"github.com/qiangyt/FeiCraft/internal/notify"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/model"
+	"github.com/billgone/feicraft/internal/notify"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 )
 
 // unusedMediaDownloader 满足 media.Downloader 但不应被调用（仅装配校验路径）。

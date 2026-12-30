@@ -7,12 +7,12 @@
 package v1
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	commands "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/commands"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	v1 "github.com/qiangyt/FeiCraft/internal/pb/contact/v1"
-	videochat_vote "github.com/qiangyt/FeiCraft/internal/pb/videoconference/v1/videochat_vote"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	commands "github.com/billgone/feicraft/internal/pb/basic/v1/commands"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	v1 "github.com/billgone/feicraft/internal/pb/contact/v1"
+	videochat_vote "github.com/billgone/feicraft/internal/pb/videoconference/v1/videochat_vote"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

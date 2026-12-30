@@ -7,7 +7,7 @@ package feishu
 import (
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
+	"github.com/billgone/feicraft/internal/auth"
 )
 
 func TestNewDefaultDialerCarriesRegionOrigin(t *testing.T) {

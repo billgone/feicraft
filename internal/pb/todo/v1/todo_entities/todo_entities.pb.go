@@ -7,11 +7,11 @@
 package todo_entities
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/annotation"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	num_basic "github.com/qiangyt/FeiCraft/internal/pb/entity_num/v1/num_basic"
-	todo_basic "github.com/qiangyt/FeiCraft/internal/pb/todo/v1/todo_basic"
+	_ "github.com/billgone/feicraft/internal/pb/annotation"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	num_basic "github.com/billgone/feicraft/internal/pb/entity_num/v1/num_basic"
+	todo_basic "github.com/billgone/feicraft/internal/pb/todo/v1/todo_basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

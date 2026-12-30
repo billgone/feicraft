@@ -10,9 +10,9 @@ package app_test
 import (
 	"testing"
 
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	"github.com/qiangyt/FeiCraft/internal/proto"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/proto"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 	goproto "google.golang.org/protobuf/proto"
 )
 

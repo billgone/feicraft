@@ -7,8 +7,8 @@
 package calendar_resources
 
 import (
-	calendar_entities "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendar_entities"
-	events "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/events"
+	calendar_entities "github.com/billgone/feicraft/internal/pb/calendar/v1/calendar_entities"
+	events "github.com/billgone/feicraft/internal/pb/calendar/v1/events"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

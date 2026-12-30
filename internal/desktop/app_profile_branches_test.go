@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 // 环境变量指向坏 Profile：装配必须失败（禁静默回落真实网络）。

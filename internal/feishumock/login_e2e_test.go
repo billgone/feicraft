@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/auth"
-	"github.com/qiangyt/FeiCraft/internal/feishumock"
-	"github.com/qiangyt/FeiCraft/internal/netenv"
-	"github.com/qiangyt/FeiCraft/internal/serverprofile"
+	"github.com/billgone/feicraft/internal/auth"
+	"github.com/billgone/feicraft/internal/feishumock"
+	"github.com/billgone/feicraft/internal/netenv"
+	"github.com/billgone/feicraft/internal/serverprofile"
 )
 
 type memVault struct{ value []byte }

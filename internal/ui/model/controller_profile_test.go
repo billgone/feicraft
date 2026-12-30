@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
-	coremodel "github.com/qiangyt/FeiCraft/internal/model"
+	"github.com/billgone/feicraft/internal/feishu"
+	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
 // 迭代 014 M1：资料卡数据流。ProfileOf 读跨会话缓存；EnsureProfile 异步

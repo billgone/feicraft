@@ -52,6 +52,8 @@ def render_config(platform: str, version: str, binary: Path, destination: Path) 
         "@VERSION@": version,
         "@BINARY@": str(binary),
         "@NOTICE@": str(PACKAGING / "PRIVATE-NOTICE.txt"),
+        "@LICENSE@": str(PROJECT_ROOT / "LICENSE"),
+        "@THIRD_PARTY@": str(PROJECT_ROOT / "THIRD-PARTY-NOTICES.txt"),
         "@SET_AUMID@": str(PACKAGING / "windows" / "SetShortcutAumid.ps1"),
         "@STOP_SCRIPT@": str(PACKAGING / "windows" / "StopFeiCraft.ps1"),
         "@POSTINSTALL@": str(PACKAGING / "windows" / "postinstall.bat"),
@@ -111,8 +113,10 @@ def assemble_macos_app(destination: Path, binary: Path, icon: Path, notice: Path
     executable.chmod(0o755)
     shutil.copyfile(icon, resources / "feicraft.icns")
     shutil.copyfile(notice, resources / "PRIVATE-NOTICE.txt")
+    shutil.copyfile(PROJECT_ROOT / "LICENSE", resources / "LICENSE")
+    shutil.copyfile(PROJECT_ROOT / "THIRD-PARTY-NOTICES.txt", resources / "THIRD-PARTY-NOTICES.txt")
     info = {
-        "CFBundleIdentifier": "com.qiangyt.feicraft",
+        "CFBundleIdentifier": "com.wxcount.feicraft",
         "CFBundleName": "FeiCraft",
         "CFBundleExecutable": "feicraft",
         "CFBundleIconFile": "feicraft.icns",
@@ -239,7 +243,7 @@ def verify_deb(package: DebPackage, version: str) -> None:
     if control.get("Package") != "feicraft" or control.get("Version") != version or control.get("Architecture") != "amd64":
         raise InstallerError("deb 包名、版本或架构不符")
     entries, payloads = package.data_entries()
-    for required in ("opt/feicraft/feicraft", "usr/bin/feicraft", "usr/share/applications/feicraft.desktop", "usr/share/doc/feicraft/copyright"):
+    for required in ("opt/feicraft/feicraft", "usr/bin/feicraft", "usr/share/applications/feicraft.desktop", "usr/share/doc/feicraft/copyright", "usr/share/doc/feicraft/LICENSE", "usr/share/doc/feicraft/THIRD-PARTY-NOTICES.txt"):
         if required not in entries:
             raise InstallerError(f"deb 缺少文件：{required}")
     binary = entries["opt/feicraft/feicraft"]
@@ -260,7 +264,11 @@ def verify_deb(package: DebPackage, version: str) -> None:
         if payloads[path] != source.read_bytes():
             raise InstallerError(f"deb 图标与源资产不符：{path}")
     if payloads["usr/share/doc/feicraft/copyright"] != (PACKAGING / "PRIVATE-NOTICE.txt").read_bytes():
-        raise InstallerError("deb copyright 必须与私有候选声明逐字节一致")
+        raise InstallerError("deb copyright 必须与软件声明逐字节一致")
+    if payloads["usr/share/doc/feicraft/LICENSE"] != (PROJECT_ROOT / "LICENSE").read_bytes():
+        raise InstallerError("deb LICENSE 必须与项目 LICENSE 逐字节一致")
+    if payloads["usr/share/doc/feicraft/THIRD-PARTY-NOTICES.txt"] != (PROJECT_ROOT / "THIRD-PARTY-NOTICES.txt").read_bytes():
+        raise InstallerError("deb 第三方通知必须与源文件逐字节一致")
     for path in entries:
         if "systemd" in path or "autostart" in path:
             raise InstallerError("deb 不得安装 systemd 或自启文件")
@@ -269,7 +277,7 @@ def verify_deb(package: DebPackage, version: str) -> None:
 def verify_macos_app(app: Path, version: str, notice: Path | None = None) -> None:
     info_path = app / "Contents" / "Info.plist"
     info = plistlib.loads(info_path.read_bytes())
-    expected = {"CFBundleIdentifier": "com.qiangyt.feicraft", "CFBundleName": "FeiCraft", "CFBundleExecutable": "feicraft", "CFBundleIconFile": "feicraft.icns", "CFBundleShortVersionString": version, "CFBundleVersion": version, "NSHighResolutionCapable": True}
+    expected = {"CFBundleIdentifier": "com.wxcount.feicraft", "CFBundleName": "FeiCraft", "CFBundleExecutable": "feicraft", "CFBundleIconFile": "feicraft.icns", "CFBundleShortVersionString": version, "CFBundleVersion": version, "NSHighResolutionCapable": True}
     for key, value in expected.items():
         if info.get(key) != value:
             raise InstallerError(f".app plist 字段不符：{key}")
@@ -288,7 +296,11 @@ def verify_macos_app(app: Path, version: str, notice: Path | None = None) -> Non
     notice_path = app / "Contents" / "Resources" / "PRIVATE-NOTICE.txt"
     expected_notice = Path(notice) if notice is not None else PACKAGING / "PRIVATE-NOTICE.txt"
     if not notice_path.is_file() or notice_path.read_bytes() != expected_notice.read_bytes():
-        raise InstallerError(".app 私有候选声明与源文件不一致")
+        raise InstallerError(".app 软件声明与源文件不一致")
+    for name in ("LICENSE", "THIRD-PARTY-NOTICES.txt"):
+        bundled = app / "Contents" / "Resources" / name
+        if not bundled.is_file() or bundled.read_bytes() != (PROJECT_ROOT / name).read_bytes():
+            raise InstallerError(f".app 缺少或篡改 {name}")
 
 
 def verify_dmg(path: Path) -> str:

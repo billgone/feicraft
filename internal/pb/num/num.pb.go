@@ -7,7 +7,7 @@
 package num
 
 import (
-	num_entities "github.com/qiangyt/FeiCraft/internal/pb/num_entities"
+	num_entities "github.com/billgone/feicraft/internal/pb/num_entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/feishu"
+	"github.com/billgone/feicraft/internal/feishu"
 )
 
 type iter029Result struct {

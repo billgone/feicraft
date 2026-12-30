@@ -7,10 +7,10 @@
 package v1
 
 import (
-	auth "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/auth"
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	v2 "github.com/qiangyt/FeiCraft/internal/pb/contact/v2"
+	auth "github.com/billgone/feicraft/internal/pb/basic/v1/auth"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	v2 "github.com/billgone/feicraft/internal/pb/contact/v2"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

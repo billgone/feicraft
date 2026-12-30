@@ -2,7 +2,7 @@ package app
 
 import (
 	"github.com/egoist/mygo/ui"
-	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
 )
 
 // iter-025：主 composer 回复区。simple 编辑器回复态总高 82 DIP，其中

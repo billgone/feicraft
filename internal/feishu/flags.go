@@ -5,7 +5,7 @@ import (
 	"errors"
 	"strconv"
 
-	feedv1 "github.com/qiangyt/FeiCraft/internal/pb/feed/v1"
+	feedv1 "github.com/billgone/feicraft/internal/pb/feed/v1"
 	goproto "google.golang.org/protobuf/proto"
 )
 

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/qiangyt/FeiCraft/internal/calendar"
-	pbwebentities "github.com/qiangyt/FeiCraft/internal/pb/calendar_entities"
-	pbcalendarevents "github.com/qiangyt/FeiCraft/internal/pb/calendarevents"
-	pbcalendars "github.com/qiangyt/FeiCraft/internal/pb/calendars"
-	pbcalendarweb "github.com/qiangyt/FeiCraft/internal/pb/calendarweb"
-	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
+	"github.com/billgone/feicraft/internal/calendar"
+	pbwebentities "github.com/billgone/feicraft/internal/pb/calendar_entities"
+	pbcalendarevents "github.com/billgone/feicraft/internal/pb/calendarevents"
+	pbcalendars "github.com/billgone/feicraft/internal/pb/calendars"
+	pbcalendarweb "github.com/billgone/feicraft/internal/pb/calendarweb"
+	pbentities "github.com/billgone/feicraft/internal/pb/entities/entities"
 	goproto "google.golang.org/protobuf/proto"
 )
 

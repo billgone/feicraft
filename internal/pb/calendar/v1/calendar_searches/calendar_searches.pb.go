@@ -7,9 +7,9 @@
 package calendar_searches
 
 import (
-	auth "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/auth"
-	entities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
-	calendar_entities "github.com/qiangyt/FeiCraft/internal/pb/calendar/v1/calendar_entities"
+	auth "github.com/billgone/feicraft/internal/pb/basic/v1/auth"
+	entities "github.com/billgone/feicraft/internal/pb/basic/v1/entities"
+	calendar_entities "github.com/billgone/feicraft/internal/pb/calendar/v1/calendar_entities"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

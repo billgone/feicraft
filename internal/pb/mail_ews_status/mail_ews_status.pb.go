@@ -7,7 +7,7 @@
 package mail_ews_status
 
 import (
-	_ "github.com/qiangyt/FeiCraft/internal/pb/improto"
+	_ "github.com/billgone/feicraft/internal/pb/improto"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

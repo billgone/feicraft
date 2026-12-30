@@ -7,7 +7,7 @@
 package stickers
 
 import (
-	basic "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/basic"
+	basic "github.com/billgone/feicraft/internal/pb/basic/v1/basic"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

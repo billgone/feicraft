@@ -7,8 +7,8 @@
 package universal_card
 
 import (
-	entities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pan "github.com/qiangyt/FeiCraft/internal/pb/pan/pan"
+	entities "github.com/billgone/feicraft/internal/pb/entities/entities"
+	pan "github.com/billgone/feicraft/internal/pb/pan/pan"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

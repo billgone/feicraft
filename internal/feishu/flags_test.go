@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	feedv1 "github.com/qiangyt/FeiCraft/internal/pb/feed/v1"
-	"github.com/qiangyt/FeiCraft/internal/proto"
+	feedv1 "github.com/billgone/feicraft/internal/pb/feed/v1"
+	"github.com/billgone/feicraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 
