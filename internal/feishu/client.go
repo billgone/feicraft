@@ -655,6 +655,12 @@ func (c *Client) ReactionEvents() <-chan model.ReactionEvent { return c.reaction
 // payload）：富文本在 Content.rich_text=14，title=3 是字符串槽位保持空置。
 // 此前的手写编码曾把富文本误插进字段 3（官方 schema 中那是 title），已废弃。
 func putMessagePayload(chatID, text, requestCID, elementID string) ([]byte, error) {
+	// TextProperty 是 protobuf 消息（content=1），必须序列化后放入 Element.
+	// Property；旧实现直接写入文本裸字节，服务端/回显解析为空（2026-12-30）。
+	property, err := goproto.Marshal(&pbentities.RichTextElement_TextProperty{Content: goproto.String(text)})
+	if err != nil {
+		return nil, fmt.Errorf("marshal TextProperty: %w", err)
+	}
 	req := &pbmessages.PutMessageRequest{
 		Type: pbentities.Message_TEXT.Enum(),
 		Content: &pbmessages.PutMessageRequest_Content{
@@ -665,7 +671,7 @@ func putMessagePayload(chatID, text, requestCID, elementID string) ([]byte, erro
 					Dictionary: map[string]*pbentities.RichTextElement{
 						elementID: {
 							Tag:      pbentities.RichTextElement_TEXT.Enum(),
-							Property: []byte(text),
+							Property: property,
 						},
 					},
 				},
@@ -771,35 +777,13 @@ func (c *Client) gatewayPostWithHeaders(ctx context.Context, command int32, payl
 
 // SendText sends one rich-text message as the logged-in web user and returns
 // the server-confirmed message ID. A missing/negative ID is never success.
+// 统一走 SendTextWithOptions / gatewayProto 路径（2026-12-30 热修）：
+//   - 旧私有 send 路径把文本裸字节写进 TextProperty（非合法 protobuf），
+//     服务端落库/回显为空气泡；
+//   - 旧响应解析强制 Packet.cmd==5，真实网关可不回显请求命令（iter-023
+//     实证），导致成功发送被判失败、草稿保留。
 func (c *Client) SendText(ctx context.Context, chatID, text string) (string, error) {
-	chatID = strings.TrimSpace(chatID)
-	if chatID == "" || text == "" {
-		return "", errors.New("chat ID and text are required")
-	}
-	requestCID, err := randomID(32)
-	if err != nil {
-		return "", err
-	}
-	elementID, err := randomID(10)
-	if err != nil {
-		return "", err
-	}
-	payload, err := putMessagePayload(chatID, text, requestCID, elementID)
-	if err != nil {
-		return "", errors.New("encode Feishu message request failed")
-	}
-	responseBody, err := c.gatewayPost(ctx, proto.CommandPutMessage, payload)
-	if err != nil {
-		return "", err
-	}
-	id, err := proto.ParsePutMessageResponse(responseBody)
-	if err != nil {
-		return "", errors.New("decode Feishu message response failed")
-	}
-	if strings.TrimSpace(id) == "" || strings.HasPrefix(id, "-") {
-		return "", errors.New("Feishu did not confirm message delivery")
-	}
-	return id, nil
+	return c.SendTextWithOptions(ctx, chatID, text, SendTextOptions{})
 }
 
 // sanitizeDiagnosticBody 把网关错误响应 body 转成安全的诊断文本：可打印

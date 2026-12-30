@@ -709,3 +709,49 @@ func TestGatewayProtoRejectsUnparseablePayload(t *testing.T) {
 		t.Fatal("不可解析载荷不应成功")
 	}
 }
+
+// TestSendTextUsesUnifiedSendPathAndAcceptsGatewayReply 缺陷复现（2026-12-30
+// 用户真机反馈：普通文本回车发送后草稿未清空，发出气泡为空）：
+//  1. 旧 SendText 用裸字节作为 RichTextElement TextProperty（应为
+//     TextProperty{content=text} protobuf），服务端落库/回显为空；
+//  2. 旧 SendText 强制 Packet.cmd==5，而真实网关响应可不回显请求命令
+//     （iter-023 实证，SendTextWithOptions 已按 status 校验）。
+//
+// 断言统一发送路径：请求富文本属性可解码出原文，响应 command=1、status=0
+// 也成功确认并返回 message_id。
+func TestSendTextUsesUnifiedSendPathAndAcceptsGatewayReply(t *testing.T) {
+	client := actionGateway(t, []actionExchange{{
+		command: proto.CommandPutMessage,
+		validate: func(t *testing.T, payload []byte) {
+			request := actionPutRequest(t, payload)
+			if request.GetType() != pbentities.Message_TEXT {
+				t.Errorf("消息类型 = %v，期望 TEXT", request.GetType())
+			}
+			rich := request.GetContent().GetRichText()
+			if rich.GetInnerText() != "hi" || len(rich.GetElementIds()) != 1 {
+				t.Fatalf("富文本 inner_text/element_ids = %q/%v", rich.GetInnerText(), rich.GetElementIds())
+			}
+			element := rich.GetElements().GetDictionary()[rich.GetElementIds()[0]]
+			if element.GetTag() != pbentities.RichTextElement_TEXT {
+				t.Fatalf("元素 tag = %v，期望 TEXT", element.GetTag())
+			}
+			var property pbentities.RichTextElement_TextProperty
+			if err := goproto.Unmarshal(element.GetProperty(), &property); err != nil {
+				t.Fatalf("TextProperty 不是合法 protobuf（旧实现裸字节）: %v", err)
+			}
+			if property.GetContent() != "hi" {
+				t.Fatalf("TextProperty.content = %q，期望 hi", property.GetContent())
+			}
+			// name「hi」按旧裸字节解会解析失败/空内容（'h'=0x68 非法 tag），
+			// 且服务端回显气泡为空。
+		},
+	}}, []actionReply{{
+		// 网关可不回显请求命令（iter-023 真机实证）：响应 command=1、status=0。
+		command: 1,
+		message: &pbmessages.PutMessageResponse{Message: &pbentities.Message{Id: goproto.String("om_confirmed")}},
+	}})
+	id, err := client.SendText(context.Background(), "oc_chat", "hi")
+	if err != nil || id != "om_confirmed" {
+		t.Fatalf("SendText = %q, %v；期望 om_confirmed, nil", id, err)
+	}
+}

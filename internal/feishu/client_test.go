@@ -197,14 +197,16 @@ func TestSendTextUsesScopedCookiesAndConfirmedResponse(t *testing.T) {
 	}
 }
 
-func TestSendTextRejectsUnconfirmedOrWrongResponse(t *testing.T) {
+// TestSendTextRejectsUnconfirmedResponse 钉住发送失败判据：负数/空消息 ID
+// 与 HTTP 错误必须判失败。响应信封 command 可不回显请求命令（iter-023 真机
+// 实证；2026-12-30 统一发送路径沿用 gatewayProto 语义），不再按 cmd==5 拒绝。
+func TestSendTextRejectsUnconfirmedResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		command int32
 		id      string
 		status  int
 	}{
-		{name: "wrong command", command: proto.CommandPush, id: "om_fake", status: 200},
 		{name: "negative id", command: proto.CommandPutMessage, id: "-1", status: 200},
 		{name: "http error", command: proto.CommandPutMessage, id: "om_fake", status: 500},
 	} {
