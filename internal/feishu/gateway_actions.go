@@ -154,10 +154,19 @@ func (c *Client) RecallMessage(ctx context.Context, messageID string) error {
 // ForwardMessage 按消息 ID 转发到多个会话。merge=false 使用 cmd 51 逐条
 // 转发，merge=true 使用 cmd 1201 合并转发；返回每个目标会话的新消息 ID。
 func (c *Client) ForwardMessage(ctx context.Context, messageID string, chatIDs []string, merge bool, locale string) (map[string]string, error) {
-	messageID = strings.TrimSpace(messageID)
+	return c.ForwardMessages(ctx, []string{messageID}, chatIDs, merge, locale)
+}
+
+// ForwardMessages 转发一条或多条消息。详情页将根消息与回复按 position 顺序
+// 传入并一次 cmd 1201 合并转发；单消息工具条仍可走 cmd 51 逐条转发。
+func (c *Client) ForwardMessages(ctx context.Context, messageIDs []string, chatIDs []string, merge bool, locale string) (map[string]string, error) {
+	ids := normalizeActionIDs(messageIDs)
 	targets := normalizeActionIDs(chatIDs)
-	if messageID == "" || len(targets) == 0 {
-		return nil, errors.New("message ID and target chat IDs are required")
+	if len(ids) == 0 || len(targets) == 0 {
+		return nil, errors.New("message IDs and target chat IDs are required")
+	}
+	if !merge && len(ids) != 1 {
+		return nil, errors.New("non-merge forwarding requires exactly one message ID")
 	}
 	cids := make(map[string]string, len(targets))
 	for _, chatID := range targets {
@@ -170,7 +179,7 @@ func (c *Client) ForwardMessage(ctx context.Context, messageID string, chatIDs [
 	if merge {
 		response := &pbmessages.PutMergeForwardMessageResponse{}
 		if _, err := c.gatewayProto(ctx, gatewayPutMergeForward, &pbmessages.PutMergeForwardMessageRequest{
-			MessageIds: []string{messageID}, ToChatIds: targets, Cids: cids,
+			MessageIds: ids, ToChatIds: targets, Cids: cids,
 			Type: pbmessages.PutMergeForwardMessageRequest_MESSAGE.Enum(), Locale: goproto.String(strings.TrimSpace(locale)),
 		}, response); err != nil {
 			return nil, err
@@ -179,7 +188,7 @@ func (c *Client) ForwardMessage(ctx context.Context, messageID string, chatIDs [
 	}
 	response := &pbmessages.PutTransmitMessageResponse{}
 	if _, err := c.gatewayProto(ctx, gatewayPutTransmitMessage, &pbmessages.PutTransmitMessageRequest{
-		MessageId: goproto.String(messageID), ChatIds: targets, Cids: cids,
+		MessageId: goproto.String(ids[0]), ChatIds: targets, Cids: cids,
 	}, response); err != nil {
 		return nil, err
 	}
