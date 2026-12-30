@@ -254,6 +254,8 @@ type App struct {
 	// iter-025：主/详情页输入框焦点句柄，由动作线程请求聚焦。
 	composerInputRef ui.Handle
 	threadInputRef   ui.Handle
+	threadList       messageListState
+	threadPanelWidth float32
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；

@@ -220,7 +220,7 @@ const (
 	RadiusBubble        = 10 // 气泡
 	RadiusRow           = 8  // 列表选中行 / 图片卡
 	RadiusCard          = 8  // 卡片
-	RadiusComposer      = 10 // composer
+	RadiusComposer      = 8  // composer（iter-025 官方实测）
 	RadiusCodeCard      = 10 // 代码卡
 	RadiusAvatarSquare  = 8  // 方形头像
 	RadiusGroupRow      = 6  // 分组面板行药丸圆角（iter-017，官方实测 ~6）
@@ -236,7 +236,7 @@ const (
 
 // composer 尺寸（spec §2）。
 const (
-	ComposerHeight = 56 // 输入条高
+	ComposerHeight = 46 // 输入条高（iter-025 官方实测）
 	ComposerInset  = 16 // 距详情区边缘内缩
 )
 
