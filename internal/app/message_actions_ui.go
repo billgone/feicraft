@@ -67,6 +67,11 @@ func projectMessageReactions(source map[string][]uimodel.ReactionView) map[strin
 	for messageID, views := range source {
 		list := make([]messageReaction, 0, len(views))
 		for _, view := range views {
+			// 空类型（count<=0，官方快照会保留历史空条目如 OK count=0）不渲染
+			// pill（2026-12-30 官方截图：官方仅显示仍有回应的表情）。
+			if view.Count <= 0 {
+				continue
+			}
 			emoji := strings.TrimSpace(view.Emoji)
 			if emoji == "" {
 				// 协议键（如 THUMBSUP）反查官方表情占位名（如 赞），供 pill

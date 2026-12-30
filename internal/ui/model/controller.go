@@ -3761,13 +3761,40 @@ func (c *Controller) Send(ctx context.Context) error {
 	return nil
 }
 
+// reactionFirstTime 返回回应类型的首次回应时间（纳秒）：取各成员
+// nano_update_times（缺失取 update_times 秒转纳秒）最小值，再回退
+// reaction.NanoUpdateTime；无任何时间证据返回 0。官方客户端按该时间升序
+// 排列回应 pill（2026-12-30 官方截图：CANDIEDHAWS→WINK→SALUTE→
+// StickyRiceBalls→SMILE→CheckMark→GeneralBusinessTrip 恰为首次回应时间
+// 升序，而非服务端返回数组顺序或协议键字母序）。
+func reactionFirstTime(reaction coremodel.Reaction) int64 {
+	first := int64(0)
+	consider := func(t int64) {
+		if t > 0 && (first == 0 || t < first) {
+			first = t
+		}
+	}
+	for _, t := range reaction.NanoUpdateTimes {
+		consider(t)
+	}
+	if first == 0 {
+		consider(reaction.NanoUpdateTime)
+	}
+	if first == 0 {
+		for _, t := range reaction.UpdateTimes {
+			if t > 0 {
+				consider(t * int64(time.Second))
+			}
+		}
+	}
+	return first
+}
+
 // reactionViewsLocked 从消息快照派生稳定、去重的回应展示。调用方持有 c.mu。
 func (c *Controller) reactionViewsLocked(message coremodel.Message) []ReactionView {
 	byType := map[string]ReactionView{}
-	// 顺序按快照内首次出现顺序保留（本地新增/增量推送均追加在末尾，服务端
-	// 拉取列表亦按时间序返回）；不得按协议键字母序重排，否则新表情会被
-	// "插入"到既有 pill 之间而不是追加（2026-12-30 用户真机实测）。
 	order := make([]string, 0, 4)
+	orderTime := map[string]int64{}
 	for _, snapshot := range message.Reactions {
 		for _, reaction := range snapshot.Reactions {
 			view, ok := byType[reaction.Type]
@@ -3776,6 +3803,11 @@ func (c *Controller) reactionViewsLocked(message coremodel.Message) []ReactionVi
 				view = ReactionView{Type: reaction.Type}
 				if reaction.Type == "OK" {
 					view.Emoji = "👍"
+				}
+			}
+			if at := reactionFirstTime(reaction); at > 0 {
+				if prev := orderTime[reaction.Type]; prev == 0 || at < prev {
+					orderTime[reaction.Type] = at
 				}
 			}
 			seen := map[string]bool{}
@@ -3799,6 +3831,22 @@ func (c *Controller) reactionViewsLocked(message coremodel.Message) []ReactionVi
 			byType[reaction.Type] = view
 		}
 	}
+	// 官方排序：首次回应时间升序；缺时间证据的排在已知时间之后并按类型名
+	// 兜底，保证服务端返回顺序不稳定时展示仍确定性一致。
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := orderTime[order[i]], orderTime[order[j]]
+		switch {
+		case a > 0 && b > 0:
+			if a != b {
+				return a < b
+			}
+		case a > 0:
+			return true
+		case b > 0:
+			return false
+		}
+		return order[i] < order[j]
+	})
 	views := make([]ReactionView, 0, len(order))
 	for _, reactionType := range order {
 		view := byType[reactionType]
@@ -4309,6 +4357,9 @@ func (c *Controller) handleReactionEvent(client Client, event coremodel.Reaction
 			continue
 		}
 		changedTypes = append(changedTypes, incomingReaction.Type)
+		if incomingReaction.NanoUpdateTime == 0 {
+			incomingReaction.NanoUpdateTime = event.NanoUpdateTime
+		}
 		position := -1
 		for i := range snapshot.Reactions {
 			if snapshot.Reactions[i].Type == incomingReaction.Type {

@@ -304,7 +304,7 @@ func TestReactionPickerDeltaPushPreservesEarlierPills(t *testing.T) {
 	})
 	// 增量推送：服务端只带本次变更的 FISTBUMP（不含 OK/THUMBSUP）。
 	client.events <- coremodel.ReactionEvent{MessageID: "om_delta", NanoUpdateTime: 999,
-		Reactions: []coremodel.Reaction{{Type: "FISTBUMP", Count: 1, UserIDs: []string{"ou_peer"}, ChatterIDs: []string{"ou_peer"}}}}
+		Reactions: []coremodel.Reaction{{Type: "FISTBUMP", Count: 1, UserIDs: []string{"ou_peer"}, ChatterIDs: []string{"ou_peer"}, NanoUpdateTime: 999}}}
 	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
 		return len(s.ActiveReactions["om_delta"]) == 3
 	})
@@ -320,6 +320,21 @@ func TestReactionPickerDeltaPushPreservesEarlierPills(t *testing.T) {
 	third, okThird := tester.Find("碰拳 ou_peer")
 	if !okFirst || !okSecond || !okThird || !(first.X < second.X && second.X < third.X) {
 		t.Fatalf("回应 pill 应按追加顺序排列: OK=%+v 赞=%+v 碰拳=%+v", first, second, third)
+	}
+}
+
+// TestProjectMessageReactionsSkipsClearedReactions 缺陷复现（2026-12-30 官方
+// 截图）：服务端快照保留 count=0 的空类型（如 OK），官方客户端不渲染空
+// 回应 pill；投影层必须跳过 Count<=0 的类型。
+func TestProjectMessageReactionsSkipsClearedReactions(t *testing.T) {
+	projected := projectMessageReactions(map[string][]uimodel.ReactionView{
+		"om_cleared": {
+			{Type: "OK", Emoji: "👍", Count: 0},
+			{Type: "SMILE", Count: 1, Names: []string{"芜翼亭"}},
+		},
+	})["om_cleared"]
+	if len(projected) != 1 || projected[0].reactionType != "SMILE" {
+		t.Fatalf("Count<=0 的空类型不得渲染回应 pill: %#v", projected)
 	}
 }
 

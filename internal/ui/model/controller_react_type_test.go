@@ -157,7 +157,7 @@ func TestReactToMessageWithOKAndTypeCoexist(t *testing.T) {
 	msg := knownMessage()
 	msg.SelfReactionTypes = []string{"OK"}
 	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
-		Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}}}}}
+		Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}, NanoUpdateTime: 10}}}}
 	c := reactionTypeController(t, chat, msg)
 	if err := c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP"); err != nil {
 		t.Fatal(err)
@@ -194,7 +194,7 @@ func TestReactionEventDeltaPreservesOtherTypes(t *testing.T) {
 	msg := knownMessage()
 	msg.SelfReactionTypes = []string{"OK"}
 	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
-		Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}}}}}
+		Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}, NanoUpdateTime: 10}}}}
 	c := reactionTypeController(t, chat, msg)
 	if !c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 20,
 		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_self"}}}}) {
@@ -246,33 +246,44 @@ func TestReactionEventDeltaRemovalKeepsOtherTypes(t *testing.T) {
 	}
 }
 
-// TestReactionViewsPreserveAppendOrder 缺陷复现（2026-12-30 用户真机实测）：
-// 回应 pill 应按追加顺序显示（新表情追加在末尾），不得按协议键字母序
-// 重新插入排序（SMILE 后加 OK 被插到前面）。覆盖本地新增与增量事件两条
-// 路径。
-func TestReactionViewsPreserveAppendOrder(t *testing.T) {
+// TestReactionViewsSortByFirstReactionTime 缺陷复现（2026-12-30 官方截图）：
+// 卡片回应 pill 按首次回应时间升序排列（每个类型取各用户 nano_update_times
+// 最小值；缺省取 nano_update_time），与快照/服务端返回的数组顺序无关；官方
+// 截图顺序 CANDIEDHAWS→WINK→SALUTE→StickyRiceBalls→SMILE→CheckMark→
+// GeneralBusinessTrip 即按该时间升序。
+func TestReactionViewsSortByFirstReactionTime(t *testing.T) {
 	chat := newReactionTypeChat()
 	msg := knownMessage()
-	msg.SelfReactionTypes = []string{"THUMBSUP"}
-	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
-		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_peer"}}}}}
+	reaction := func(reactionType string, first int64, users ...string) coremodel.Reaction {
+		times := map[string]int64{}
+		ids := make([]string, 0, len(users))
+		for i, user := range users {
+			ids = append(ids, user)
+			times[user] = first + int64(i)
+		}
+		return coremodel.Reaction{Type: reactionType, Count: int32(len(ids)), UserIDs: ids,
+			NanoUpdateTimes: times, NanoUpdateTime: first}
+	}
+	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 999, Reactions: []coremodel.Reaction{
+		reaction("SALUTE", 300, "ou_peer"),
+		reaction("StickyRiceBalls", 400, "ou_peer"),
+		reaction("WINK", 200, "ou_peer"),
+		// 多用户同类型按最早用户回应时间（50）参与排序，不看反应级最大时间 110。
+		{Type: "CANDIEDHAWS", Count: 2, UserIDs: []string{"ou_a", "ou_b"}, NanoUpdateTimes: map[string]int64{"ou_a": 50, "ou_b": 900}, NanoUpdateTime: 900},
+		reaction("GeneralBusinessTrip", 700, "ou_peer"),
+		reaction("SMILE", 500, "ou_peer"),
+		reaction("CheckMark", 600, "ou_peer"),
+	}}}
 	c := reactionTypeController(t, chat, msg)
-	// CLAP 字母序在 THUMBSUP 之前，追加顺序应保持 THUMBSUP 在前。
-	if err := c.ReactToMessageWith(context.Background(), "om_a", "CLAP"); err != nil {
-		t.Fatal(err)
-	}
 	views := reactionState(c, "om_a")
-	if len(views) != 2 || views[0].Type != "THUMBSUP" || views[1].Type != "CLAP" {
-		t.Fatalf("本地新增后回应顺序应保持追加顺序 THUMBSUP→CLAP: %#v", views)
+	want := []string{"CANDIEDHAWS", "WINK", "SALUTE", "StickyRiceBalls", "SMILE", "CheckMark", "GeneralBusinessTrip"}
+	if len(views) != len(want) {
+		t.Fatalf("回应数量 = %d: %#v", len(views), views)
 	}
-	// 增量事件新增 FISTBUMP（字母序在两者之前）也应追加在末尾。
-	if !c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 20,
-		Reactions: []coremodel.Reaction{{Type: "FISTBUMP", Count: 1, UserIDs: []string{"ou_peer"}}}}) {
-		t.Fatal("增量事件未被接受")
-	}
-	views = reactionState(c, "om_a")
-	if len(views) != 3 || views[0].Type != "THUMBSUP" || views[1].Type != "CLAP" || views[2].Type != "FISTBUMP" {
-		t.Fatalf("增量事件后回应顺序应为 THUMBSUP→CLAP→FISTBUMP: %#v", views)
+	for i, reactionType := range want {
+		if views[i].Type != reactionType {
+			t.Fatalf("官方时间序不符，第 %d 位 = %q，期望 %q；全部=%v", i, views[i].Type, reactionType, views)
+		}
 	}
 }
 
