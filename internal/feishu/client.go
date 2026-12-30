@@ -89,6 +89,8 @@ type Client struct {
 	receipts chan model.ReadReceipt
 	// reactions 是 cmd 27 回应事件通道；生命周期与 messages/receipts 一致。
 	reactions chan model.ReactionEvent
+	// threadUpdates 是 cmd 6 threads 计数快照通道；与 messages 同生命周期。
+	threadUpdates chan proto.ThreadCountUpdate
 
 	region            auth.Region
 	gatewayURL        string
@@ -164,8 +166,9 @@ func New(opts Options) (*Client, error) {
 		dial: opts.Dial, now: opts.Now,
 		messages: make(chan model.Message, opts.MessageBuffer),
 		receipts: make(chan model.ReadReceipt, opts.MessageBuffer), state: model.Disconnected,
-		reactions: make(chan model.ReactionEvent, opts.MessageBuffer),
-		region:    opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
+		reactions:     make(chan model.ReactionEvent, opts.MessageBuffer),
+		threadUpdates: make(chan proto.ThreadCountUpdate, opts.MessageBuffer),
+		region:        opts.Region, gatewayURL: opts.GatewayURL, webOrigin: webOrigin, heartbeatInterval: opts.HeartbeatInterval,
 		reconnectDelay: opts.ReconnectDelay, maxReconnectDelay: opts.MaxReconnectDelay,
 		onConnected: opts.OnConnected,
 	}, nil
@@ -404,7 +407,21 @@ func (c *Client) surfacePushes(ctx context.Context, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	return c.emit(ctx, messages)
+	if err := c.emit(ctx, messages); err != nil {
+		return err
+	}
+	updates, err := proto.ParseThreadCountUpdates(payload)
+	if err != nil {
+		return err
+	}
+	for _, update := range updates {
+		select {
+		case c.threadUpdates <- update:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // emit 把已解码消息写入消息通道；ctx 取消时立即返回。
@@ -643,6 +660,9 @@ func (c *Client) setState(state model.ConnectionState) {
 }
 
 func (c *Client) Messages() <-chan model.Message { return c.messages }
+
+// ThreadCountUpdates 返回 cmd 6 threads 计数更新只读通道；从不关闭。
+func (c *Client) ThreadCountUpdates() <-chan proto.ThreadCountUpdate { return c.threadUpdates }
 
 // ReadReceipts 返回对端已读回执通道（iter-010 cmd 41）；与 Messages() 同级
 // 的只读视图，通道从不关闭。

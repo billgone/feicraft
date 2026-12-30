@@ -37,7 +37,9 @@ const (
 	CommandPush              = 6
 	CommandPutMessage        = 5
 	CommandPullMessagesByIds = 8
-	CommandPullChatsByIds    = 64
+	// CommandGetReplies 是官方 im.v1.messages.GetReplies 命令（iter-025）。
+	CommandGetReplies     = 2016
+	CommandPullChatsByIds = 64
 	// CommandPushMessageReadCount 是对端已读回执推送（iter-010，研究 §4：
 	// PUSH_MESSAGE_READ_COUNT，按消息的已读人数实时通知）。
 	CommandPushMessageReadCount = 41
@@ -425,7 +427,12 @@ func MessageFromMessage(idHint string, m *pbentities.Message, atMe bool) (model.
 	if err != nil {
 		return model.Message{}, false, err
 	}
+	replyCount, err := parseMessageReplyCount(m.GetReplyCount())
+	if err != nil {
+		return model.Message{}, false, err
+	}
 	out := model.Message{
+		ReplyCount: replyCount,
 		// @提及段投影（迭代 014 M1）：push 与历史路径共用本入口，TEXT 与
 		// POST 的富文本 AT 元素在这里展开为 Mentions。
 		Mentions:  decodeMessageMentions(m),
@@ -913,13 +920,18 @@ func systemActionsOf(content *pbentities.SystemContent) map[int32]model.SystemIt
 // length-delimited 编码。protobuf-go 的 Unmarshal 对个别坏形条目过于宽容，
 // 失败必须显式关闭（fail closed）。
 func validatePushMessagesMap(b []byte) error {
+	return validateProtoMapField(b, 1)
+}
+
+// validateProtoMapField 校验 string→message 映射的 key/value 都存在且类型正确。
+func validateProtoMapField(b []byte, fieldNumber protowire.Number) error {
 	for len(b) > 0 {
 		num, typ, n := protowire.ConsumeTag(b)
 		if n < 0 {
 			return protowire.ParseError(n)
 		}
 		b = b[n:]
-		if num != 1 {
+		if num != fieldNumber {
 			// 其余字段（notices、threads 等）交由生成类型处理，这里只跳过。
 			skipped, err := skipField(b, typ)
 			if err != nil {

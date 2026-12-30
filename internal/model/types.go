@@ -91,6 +91,9 @@ type Message struct {
 	// Position 是会话内递增序号（entities.Message.position=13），已读与
 	// 历史补拉以它为键。
 	Position int32 `json:"position"`
+	// ReplyCount 来自 entities.Message.reply_count；随 content_json 持久化。
+	// 旧 schema 为十进制字符串，im.v1/basic.v1 为 int32，两路投影统一为此类型。
+	ReplyCount int32 `json:"reply_count,omitempty"`
 	// Status 来自 entities.Message.status=6；删除/修改检测由后续层使用。
 	Status MessageStatus `json:"status"`
 	// RootID/ParentID/ThreadID 描述话题归属（root_id=8/parent_id=9/
