@@ -207,10 +207,14 @@ type messageListState struct {
 	Media         *MediaUI
 	// reactions 是回应 pill 的派生展示数据，键为消息 ID。
 	reactions map[string][]messageReaction
-	// quoteSummaries 仅从当前缓存消息构建 parentID→摘要，不触发网络查询。
-	quoteSummaries map[string]string
-	app            *App
-	selected       int
+	// quoteSummaries 仅从当前缓存消息构建 parentID→发送者/预览，不触发网络查询。
+	quoteSummaries map[string]replyQuoteSummary
+	// openThread 由集成层注入：rootID 为原根消息，targetReplyID 非空时定位到该回复。
+	openThread func(rootID, targetReplyID string)
+	// threadPlain 为详情页回复列表关闭气泡装饰，并让自己回复也左对齐。
+	threadPlain bool
+	app         *App
+	selected    int
 
 	// profileResolver/ensureProfile/startP2PChat 是资料卡数据与动作钩子，
 	// 由 viewChatDetail 每帧从控制器/集成层注入；测试注入假实现
@@ -424,22 +428,7 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	// 行滚出视口后锚点缺失即不再绘制覆盖层。
 	s.cardAnchor = ui.Element{}
 	s.cardAnchorSet = false
-	s.quoteSummaries = make(map[string]string, len(messages))
-	for _, message := range messages {
-		if message.ID == "" {
-			continue
-		}
-		sender := s.senderName(message)
-		if message.SenderID != "" && message.SenderID == s.selfID {
-			sender = "你"
-		}
-		summary := sender + ": " + s.displayBody(message)
-		runes := []rune(summary)
-		if len(runes) > 120 {
-			summary = string(runes[:120])
-		}
-		s.quoteSummaries[message.ID] = summary
-	}
+	s.rebuildQuoteSummaries(messages)
 	if s.Media != nil {
 		s.Media.mu.Lock()
 		s.Media.invalidate = c.Invalidate
@@ -524,9 +513,10 @@ func (s *messageListState) linkPreviewRow(c *ui.Context, row displayRow, message
 	sender := s.senderName(message)
 	var card ui.Element
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-		if row.self {
+		if row.self && !s.threadPlain {
 			content := ui.Column(c).FillWidth().Gap(2)
 			content.Children(func() {
+				s.replyQuote(c, message)
 				card = s.linkPreviewCard(c, message, preview, key)
 			})
 			avatar := strings.TrimSpace(s.selfName)
@@ -554,10 +544,12 @@ func (s *messageListState) linkPreviewRow(c *ui.Context, row displayRow, message
 			if row.header {
 				ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted)
 			}
+			s.replyQuote(c, message)
 			card = s.linkPreviewCard(c, message, preview, key)
 		})
 	})
-	s.hoverActionsOverlay(c, key, row.self, row.avatar, card, message.CreatedAt, message)
+	s.replyEntry(c, message, row.self && !s.threadPlain)
+	s.hoverActionsOverlay(c, key, row.self && !s.threadPlain, row.avatar, card, message.CreatedAt, message)
 	s.profileCardOverlay(c, key, message)
 }
 
@@ -644,22 +636,23 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 	// 行容器：悬停工具条与时间标签画进窗口覆盖层（不参与行布局，行高
 	// 稳定）；回应 pill 常驻消息下方。
 	key := s.hoverKey(row, message)
-	ui.Column(c).FillWidth().Padding(2, 12).Gap(2).Children(func() {
+	ui.Column(c).FillWidth().Padding(2, 12).Children(func() {
 		body := ui.Box(c).FillWidth()
 		var bubble ui.Element
 		body.Children(func() {
-			if row.self {
+			if row.self && !s.threadPlain {
 				bubble = s.selfMessageRow(c, message, row.avatar, key)
 			} else {
 				bubble = s.otherMessageRow(c, message, row.avatar, row.header, key)
 			}
 		})
-		s.hoverActionsOverlay(c, key, row.self, row.avatar, bubble, message.CreatedAt, message)
+		s.replyEntry(c, message, row.self && !s.threadPlain)
+		s.hoverActionsOverlay(c, key, row.self && !s.threadPlain, row.avatar, bubble, message.CreatedAt, message)
 		s.profileCardOverlay(c, key, message)
 		// 图片/文件卡保留行内外部槽位；文本气泡的回应 pill 已内嵌
 		// （bubbleBody 尾部，迭代 014 M2）。
 		if message.Kind == coremodel.MessageKindImage || message.Kind == coremodel.MessageKindFile {
-			s.reactionRow(c, message.ID)
+			ui.Box(c).MarginTop(2).Children(func() { s.reactionRow(c, message.ID) })
 		}
 	})
 }
@@ -898,9 +891,7 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 		}
 		var card ui.Element
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
-			if message.ParentID != "" {
-				quoteBar(c, s.quoteSummaries[message.ParentID])
-			}
+			s.replyQuote(c, message)
 			card = s.linkPreviewCard(c, message, preview, key)
 		})
 		return card
@@ -910,22 +901,51 @@ func (s *messageListState) bubbleBody(c *ui.Context, message coremodel.Message, 
 		if message.Card != nil {
 			// 三段卡片渲染（迭代 016 Phase A）：横幅+正文+按钮，容器仍供
 			// 悬停工具条锚定（与文本气泡同机制）。
-			return s.cardBody(c, message, self)
+			if message.ParentID == "" {
+				return s.cardBody(c, message, self)
+			}
+			var card ui.Element
+			ui.Column(c).Gap(2).Children(func() {
+				s.replyQuote(c, message)
+				card = s.cardBody(c, message, self)
+			})
+			return card
 		}
 		// Card 投影缺失（解码失败回退/旧数据）：落到下方文本气泡，
 		// 保持 "[卡片]" 占位既有行为。
 	case coremodel.MessageKindImage:
-		return s.imageCard(c, message, self)
+		if message.ParentID == "" {
+			return s.imageCard(c, message, self)
+		}
+		var card ui.Element
+		ui.Column(c).Gap(2).Children(func() {
+			s.replyQuote(c, message)
+			card = s.imageCard(c, message, self)
+		})
+		return card
 	case coremodel.MessageKindFile:
-		return s.fileCard(c, message, self)
+		if message.ParentID == "" {
+			return s.fileCard(c, message, self)
+		}
+		var card ui.Element
+		ui.Column(c).Gap(2).Children(func() {
+			s.replyQuote(c, message)
+			card = s.fileCard(c, message, self)
+		})
+		return card
 	}
 	// 气泡容器带无障碍标签（"消息气泡"）：屏幕阅读器可整体聚焦气泡，
-	// 几何断言（pill 内嵌）也以同一身份观测。
-	return ui.Column(c).Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).
-		Role(ui.RoleGroup).Label("消息气泡").Children(func() {
-		if message.ParentID != "" {
-			quoteBar(c, s.quoteSummaries[message.ParentID])
-		}
+	// 几何断言（pill 内嵌）也以同一身份观测。详情页回复列表使用平铺容器，
+	// 不绘制气泡底色、内边距与圆角。
+	surface := ui.Column(c)
+	if s.threadPlain {
+		surface = surface.Label("平铺消息")
+	} else {
+		surface = surface.Radius(RadiusBubble).Padding(8, 12).Background(bubbleBackground(c, self, message)).
+			Role(ui.RoleGroup).Label("消息气泡")
+	}
+	return surface.Children(func() {
+		s.replyQuote(c, message)
 		s.bodyContent(c, message, key)
 		s.reactionPillInline(c, message.ID)
 	})
@@ -1139,17 +1159,6 @@ func codeLineRich(c *ui.Context, line string) {
 	}
 }
 
-// quoteBar 渲染缓存引用摘要；父消息缺失时使用稳定占位。
-func quoteBar(c *ui.Context, summary string) {
-	if strings.TrimSpace(summary) == "" {
-		summary = "引用了一条消息"
-	}
-	ui.Row(c).Gap(6).PaddingY(2).AlignItems(ui.Center).Children(func() {
-		ui.Box(c).Width(2).Height(12).Background(pal(c).Accent).Shrink(0)
-		ui.Text(c, summary).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
-	})
-}
-
 // reactionRow 使用固定高度常驻槽位，新增/撤销回应不改变消息行高。
 // 图片/文件卡仍用它（迭代 014 M2：文本气泡的 pill 已内嵌 bubbleBody 尾部）。
 func (s *messageListState) reactionRow(c *ui.Context, messageID string) {
@@ -1341,6 +1350,18 @@ func imageCardCaption(message coremodel.Message) string {
 // 懒加载视口判定使用。N-7（AC-18）：图片+文字复合消息在同一容器渲染——
 // 文字区在图片区下方、共用气泡底色；纯图片不追加文字区。
 func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, self bool) ui.Element {
+	if s.threadPlain {
+		return ui.Column(c).Width(imageDisplayWidth).Label("平铺图片").Children(func() {
+			if s.Media != nil {
+				s.Media.imageRow(c, message, s.Media.row(message))
+				if caption := imageCardCaption(message); caption != "" {
+					ui.Text(c, caption).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+				}
+				return
+			}
+			ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		})
+	}
 	// 图片卡气泡宽=紧凑卡宽+padding（官方紧凑卡 181，气泡只留 4px 边距），
 	// 原 Width(308) 会在图片右侧露出气泡底色灰条（用户复验根因）。
 	return ui.Column(c).Width(imageDisplayWidth + 8).Radius(RadiusRow).Padding(4).Background(bubbleBackground(c, self, message)).Children(func() {
