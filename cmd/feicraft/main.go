@@ -90,7 +90,7 @@ func isInformationOnlyCommand(rest []string) bool {
 
 // defaultMemoryLimitMB 是 Go 堆软上限默认值（MiB）：限制 GC 留出的堆余量
 // 并更积极归还内存，降低常驻 RSS；FEICRAFT_MEMORY_LIMIT_MB 可覆盖（0 关闭）。
-const defaultMemoryLimitMB = 96
+const defaultMemoryLimitMB = 200
 
 // memoryLimitBytes 解析 Go 堆软上限；非法值返回默认值并附告警（禁止静默
 // 兜底，AGENTS.md 第 19 条）。
