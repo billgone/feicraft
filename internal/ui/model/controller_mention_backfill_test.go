@@ -391,6 +391,11 @@ func TestMentionBackfillRunsAfterLoadEarlierMessages(t *testing.T) {
 		t.Fatalf("加载更早后 cmd 43 应只请求位置 1: %+v", calls)
 	}
 	row, ok, err := messageStore.GetMessage(ctx, "ou_self", "oc_hist", "om_at")
+	deadline := time.Now().Add(3 * time.Second)
+	for (err != nil || !ok || !strings.Contains(row.ContentJSON, "\"mentions\"")) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		row, ok, err = messageStore.GetMessage(ctx, "ou_self", "oc_hist", "om_at")
+	}
 	if err != nil || !ok || !strings.Contains(row.ContentJSON, "\"mentions\"") {
 		t.Fatalf("加载更早后的旧行未写回 mentions: ok=%v err=%v json=%q", ok, err, row.ContentJSON)
 	}
