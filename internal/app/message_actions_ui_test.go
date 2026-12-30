@@ -209,6 +209,15 @@ func waitActionText(t *testing.T, tester *ui.Tester, text string) {
 	t.Fatalf("未显示动作反馈 %q: %v", text, tester.Texts())
 }
 
+func TestThreadErrorNoticeSuppressesExpectedCancellation(t *testing.T) {
+	if notice, ok := threadErrorNotice(context.Canceled); ok || notice != "" {
+		t.Fatalf("预期取消不应打扰用户: notice=%q ok=%v", notice, ok)
+	}
+	if notice, ok := threadErrorNotice(errors.New("加载失败")); !ok || notice != "加载失败" {
+		t.Fatalf("真实错误应显式提示: notice=%q ok=%v", notice, ok)
+	}
+}
+
 func TestMessageActionsToolbarAccessibleRefreshAndOffline(t *testing.T) {
 	client := newMessageActionsClient()
 	client.pullBatch = coremodel.ReactionBatch{

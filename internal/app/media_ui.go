@@ -72,8 +72,13 @@ type MediaUI struct {
 	previewEntry  media.Entry
 	previewErr    string
 	invalidate    func()
+	accountCtx    context.Context
+	accountCancel context.CancelFunc
 	ctx           context.Context
 	cancel        context.CancelFunc
+	chatID        string
+	generation    uint64
+	closed        bool
 }
 
 // maxDecodedImages 限制驻留内存的解码位图数量；超出按先进先出淘汰。
@@ -93,14 +98,44 @@ const maxDecodedBytes int64 = 32 << 20
 
 // NewMediaUI 创建富媒体 UI；nil 保存器采用安全的错误回退。
 func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, chooser SaveChooser) *MediaUI {
-	ctx, cancel := context.WithCancel(context.Background())
+	accountCtx, accountCancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(accountCtx)
 	return &MediaUI{
 		store: store, preview: preview, saver: saver, chooser: chooser,
 		openFolder: mygo.Shell.OpenPath,
 		rows:       map[string]*mediaRowState{}, decoded: map[string]ui.ImageSource{},
 		decodeBytes: map[string]int64{}, decodedBudget: maxDecodedBytes,
-		ctx: ctx, cancel: cancel,
+		accountCtx: accountCtx, accountCancel: accountCancel, ctx: ctx, cancel: cancel,
 	}
+}
+
+func (m *MediaUI) clearDecodedLocked() {
+	m.decoded = map[string]ui.ImageSource{}
+	m.decodeBytes = map[string]int64{}
+	m.decodeOrder = nil
+	m.decodedTotal = 0
+}
+
+// SwitchChat 切换当前会话。同会话无操作；实际切换会取消旧会话下载、清空
+// 会话行与解码缓存，并从账号级 context 派生新会话 context。显式保存继续
+// 使用账号级 context，不随会话切换取消。
+func (m *MediaUI) SwitchChat(chatID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.chatID == chatID {
+		return
+	}
+	if m.cancel != nil {
+		m.cancel()
+	}
+	m.chatID = chatID
+	m.generation++
+	m.rows = map[string]*mediaRowState{}
+	m.clearDecodedLocked()
+	m.ctx, m.cancel = context.WithCancel(m.accountCtx)
 }
 
 // ReleaseDecoded 清空已解码位图缓存（保留下载/行状态）：切换会话时调用，
@@ -110,19 +145,30 @@ func (m *MediaUI) ReleaseDecoded() {
 		return
 	}
 	m.mu.Lock()
-	m.decoded = map[string]ui.ImageSource{}
-	m.decodeBytes = map[string]int64{}
-	m.decodeOrder = nil
-	m.decodedTotal = 0
+	m.clearDecodedLocked()
 	m.mu.Unlock()
 }
 
 // Close 取消尚未完成的下载与保存，释放解码位图缓存与原生预览资源。
 func (m *MediaUI) Close() error {
-	m.cancel()
-	m.ReleaseDecoded()
-	if m.preview != nil {
-		return m.preview.Close()
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.closed = true
+	m.generation++
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.accountCancel != nil {
+		m.accountCancel()
+	}
+	m.rows = map[string]*mediaRowState{}
+	m.clearDecodedLocked()
+	preview := m.preview
+	m.mu.Unlock()
+	if preview != nil {
+		return preview.Close()
 	}
 	return nil
 }
@@ -133,6 +179,7 @@ func (m *MediaUI) Close() error {
 func (m *MediaUI) decodedImage(entry media.Entry) (ui.ImageSource, error) {
 	key := entry.Path + "\x00" + strconv.FormatInt(entry.Size, 10)
 	m.mu.Lock()
+	generation := m.generation
 	if source, ok := m.decoded[key]; ok {
 		m.mu.Unlock()
 		return source, nil
@@ -152,6 +199,10 @@ func (m *MediaUI) decodedImage(entry media.Entry) (ui.ImageSource, error) {
 	width, height := ui.ImageSize(source)
 	bytes := int64(width) * int64(height) * 4
 	m.mu.Lock()
+	if m.closed || generation != m.generation {
+		m.mu.Unlock()
+		return source, nil
+	}
 	if _, ok := m.decoded[key]; !ok {
 		m.decoded[key] = source
 		m.decodeOrder = append(m.decodeOrder, key)
@@ -190,6 +241,37 @@ func (m *MediaUI) refresh() {
 	}
 }
 
+func (m *MediaUI) refreshGeneration(generation uint64) {
+	m.mu.Lock()
+	if m.closed || m.generation != generation {
+		m.mu.Unlock()
+		return
+	}
+	invalidate := m.invalidate
+	m.mu.Unlock()
+	if invalidate != nil {
+		invalidate()
+	}
+}
+
+func (m *MediaUI) rejectsLoad(chatID string) bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed || m.chatID != "" && m.chatID != chatID
+}
+
+func (m *MediaUI) isClosed() bool {
+	if m == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
 // rowKey 以会话、消息与媒体键构成稳定行键：消息在列表中的位置变化不重建
 // 行状态，避免重复下载与状态抖动。
 func (m *MediaUI) rowKey(message coremodel.Message) string {
@@ -199,6 +281,9 @@ func (m *MediaUI) rowKey(message coremodel.Message) string {
 func (m *MediaUI) row(message coremodel.Message) *mediaRowState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed || m.chatID != "" && m.chatID != message.ChatID {
+		return &mediaRowState{}
+	}
 	key := m.rowKey(message)
 	row := m.rows[key]
 	if row == nil {
@@ -217,6 +302,9 @@ func mediaMetadataFor(message coremodel.Message) (*feishu.MediaMetadata, error) 
 }
 
 func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowState) {
+	if m.rejectsLoad(message.ChatID) {
+		return
+	}
 	metadata, err := mediaMetadataFor(message)
 	if err != nil || m.store == nil {
 		// 元数据构造失败必须留 Error 日志（AGENTS.md 第 19 条）：UI 灰框
@@ -233,6 +321,12 @@ func (m *MediaUI) load(c *ui.Context, message coremodel.Message, row *mediaRowSt
 
 // loadPreview 加载链接预览缩略图（DOC_IMAGE 密文下载与解密由下载层完成）。
 func (m *MediaUI) loadPreview(messageID string, metadata *feishu.MediaMetadata, row *mediaRowState) {
+	if m.isClosed() {
+		return
+	}
+	if metadata != nil && m.rejectsLoad(metadata.ChatID) {
+		return
+	}
 	if metadata == nil || m.store == nil {
 		appLogger.Error("链接预览图元数据不可用", "message_id", messageID, "has_metadata", metadata != nil, "has_store", m.store != nil)
 		row.mu.Lock()
@@ -244,25 +338,47 @@ func (m *MediaUI) loadPreview(messageID string, metadata *feishu.MediaMetadata, 
 }
 
 func (m *MediaUI) startLoad(messageID string, metadata *feishu.MediaMetadata, row *mediaRowState) {
+	if m == nil || m.store == nil || metadata == nil || row == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.closed || m.chatID != "" && m.chatID != metadata.ChatID {
+		m.mu.Unlock()
+		return
+	}
+	if m.chatID == "" {
+		// 首次加载绑定会话，兼容直接挂载 MediaUI 的现有调用方。
+		m.chatID = metadata.ChatID
+	}
+	ctx, generation := m.ctx, m.generation
 	row.mu.Lock()
 	if row.loading || row.loaded {
 		row.mu.Unlock()
+		m.mu.Unlock()
 		return
 	}
 	row.loading, row.err = true, nil
 	row.mu.Unlock()
+	m.mu.Unlock()
+
 	go func() {
-		entry, downloadErr := m.store.Download(m.ctx, metadata)
-		if downloadErr != nil {
+		entry, downloadErr := m.store.Download(ctx, metadata)
+		if downloadErr != nil && !errors.Is(downloadErr, context.Canceled) && !errors.Is(downloadErr, context.DeadlineExceeded) {
 			// 媒体下载失败必须留 Error 日志（AGENTS.md 第 19 条）：UI 灰框
 			// 是可见错误态，但根因（网络/凭据/解密）只有日志可查。
 			appLogger.Error("媒体下载失败", "message_id", messageID, "kind", metadata.Kind, "key", metadata.Key,
 				"err", downloadErr.Error())
 		}
+		m.mu.Lock()
+		if m.closed || generation != m.generation || m.chatID != metadata.ChatID || ctx.Err() != nil {
+			m.mu.Unlock()
+			return
+		}
 		row.mu.Lock()
 		row.loading, row.loaded, row.entry, row.err = false, downloadErr == nil, entry, downloadErr
 		row.mu.Unlock()
-		m.refresh()
+		m.mu.Unlock()
+		m.refreshGeneration(generation)
 	}()
 }
 
@@ -381,6 +497,13 @@ func (m *MediaUI) openCachedFolder(message coremodel.Message) {
 }
 
 func (m *MediaUI) save(c *ui.Context, message coremodel.Message, row *mediaRowState) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	generation, accountCtx := m.generation, m.accountCtx
+	m.mu.Unlock()
 	if m.saver == nil {
 		row.mu.Lock()
 		row.err, row.message = errors.New("保存不可用"), "保存失败"
@@ -407,22 +530,35 @@ func (m *MediaUI) save(c *ui.Context, message coremodel.Message, row *mediaRowSt
 		row.mu.Unlock()
 		return
 	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	row.mu.Lock()
 	if row.loading {
 		row.mu.Unlock()
+		m.mu.Unlock()
 		return
 	}
 	row.loading, row.err, row.message = true, nil, ""
 	row.mu.Unlock()
+	m.mu.Unlock()
 	go func() {
-		_, saveErr := m.saver.SaveFile(m.ctx, metadata, destination)
+		_, saveErr := m.saver.SaveFile(accountCtx, metadata, destination)
+		m.mu.Lock()
+		if m.closed || generation != m.generation {
+			m.mu.Unlock()
+			return
+		}
 		row.mu.Lock()
 		row.loading, row.err = false, saveErr
 		if saveErr == nil {
 			row.message = "已保存"
 		}
 		row.mu.Unlock()
-		m.refresh()
+		m.mu.Unlock()
+		m.refreshGeneration(generation)
 	}()
 }
 

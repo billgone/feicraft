@@ -28,9 +28,13 @@ var (
 )
 
 const (
-	defaultMaxBytes     int64 = 512 * 1024 * 1024
-	defaultMaxFileBytes int64 = 100 * 1024 * 1024
+	defaultMaxBytes        int64 = 512 * 1024 * 1024
+	defaultMaxFileBytes    int64 = 100 * 1024 * 1024
+	maxConcurrentDownloads       = 4
 )
+
+// downloadSlots 是进程级实际下载边界；缓存命中与 flight follower 不获取槽位。
+var downloadSlots = make(chan struct{}, maxConcurrentDownloads)
 
 // Downloader 是飞书媒体下载边界；测试可替换为假实现。
 type Downloader interface {
@@ -66,7 +70,23 @@ type cacheRecord struct {
 	Accessed time.Time `json:"accessed"`
 }
 
-// Service 按账号和完整消息身份隔离缓存，所有并发操作由互斥锁串行化。
+type downloadFlight struct {
+	done  chan struct{}
+	once  sync.Once
+	entry Entry
+	err   error
+}
+
+func (f *downloadFlight) finish(entry Entry, err error) {
+	f.once.Do(func() {
+		f.entry = entry
+		f.err = err
+		close(f.done)
+	})
+}
+
+// Service 按账号和完整消息身份隔离缓存；磁盘操作由 mu 串行化，flight 表由
+// flightMu 独立保护，网络与等待均不持锁。
 type Service struct {
 	mu       sync.Mutex
 	dir      string
@@ -75,6 +95,9 @@ type Service struct {
 	maxFile  int64
 	now      func() time.Time
 	download Downloader
+
+	flightMu sync.Mutex
+	flights  map[string]*downloadFlight
 }
 
 // New 创建应用自有缓存目录，拒绝无下载器和无效容量配置。
@@ -101,7 +124,7 @@ func New(config Config, downloader Downloader) (*Service, error) {
 	if config.Now == nil {
 		config.Now = time.Now
 	}
-	service := &Service{dir: config.Dir, account: config.AccountID, maxBytes: config.MaxBytes, maxFile: config.MaxFileBytes, now: config.Now, download: downloader}
+	service := &Service{dir: config.Dir, account: config.AccountID, maxBytes: config.MaxBytes, maxFile: config.MaxFileBytes, now: config.Now, download: downloader, flights: make(map[string]*downloadFlight)}
 	for _, name := range []string{"objects", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(service.dir, name), 0700); err != nil {
 			return nil, fmt.Errorf("创建媒体缓存目录失败: %w", err)
@@ -277,9 +300,8 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// Download 返回校验完成的缓存；下载、校验和 rename 全部成功才发布缓存键。
-// 网络下载在互斥锁外进行：锁只覆盖缓存查询、逐出与原子落盘，慢速下载
-// 不阻塞其他媒体条目的读取。同键并发下载各自原子写盘，内容一致无竞争。
+// Download 返回校验完成的缓存；同键并发请求共享一次下载。缓存命中不获取
+// 进程级下载槽位，follower 只等待 flight，不持有网络或信号量资源。
 func (s *Service) Download(ctx context.Context, metadata *feishu.MediaMetadata) (Entry, error) {
 	if err := validateMetadata(metadata); err != nil {
 		return Entry{}, err
@@ -298,6 +320,78 @@ func (s *Service) Download(ctx context.Context, metadata *feishu.MediaMetadata) 
 		return Entry{Path: path, FileName: record.FileName, Size: record.Size}, nil
 	}
 	s.mu.Unlock()
+
+	key := s.cachePath(metadata)
+	s.flightMu.Lock()
+	if flight, ok := s.flights[key]; ok {
+		s.flightMu.Unlock()
+		return s.waitFlight(ctx, key, flight, false)
+	}
+	flight := &downloadFlight{done: make(chan struct{})}
+	s.flights[key] = flight
+	s.flightMu.Unlock()
+
+	go s.runFlight(ctx, metadata, key, flight)
+	return s.waitFlight(ctx, key, flight, true)
+}
+
+func (s *Service) waitFlight(ctx context.Context, key string, flight *downloadFlight, leader bool) (Entry, error) {
+	select {
+	case <-flight.done:
+		return flight.entry, flight.err
+	case <-ctx.Done():
+		if leader {
+			s.abandonFlight(key, flight, ctx.Err())
+		}
+		return Entry{}, ctx.Err()
+	}
+}
+
+func (s *Service) abandonFlight(key string, flight *downloadFlight, err error) {
+	s.flightMu.Lock()
+	if s.flights[key] == flight {
+		delete(s.flights, key)
+	}
+	s.flightMu.Unlock()
+	flight.finish(Entry{}, err)
+}
+
+func (s *Service) runFlight(ctx context.Context, metadata *feishu.MediaMetadata, key string, flight *downloadFlight) {
+	if err := acquireDownload(ctx); err != nil {
+		s.completeFlight(key, flight, Entry{}, err)
+		return
+	}
+	func() {
+		defer func() { <-downloadSlots }()
+		entry, err := s.downloadAndPublish(ctx, metadata)
+		// 先完成 flight 再释放槽位，确保迟到完成不会删除后续 replacement。
+		s.completeFlight(key, flight, entry, err)
+	}()
+}
+
+func (s *Service) completeFlight(key string, flight *downloadFlight, entry Entry, err error) {
+	flight.finish(entry, err)
+	s.flightMu.Lock()
+	if s.flights[key] == flight {
+		delete(s.flights, key)
+	}
+	s.flightMu.Unlock()
+}
+
+func acquireDownload(ctx context.Context) error {
+	select {
+	case downloadSlots <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-downloadSlots
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) downloadAndPublish(ctx context.Context, metadata *feishu.MediaMetadata) (Entry, error) {
 	download, err := s.download.DownloadMedia(ctx, metadata, s.maxFile)
 	if err != nil {
 		if ctx.Err() != nil {

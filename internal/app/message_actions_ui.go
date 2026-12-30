@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -147,6 +148,18 @@ func (a *App) refreshReactionsNow(chatID, messageID string) {
 	go func() { _ = a.controller.RefreshReactions(context.Background(), messageID) }()
 }
 
+func (a *App) releaseReactionRequests(chatID string) {
+	if chatID == "" {
+		return
+	}
+	prefix := chatID + "\x00"
+	for key := range a.messageActions.reactionRequests {
+		if strings.HasPrefix(key, prefix) {
+			delete(a.messageActions.reactionRequests, key)
+		}
+	}
+}
+
 func (a *App) beginReplyNow(messageID string) {
 	a.messageActions.moreOpen = false
 	a.messageActions.notice = ""
@@ -188,6 +201,13 @@ func (a *App) openThreadForwardNow(rootID string) {
 	a.invalidateWindow()
 }
 
+func threadErrorNotice(err error) (string, bool) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return "", false
+	}
+	return err.Error(), true
+}
+
 func (a *App) openThreadNow(rootID, targetReplyID string) {
 	if rootID == "" {
 		return
@@ -198,7 +218,9 @@ func (a *App) openThreadNow(rootID, targetReplyID string) {
 	a.threadFocusPending = true
 	go func() {
 		if err := a.controller.OpenThread(context.Background(), rootID, targetReplyID); err != nil {
-			a.messageActions.noticeDone <- err.Error()
+			if notice, ok := threadErrorNotice(err); ok {
+				a.messageActions.noticeDone <- notice
+			}
 		}
 	}()
 	a.invalidateWindow()
@@ -206,6 +228,7 @@ func (a *App) openThreadNow(rootID, targetReplyID string) {
 
 func (a *App) closeThreadNow() {
 	a.controller.CloseThread()
+	a.threadFocusPending = false
 	a.messageActions.threadHovered = map[string]bool{}
 	a.invalidateWindow()
 }
@@ -225,7 +248,9 @@ func (a *App) sendThreadNow() {
 	}
 	go func() {
 		if err := a.controller.SendThread(context.Background()); err != nil {
-			a.messageActions.noticeDone <- err.Error()
+			if notice, ok := threadErrorNotice(err); ok {
+				a.messageActions.noticeDone <- notice
+			}
 		}
 	}()
 	a.invalidateWindow()

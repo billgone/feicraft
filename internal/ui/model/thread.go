@@ -107,6 +107,8 @@ func (c *Controller) OpenThread(ctx context.Context, rootID, targetReplyID strin
 	}
 	c.state.ActiveThread = &ThreadDetailState{ChatID: chatID, RootID: rootID, TargetReplyID: targetReplyID,
 		Loading: true, Draft: c.threadDrafts[chatID+"/"+rootID]}
+	c.threadViewGeneration++
+	viewGeneration := c.threadViewGeneration
 	if found {
 		rootCopy := root
 		c.state.ActiveThread.Root = &rootCopy
@@ -118,15 +120,17 @@ func (c *Controller) OpenThread(ctx context.Context, rootID, targetReplyID strin
 	fail := func(err error) error {
 		c.mu.Lock()
 		current := c.client == client && c.generation == generation && c.state.ActiveThread != nil &&
-			c.state.ActiveThread.RootID == rootID
+			c.state.ActiveThread.RootID == rootID && c.state.ActiveThread.ChatID == chatID &&
+			c.threadViewGeneration == viewGeneration
 		if current {
 			c.state.ActiveThread.Loading = false
 			c.state.ActiveThread.Error = "回复加载失败，请重试"
 		}
 		c.mu.Unlock()
-		if current {
-			c.changed()
+		if !current {
+			return context.Canceled
 		}
+		c.changed()
 		return err
 	}
 	if !found {
@@ -144,7 +148,9 @@ func (c *Controller) OpenThread(ctx context.Context, rootID, targetReplyID strin
 		return fail(errors.New("回复加载失败，请重试"))
 	}
 	c.mu.Lock()
-	if c.client != client || c.generation != generation || c.state.ActiveThread == nil || c.state.ActiveThread.RootID != rootID {
+	if c.client != client || c.generation != generation || c.state.ActiveThread == nil ||
+		c.state.ActiveThread.RootID != rootID || c.state.ActiveThread.ChatID != chatID ||
+		c.threadViewGeneration != viewGeneration {
 		c.mu.Unlock()
 		return context.Canceled
 	}
@@ -222,9 +228,9 @@ func (c *Controller) OpenThread(ctx context.Context, rootID, targetReplyID strin
 	return nil
 }
 
-// CloseThread 保存面板草稿并清空详情快照，不影响主 composer。
-func (c *Controller) CloseThread() {
-	c.mu.Lock()
+// closeActiveThreadLocked 保存面板草稿并清空详情快照；调用方持有 c.mu。
+func (c *Controller) closeActiveThreadLocked() {
+	c.threadViewGeneration++
 	if thread := c.state.ActiveThread; thread != nil {
 		key := thread.ChatID + "/" + thread.RootID
 		if thread.Draft == "" {
@@ -234,6 +240,19 @@ func (c *Controller) CloseThread() {
 		}
 	}
 	c.state.ActiveThread = nil
+}
+
+// closeForeignThreadLocked 仅在切换到其他会话时关闭旧详情。
+func (c *Controller) closeForeignThreadLocked(chatID string) {
+	if thread := c.state.ActiveThread; thread != nil && thread.ChatID != chatID {
+		c.closeActiveThreadLocked()
+	}
+}
+
+// CloseThread 保存面板草稿并清空详情快照，不影响主 composer。
+func (c *Controller) CloseThread() {
+	c.mu.Lock()
+	c.closeActiveThreadLocked()
 	c.mu.Unlock()
 	c.changed()
 }
@@ -339,6 +358,7 @@ func (c *Controller) SendThread(ctx context.Context) error {
 		return errors.New("详情页未打开或根消息不存在")
 	}
 	chatID, rootID := thread.ChatID, thread.RootID
+	viewGeneration := c.threadViewGeneration
 	text := strings.TrimSpace(thread.Draft)
 	client, accountID, generation := c.client, c.accountID, c.generation
 	emojiKeys := c.emojiKeys
@@ -362,20 +382,24 @@ func (c *Controller) SendThread(ctx context.Context) error {
 	confirmedID, err := sender.SendTextWithOptions(ctx, chatID, text, feishuThreadSendOptions(emojiKeys, rootID))
 	if err != nil {
 		c.mu.Lock()
-		current := c.client == client && c.generation == generation && c.state.ActiveThread != nil && c.state.ActiveThread.RootID == rootID
-		if current {
+		currentConnection := c.client == client && c.generation == generation
+		if currentConnection {
 			c.state.Busy = false
 			c.state.Status = "Message was not sent."
-			c.state.ActiveThread.Error = "回复发送失败，请重试"
+			if active := c.state.ActiveThread; active != nil && active.ChatID == chatID &&
+				active.RootID == rootID && c.threadViewGeneration == viewGeneration {
+				active.Error = "回复发送失败，请重试"
+			}
 		}
 		c.mu.Unlock()
-		if current {
+		if currentConnection {
 			c.changed()
 		}
 		return errors.New("message was not sent")
 	}
+
 	c.mu.Lock()
-	if c.client != client || c.generation != generation || c.state.ActiveThread == nil || c.state.ActiveThread.RootID != rootID {
+	if !c.connectionCurrentLocked(client, accountID, generation) {
 		c.mu.Unlock()
 		return context.Canceled
 	}
@@ -397,7 +421,6 @@ func (c *Controller) SendThread(ctx context.Context) error {
 	c.mu.Unlock()
 	stored, inserted, persistErr := c.persistMessage(c.ctx, accountID, outgoing, store.OriginSent, false)
 	if persistErr == nil && !inserted && c.store != nil {
-		// 回显可能先于合成记录提交；校正既有确认 ID 的发送归属，不再误报保存失败。
 		var row store.Message
 		var ok bool
 		row, ok, persistErr = c.store.GetMessage(c.ctx, accountID, chatID, confirmedID)
@@ -415,30 +438,54 @@ func (c *Controller) SendThread(ctx context.Context) error {
 	}
 	if persistErr != nil {
 		c.mu.Lock()
-		c.state.Busy = false
-		c.state.Status = "Message was sent, but could not be saved."
-		if c.state.ActiveThread != nil {
-			c.state.ActiveThread.Error = "回复已发送但保存失败"
+		currentConnection := c.client == client && c.generation == generation
+		if currentConnection {
+			c.state.Busy = false
+			c.state.Status = "Message was sent, but could not be saved."
+			if active := c.state.ActiveThread; active != nil && active.ChatID == chatID &&
+				active.RootID == rootID && c.threadViewGeneration == viewGeneration {
+				active.Error = "回复已发送但保存失败"
+			}
 		}
 		c.mu.Unlock()
-		c.changed()
+		if currentConnection {
+			c.changed()
+		}
 		return errors.New("message was sent but could not be saved")
 	}
+
 	c.mu.Lock()
-	if c.client != client || c.generation != generation || c.state.ActiveThread == nil || c.state.ActiveThread.RootID != rootID {
+	if !c.connectionCurrentLocked(client, accountID, generation) {
 		c.mu.Unlock()
 		return context.Canceled
 	}
 	rec := c.chatLocked(chatID)
-	rec.log = mergeMessages(c.activeWindowLimitLocked(rec, chatID), rec.log, []coremodel.Message{stored})
-	c.rebuildChatLinesLocked(rec, c.accountID)
-	c.state.Transcript = transcriptOf(rec.lines)
-	thread = c.state.ActiveThread
-	thread.Replies = mergeMessages(0, thread.Replies, []coremodel.Message{stored})
-	thread.TargetReplyID = stored.ID
-	thread.Draft = ""
+	resident := rec.log != nil
+	if c.state.ActiveChatID == chatID || resident {
+		window := c.activeWindowLimitLocked(rec, chatID)
+		rec.log = mergeMessages(window, rec.log, []coremodel.Message{stored})
+		if len(rec.log) > window {
+			rec.log = append([]coremodel.Message(nil), rec.log[len(rec.log)-window:]...)
+			if window < rec.limit() {
+				rec.trimmed = true
+			}
+		}
+		c.rebuildChatLinesLocked(rec, c.accountID)
+	}
+	c.noteChatTailLocked(rec, stored, accountID)
+	c.bumpChatRankLocked(rec)
+	c.touchChatLocked(chatID)
+	if c.state.ActiveChatID == chatID {
+		c.state.Transcript = transcriptOf(rec.lines)
+	}
+	if active := c.state.ActiveThread; active != nil && active.ChatID == chatID &&
+		active.RootID == rootID && c.threadViewGeneration == viewGeneration {
+		active.Replies = mergeMessages(0, active.Replies, []coremodel.Message{stored})
+		active.TargetReplyID = stored.ID
+		active.Draft = ""
+		active.Error = ""
+	}
 	delete(c.threadDrafts, chatID+"/"+rootID)
-	thread.Error = ""
 	rootToPersist, _ := c.bumpRootReplyCountLocked(chatID, rootID, 1)
 	c.state.Busy = false
 	c.state.Status = "Message sent."

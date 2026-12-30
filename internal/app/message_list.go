@@ -1448,13 +1448,16 @@ func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message, se
 		})
 	})
 	if s.Media != nil && card.Clicked() {
+		row.mu.Lock()
+		loaded, entry := row.loaded, row.entry
+		row.mu.Unlock()
 		switch {
 		case loading:
 			// 下载/保存进行中：不重复触发、不开预览。
-		case !row.loaded && loadErr != nil:
+		case !loaded && loadErr != nil:
 			s.Media.load(c, message, row)
-		case row.loaded:
-			s.Media.openPreview(c, row.entry)
+		case loaded:
+			s.Media.openPreview(c, entry)
 		default:
 			// 未加载：点击卡片触发下载（官方"点击查看"）。
 			s.Media.load(c, message, row)

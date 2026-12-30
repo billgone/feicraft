@@ -261,13 +261,21 @@ type ChatEntry struct {
 	PreviewRead bool
 }
 
-// maxChatLogLines 限制每个会话保留的展示行与消息记录条数，避免长会话在
+// maxChatLogLines 限制每个会话默认保留的展示行与消息记录条数，避免长会话在
 // 内存里无限增长。
 const maxChatLogLines = 200
+
+// maxChatWindowLines 是用户加载更早消息后的驻留硬上限；即使本地库很大，
+// 单个活动会话也不得无限扩大内存窗口。
+const maxChatWindowLines = 1000
 
 // inactiveChatLogLines 是非活动会话在内存中保留的消息条数：其余从 SQLite
 // 按需重载（2026-12-30 内存优化，避免上百会话各常驻 200 条）。
 const inactiveChatLogLines = 20
+
+// maxInactiveChatWindows 是最近访问并保留 20 条窗口的非活动会话数量；
+// 更老会话仍保留列表元数据，但清空 log/lines，选中时从 SQLite 重载。
+const maxInactiveChatWindows = 5
 
 // cursorKindPeerRead 是对端已读水位的持久化游标 kind（iter-010）：复用
 // cursors 表（零 schema 改动），只前进不回退；对端已读证据见
@@ -330,6 +338,8 @@ type chatRecord struct {
 	// windowLimit 是本会话的显示窗口上限。默认 200；用户加载更早消息后
 	// 向上增长（锚点在最新一端），实时消息按该上限滑动裁剪。
 	windowLimit int
+	// lastActive 独立保存尾条时间，清空 log/lines 后仍用于会话列表排序。
+	lastActive time.Time
 	// trimmed 表示内存窗口已裁剪为 inactiveChatLogLines，激活时需从
 	// SQLite 重载完整显示窗口（2026-12-30 内存优化）。
 	trimmed bool
@@ -341,6 +351,9 @@ type chatRecord struct {
 func (r *chatRecord) limit() int {
 	if r.windowLimit <= 0 {
 		return maxChatLogLines
+	}
+	if r.windowLimit > maxChatWindowLines {
+		return maxChatWindowLines
 	}
 	return r.windowLimit
 }
@@ -366,11 +379,21 @@ func (c *Controller) trimInactiveChatLocked(rec *chatRecord, accountID string) {
 		limit = inactiveChatLogLines
 	}
 	if len(rec.log) <= limit {
+		if rec.lastActive.IsZero() {
+			rec.lastActive = chatLastActive(rec.log)
+		}
 		return
 	}
+	dropped := append([]coremodel.Message(nil), rec.log[:len(rec.log)-limit]...)
 	rec.log = append([]coremodel.Message(nil), rec.log[len(rec.log)-limit:]...)
 	rec.trimmed = true
 	rec.hasEarlier = true
+	if rec.lastActive.IsZero() {
+		rec.lastActive = chatLastActive(rec.log)
+	}
+	for _, message := range dropped {
+		c.dropMessageCachesLocked(rec.chatID, message.ID)
+	}
 	c.rebuildChatLinesLocked(rec, accountID)
 }
 
@@ -404,11 +427,12 @@ type Controller struct {
 	accountID  string
 	generation uint64
 	// chats 是会话注册表；chatOrder 按最近活动排序（索引 0 最新）。
-	chats            map[string]*chatRecord
-	chatOrder        []string
-	resolvedNames    map[string]string
-	resolvedProfiles map[string]feishu.Profile
-	resolving        map[string]bool
+	chats             map[string]*chatRecord
+	chatOrder         []string
+	inactiveWindowLRU []string
+	resolvedNames     map[string]string
+	resolvedProfiles  map[string]feishu.Profile
+	resolving         map[string]bool
 	// namesBatchGeneration 记录已完成批量名解析触发的 generation，保证每轮
 	// 连接（R1）最多触发一轮批量解析。
 	namesBatchGeneration uint64
@@ -466,6 +490,18 @@ type Controller struct {
 	// stateRefreshGen 记录会话窗口消息状态刷新最近完成的 generation，
 	// 避免每次点开会话重复拉取；新代际/重连后在 resetChatsLocked 清空。
 	stateRefreshGen map[string]uint64
+	// messageRefreshInFlight 按会话合并状态刷新与提及/卡片回填，避免生产
+	// Client 同时实现两个接口时重复拉取同一批 cmd43 positions。
+	messageRefreshInFlight map[string]messageRefreshFlight
+	// threadViewGeneration 隔离打开/关闭/重试详情后的迟到响应。
+	threadViewGeneration uint64
+	// 辅助缓存 FIFO 顺序用于硬上限淘汰；批次内同时到达的键无先后意义。
+	resolvedNameOrder    []string
+	resolvedProfileOrder []string
+	memberAttemptOrder   []string
+	profileFailureOrder  []string
+	profileGenOrder      []string
+	stateRefreshOrder    []string
 }
 
 func NewController(cfg ControllerConfig) *Controller {
@@ -495,6 +531,7 @@ func NewController(cfg ControllerConfig) *Controller {
 		flaggedChats:            map[string]bool{},
 		profileGen:              map[string]uint64{},
 		stateRefreshGen:         map[string]uint64{},
+		messageRefreshInFlight:  map[string]messageRefreshFlight{},
 		urlPreviewAttempts:      map[string]struct{}{},
 		urlPreviewInFlight:      map[string]bool{},
 		drafts:                  map[string]string{},
@@ -646,6 +683,7 @@ func (c *Controller) update(change func(*State)) {
 // 无消息时间戳的会话保持注册表相对顺序（稳定排序），纯本地行为（选中、
 // 已读）不改变顺序。
 func (c *Controller) commitLocked() {
+	c.enforceAuxiliaryCacheLimitsLocked()
 	accountID := c.accountID
 	// iter-010：活动会话的对端已读水位随每次状态提交刷新；无登记或无活动
 	// 会话时保持未知（渲染保守按已读）。
@@ -690,7 +728,7 @@ func (c *Controller) commitLocked() {
 		entryBot := rec.bot && rec.chatType == coremodel.ChatTypeP2P
 		ranked = append(ranked, rankedEntry{rank: rec.rankTime, entry: ChatEntry{ID: id, Name: rec.name, LastMessage: rec.lastMessage,
 			Unread: rec.unread, Active: id == c.state.ActiveChatID, AtMe: rec.atMe,
-			LastActive: chatLastActive(rec.log), MemberCount: rec.memberCount,
+			LastActive: chatRecordLastActive(rec), MemberCount: rec.memberCount,
 			ChatType: int32(rec.chatType), Flagged: c.flaggedChats[id],
 			Bot: entryBot, AllMembers: rec.allMembers, Muted: rec.muted, MuteAtAll: rec.muteAtAll,
 			PreviewSender: preview.sender, PreviewSelfSent: preview.selfSent, PreviewRead: preview.read}})
@@ -719,6 +757,9 @@ func (c *Controller) commitLocked() {
 // 调用方必须持有 c.mu。
 func (c *Controller) noteChatTailLocked(rec *chatRecord, last coremodel.Message, accountID string) {
 	rec.lastMessage = chatTailPreviewText(last)
+	if !last.CreatedAt.IsZero() {
+		rec.lastActive = last.CreatedAt
+	}
 	rec.tailSenderID = last.SenderID
 	rec.tailSenderName = last.SenderName
 	rec.tailKind = last.Kind
@@ -865,6 +906,13 @@ func chatLastActive(log []coremodel.Message) time.Time {
 func (c *Controller) resetChatsLocked() {
 	c.chats = map[string]*chatRecord{}
 	c.chatOrder = nil
+	c.inactiveWindowLRU = nil
+	c.resolvedNameOrder = nil
+	c.resolvedProfileOrder = nil
+	c.memberAttemptOrder = nil
+	c.profileFailureOrder = nil
+	c.profileGenOrder = nil
+	c.stateRefreshOrder = nil
 	c.resolvedNames = map[string]string{}
 	c.resolvedProfiles = map[string]feishu.Profile{}
 	c.resolving = map[string]bool{}
@@ -874,6 +922,7 @@ func (c *Controller) resetChatsLocked() {
 	c.state.ActiveReactions = map[string][]ReactionView{}
 	c.state.ActionBusy = map[string]bool{}
 	c.state.ActiveReply = nil
+	c.threadViewGeneration++
 	c.state.ActiveThread = nil
 	c.state.ActiveReplyDrafts = map[string]bool{}
 	c.selfReactionVersions = map[string]int64{}
@@ -885,6 +934,7 @@ func (c *Controller) resetChatsLocked() {
 	c.flaggedChats = map[string]bool{}
 	c.profileGen = map[string]uint64{}
 	c.stateRefreshGen = map[string]uint64{}
+	c.messageRefreshInFlight = map[string]messageRefreshFlight{}
 	c.drafts = map[string]string{}
 	c.replyDrafts = map[string]string{}
 	c.threadDrafts = map[string]string{}
@@ -2715,30 +2765,7 @@ func (c *Controller) updateStoredMessage(ctx context.Context, accountID string, 
 // 一次服务端状态刷新（撤回/修改校正），每会话每代最多一次；仅对实现了
 // MessageStateClient 的客户端生效（旧测试替身缺省跳过）。调用方持有 c.mu。
 func (c *Controller) scheduleMessageStateRefreshLocked(chatID string, client Client, accountID string, generation uint64) {
-	if client == nil || client.State() != coremodel.Connected || !c.connectionCurrentLocked(client, accountID, generation) {
-		return
-	}
-	if _, ok := client.(MessageStateClient); !ok {
-		return
-	}
-	if gen, done := c.stateRefreshGen[chatID]; done && gen >= generation {
-		return
-	}
-	rec := c.chats[chatID]
-	if rec == nil || len(rec.log) == 0 {
-		return
-	}
-	positions := make([]int32, 0, 50)
-	for i := len(rec.log) - 1; i >= 0 && len(positions) < 50; i-- {
-		if rec.log[i].Position > 0 {
-			positions = append(positions, rec.log[i].Position)
-		}
-	}
-	if len(positions) == 0 {
-		return
-	}
-	c.stateRefreshGen[chatID] = generation
-	go c.refreshChatMessageStates(client, accountID, generation, chatID, positions)
+	c.scheduleMessageRefreshLocked(chatID, client, accountID, generation, true)
 }
 
 // refreshChatMessageStates 用服务端最新投影刷新窗口消息状态/内容：撤回
@@ -3099,18 +3126,24 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	}
 	name = strings.TrimSpace(name)
 	c.mu.Lock()
+	reload := c.prepareChatWindowReloadLocked(chatID)
+	c.mu.Unlock()
+	c.loadChatWindowReload(c.ctx, &reload)
+	c.mu.Lock()
+	if reload.needed && (reload.accountID != c.accountID || reload.generation != c.generation) {
+		c.mu.Unlock()
+		return context.Canceled
+	}
 	rec := c.chatLocked(chatID)
+	c.applyChatWindowReloadLocked(chatID, reload)
 	if name != "" {
 		rec.name = name
 	}
 	rec.chatType = coremodel.ChatTypeP2P
 	client, accountID, generation := c.client, c.accountID, c.generation
 	c.scheduleChatResolveLocked(chatID, client, accountID, generation)
-	// 草稿与引用条跟随会话（与 SelectChat 同规则）。
-	if prev := c.state.ActiveChatID; prev != "" {
-		c.saveActiveComposerDraftLocked()
-		c.replies[prev] = c.state.ActiveReply
-	}
+	// 草稿、引用与详情跟随会话；切出时按访问 LRU 裁剪/清空旧窗口。
+	c.deactivateActiveChatLocked(chatID, c.accountID)
 	c.restoreActiveComposerDraftLocked(chatID)
 	c.state.ActiveChatID = chatID
 	c.state.Transcript = transcriptOf(rec.lines)
@@ -3118,7 +3151,7 @@ func (c *Controller) OpenChat(chatID, name string) error {
 	c.commitLocked()
 	// 会话激活补拉（M4b）：对窗口消息收集发送者（含缓存命中用户）。
 	var senderIDs []string
-	chattersCapable, historyCapable := false, false
+	chattersCapable := false
 	if client != nil && client.State() == coremodel.Connected &&
 		c.connectionCurrentLocked(client, accountID, generation) {
 		if rec := c.chats[chatID]; rec != nil {
@@ -3127,16 +3160,12 @@ func (c *Controller) OpenChat(chatID, name string) error {
 				senderIDs = c.collectUnresolvedSendersLocked(rec.log, accountID, true)
 			}
 		}
-		_, historyCapable = client.(HistoryClient)
 		c.scheduleMessageStateRefreshLocked(chatID, client, accountID, generation)
 	}
 	c.mu.Unlock()
 	c.changed()
 	if chattersCapable && len(senderIDs) > 0 {
 		go c.resolveMemberNames(client, accountID, generation, senderIDs, []string{chatID})
-	}
-	if historyCapable {
-		go c.ensureMentionBackfill(client, accountID, generation, chatID)
 	}
 	return nil
 }
@@ -3157,7 +3186,11 @@ func (c *Controller) saveActiveComposerDraftLocked() {
 		}
 		return
 	}
-	c.drafts[chatID] = c.state.Draft
+	if c.state.Draft == "" {
+		delete(c.drafts, chatID)
+	} else {
+		c.drafts[chatID] = c.state.Draft
+	}
 }
 
 // restoreActiveComposerDraftLocked 恢复目标会话主草稿与回复草稿。
@@ -3178,40 +3211,17 @@ func (c *Controller) SelectChat(chatID string) error {
 	if chatID == "" {
 		return errors.New("chat ID is required")
 	}
-	// 目标会话若因非活动被裁剪，先在锁外从 SQLite 重载完整显示窗口
-	// （2026-12-30 内存优化）。
+	// 目标会话若因 LRU 清空或非活动裁剪，先在锁外从 SQLite 重载。
 	c.mu.Lock()
-	needReload := false
-	reloadLimit := maxChatLogLines
-	accountID := c.accountID
-	if rec, ok := c.chats[chatID]; ok && rec.trimmed && c.store != nil {
-		needReload = true
-		reloadLimit = rec.limit()
-	}
+	reload := c.prepareChatWindowReloadLocked(chatID)
 	c.mu.Unlock()
-	var reloaded []coremodel.Message
-	var reloadedHasEarlier bool
-	reloadOK := false
-	if needReload {
-		messages, hasEarlier, err := c.loadStorePage(c.ctx, accountID, chatID, 0, reloadLimit)
-		if err != nil {
-			c.logger.Error("会话窗口重载失败", "chat_id", chatID, "error", logging.RedactText(err.Error()))
-		} else {
-			reloaded, reloadedHasEarlier, reloadOK = messages, hasEarlier, true
-		}
-	}
+	c.loadChatWindowReload(c.ctx, &reload)
 	c.mu.Lock()
 	rec, ok := c.chats[chatID]
+	c.applyChatWindowReloadLocked(chatID, reload)
 	var last coremodel.Message
 	hasLast := false
 	if ok {
-		if reloadOK && rec.trimmed {
-			rec.log = reloaded
-			rec.hasEarlier = reloadedHasEarlier
-			rec.trimmed = false
-			rec.historyBefore = int64(earliestPosition(rec.log))
-			c.backfillCachedSenderNamesLocked(rec, accountID)
-		}
 		rec.unread = 0
 		// F4：选中时按最新解析缓存重建消息行，其他会话解析出的发送者名
 		// 立即反映到本会话转录。
@@ -3222,18 +3232,8 @@ func (c *Controller) SelectChat(chatID string) error {
 			hasLast = true
 		}
 	}
-	// 草稿与引用条跟随会话（官方 handleUpdatePostDraft 以 chatId 为键）：
-	// 切出会话收起当前草稿/引用，切入会话恢复其草稿/引用（无则空），互不
-	// 串扰。切出会话同时裁剪其内存窗口（2026-12-30 内存优化）。
-	if prev := c.state.ActiveChatID; prev != "" {
-		if prev != chatID {
-			if prevRec, ok := c.chats[prev]; ok {
-				c.trimInactiveChatLocked(prevRec, c.accountID)
-			}
-		}
-		c.saveActiveComposerDraftLocked()
-		c.replies[prev] = c.state.ActiveReply
-	}
+	// 草稿、引用与详情跟随会话；切出时按访问 LRU 裁剪/清空旧窗口。
+	c.deactivateActiveChatLocked(chatID, c.accountID)
 	c.restoreActiveComposerDraftLocked(chatID)
 	c.state.ActiveChatID = chatID
 	if c.store != nil {
@@ -3250,15 +3250,12 @@ func (c *Controller) SelectChat(chatID string) error {
 	// 也纳入本轮 cmd 46（别名只能经 cmd 46 获得），memberAttempts 保证本代
 	// 每个用户至多一次。
 	var senderIDs []string
-	historyCapable := false
 	if client != nil && client.State() == coremodel.Connected &&
 		c.connectionCurrentLocked(client, accountID, generation) {
 		if _, hasChatters := client.(ChattersClient); hasChatters && ok {
 			senderIDs = c.collectUnresolvedSendersLocked(rec.log, accountID, true)
 		}
-		// M4a：会话激活对窗口内旧格式行（文本含 @ 且无 mentions）触发历史
-		// 提及回填；候选收集与连接/代际校验在 ensureMentionBackfill 内复核。
-		_, historyCapable = client.(HistoryClient)
+		// M4a：状态刷新与旧格式行回填由统一调度器合并为一次 cmd43。
 		c.scheduleMessageStateRefreshLocked(chatID, client, accountID, generation)
 		// 链接预览实体（cmd 1310，方案 C）：窗口内带挂点且无标题/旧链接消息。
 		c.scheduleURLPreviewRefreshLocked(chatID, client, accountID, generation)
@@ -3277,9 +3274,6 @@ func (c *Controller) SelectChat(chatID string) error {
 	c.changed()
 	if len(senderIDs) > 0 {
 		go c.resolveMemberNames(client, accountID, generation, senderIDs, []string{chatID})
-	}
-	if ok && historyCapable {
-		go c.ensureMentionBackfill(client, accountID, generation, chatID)
 	}
 	return nil
 }
@@ -3405,9 +3399,11 @@ func (c *Controller) LoadEarlierMessages(ctx context.Context) error {
 		return context.Canceled
 	}
 	merged := mergeMessages(0, dbMessages, networkMessages, rec.log)
+	if len(merged) > maxChatWindowLines {
+		merged = append([]coremodel.Message(nil), merged[len(merged)-maxChatWindowLines:]...)
+	}
 	rec.log = merged
-	// 锚点增长窗口：加载更早必须可见，窗口上限随合并结果向上扩大；
-	// 实时消息此后按新上限滑动裁剪，内存仍受本地库内容约束。
+	// 锚点增长窗口：加载更早必须可见，但驻留窗口受硬上限约束。
 	rec.windowLimit = len(merged)
 	c.rebuildChatLinesLocked(rec, accountID)
 	if c.store != nil {
@@ -3589,128 +3585,9 @@ func (c *Controller) mergeMentionBackfillMessage(local, server coremodel.Message
 // cmd 43 失败记 Error 日志且不写 attempts（保留下次会话激活重试资格），
 // 禁止静默降级（AGENTS.md #19）；拉取成功后为本批候选登记 attempts 防重。
 func (c *Controller) ensureMentionBackfill(client Client, accountID string, generation uint64, chatID string) {
-	if c.ctx.Err() != nil {
-		return
-	}
-	history, ok := client.(HistoryClient)
-	if !ok {
-		return
-	}
-	c.mu.Lock()
-	rec := c.chats[chatID]
-	if rec == nil {
-		c.mu.Unlock()
-		return
-	}
-	candidates := c.mentionBackfillCandidatesLocked(rec)
-	positions := make([]int32, 0, len(candidates))
-	for _, message := range candidates {
-		if message.Position > 0 {
-			positions = append(positions, message.Position)
-		}
-	}
-	c.mu.Unlock()
-	if len(positions) == 0 {
-		return
-	}
-	messages, err := history.PullHistoryMessages(c.ctx, chatID, positions)
-	if err != nil {
-		c.logger.Error("历史消息提及回填失败", "chat_id", chatID, "count", len(positions), "error", logging.RedactText(err.Error()))
-		return
-	}
-	c.mu.Lock()
-	// 代际校验：拉取期间断开/重连/换号则放弃本轮合并，attempts 不登记。
-	if !c.connectionCurrentLocked(client, accountID, generation) {
-		c.mu.Unlock()
-		return
-	}
-	rec = c.chats[chatID]
-	if rec == nil {
-		c.mu.Unlock()
-		return
-	}
-	byID := make(map[string]coremodel.Message, len(messages))
-	for _, message := range messages {
-		if message.ID != "" {
-			byID[message.ID] = message
-		}
-	}
-	var updated []coremodel.Message
-	for _, candidate := range candidates {
-		// 拉取成功即登记 attempts：服务端该位置无消息（如已删除）时同样
-		// 收口，避免每次会话激活反复空拉。
-		c.mentionBackfillAttempts[chatID+"/"+candidate.ID] = struct{}{}
-		server, found := byID[candidate.ID]
-		if !found {
-			continue
-		}
-		merged := c.mergeMentionBackfillMessage(candidate, server)
-		for i := range rec.log {
-			if rec.log[i].ID == candidate.ID {
-				rec.log[i] = merged
-				break
-			}
-		}
-		updated = append(updated, merged)
-	}
-	if len(updated) == 0 {
-		c.mu.Unlock()
-		return
-	}
-	// 尾条被回填（卡片/文件/系统占位行）后刷新会话列表尾条预览与派生输入，
-	// 否则会话列表仍停留在旧占位文本（"[卡片]"/"[文件]"）。
-	if len(rec.log) > 0 {
-		c.noteChatTailLocked(rec, rec.log[len(rec.log)-1], accountID)
-	}
-	c.rebuildChatLinesLocked(rec, accountID)
-	if c.state.ActiveChatID == chatID {
-		c.state.Transcript = transcriptOf(rec.lines)
-	}
-	c.commitLocked()
-	c.mu.Unlock()
-	c.changed()
-	if c.store == nil {
-		// 无存储兼容模式：内存即唯一事实源，没有可重写的持久化行。
-		return
-	}
-	// 落库在解锁后执行：以合并结果重写 content_json/text_summary，其余列以
-	// 既有行为准（origin/stale 从既有行保留，不做猜测性覆盖）。
-	for _, message := range updated {
-		if c.ctx.Err() != nil {
-			return
-		}
-		existing, ok, err := c.store.GetMessage(c.ctx, accountID, chatID, message.ID)
-		if err != nil {
-			c.logger.Error("历史消息提及回填写库前读取失败", "chat_id", chatID, "message_id", message.ID,
-				"error", logging.RedactText(err.Error()))
-			continue
-		}
-		if !ok {
-			c.logger.Error("历史消息提及回填缺少既有存储行", "chat_id", chatID, "message_id", message.ID)
-			continue
-		}
-		content, err := storedMessageContentBytes(message)
-		if err != nil {
-			c.logger.Error("历史消息提及回填内容编码失败", "chat_id", chatID, "message_id", message.ID,
-				"error", logging.RedactText(err.Error()))
-			continue
-		}
-		existing.TextSummary = message.Text
-		existing.ContentJSON = string(content)
-		// 媒体元数据同步重写（迭代 022）：图片回填的 ImageKey 存 media_json
-		// 列，只重写 content_json 会让 imageCard 拿不到下载目标。
-		if media, err := storedMessageMediaBytes(message); err == nil {
-			existing.MediaJSON = string(media)
-		}
-		if err := c.store.UpdateMessage(c.ctx, existing); err != nil {
-			c.logger.Error("历史消息提及回填写库失败", "chat_id", chatID, "message_id", message.ID,
-				"error", logging.RedactText(err.Error()))
-		}
-	}
+	c.scheduleMessageRefreshLocked(chatID, client, accountID, generation, false)
 }
 
-// ChatMessages 返回一个会话收到的消息记录副本（含元数据），供历史与
-// 话题展示层使用。
 func (c *Controller) ChatMessages(chatID string) []coremodel.Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -3853,8 +3730,12 @@ func (c *Controller) SetDraft(text string) error {
 			c.replyDrafts[key] = text
 		}
 	} else if chatID != "" {
-		// 草稿跟随会话：写入活动会话（无活动会话时仅更新全局投影）。
-		c.drafts[chatID] = text
+		// 草稿跟随会话：空草稿删除键，避免每访问一个会话留下永久空项。
+		if text == "" {
+			delete(c.drafts, chatID)
+		} else {
+			c.drafts[chatID] = text
+		}
 	}
 	c.commitLocked()
 	c.mu.Unlock()
@@ -4040,6 +3921,8 @@ func (c *Controller) Send(ctx context.Context) error {
 	if stored.ID != "" {
 		rec.sentIDs[stored.ID] = struct{}{}
 	}
+	resident := rec.log != nil
+	activeChat := c.state.ActiveChatID == chatID
 	found := false
 	for _, message := range rec.log {
 		if stored.ID != "" && message.ID == stored.ID {
@@ -4047,7 +3930,7 @@ func (c *Controller) Send(ctx context.Context) error {
 			break
 		}
 	}
-	if !found {
+	if !found && (activeChat || resident) {
 		rec.log = append(rec.log, stored)
 		window := c.activeWindowLimitLocked(rec, chatID)
 		if len(rec.log) > window {
@@ -4062,18 +3945,22 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.bumpChatRankLocked(rec)
 	rec.atMe = false
 	c.touchChatLocked(chatID)
-	c.state.Transcript = transcriptOf(rec.lines)
+	if activeChat {
+		c.state.Transcript = transcriptOf(rec.lines)
+	}
 	if reply != nil {
 		rootToPersist, _ = c.bumpRootReplyCountLocked(chatID, outgoing.RootID, 1)
 		// 仅清理本次发送目标；发送期间用户已切换到另一目标时不破坏新草稿。
 		delete(c.replyDrafts, chatID+"/"+reply.MessageID)
 	}
-	c.state.Draft = ""
-	delete(c.drafts, chatID)
-	if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
-		c.state.ActiveReply = nil
-		delete(c.replies, chatID)
-		c.state.Draft = c.drafts[chatID]
+	if activeChat {
+		c.state.Draft = ""
+		delete(c.drafts, chatID)
+		if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
+			c.state.ActiveReply = nil
+			delete(c.replies, chatID)
+			c.state.Draft = c.drafts[chatID]
+		}
 	}
 	c.state.Busy = false
 	c.state.Status = "Message sent."

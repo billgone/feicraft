@@ -791,9 +791,10 @@ func (a *App) syncMediaChatLocked(chatID string) {
 	if a.mediaChatID == chatID {
 		return
 	}
+	a.releaseReactionRequests(a.mediaChatID)
 	a.mediaChatID = chatID
 	if a.messageList.Media != nil {
-		a.messageList.Media.ReleaseDecoded()
+		a.messageList.Media.SwitchChat(chatID)
 	}
 }
 
