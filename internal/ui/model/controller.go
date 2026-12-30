@@ -196,6 +196,8 @@ type State struct {
 	ActionStatus    string
 	ActionBusy      map[string]bool
 	ActiveReply     *ReplyReference
+	// ActiveThread 是右侧回复详情页快照（iter-025）；nil 表示未打开。
+	ActiveThread *ThreadDetailState
 }
 
 // ChatEntry 是会话列表里一行会话的展示快照。Name 未解析前回退显示会话 id。

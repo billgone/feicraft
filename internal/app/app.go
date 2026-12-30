@@ -134,6 +134,7 @@ type nativeState struct {
 	actionStatus    string
 	actionBusy      map[string]bool
 	activeReply     *uimodel.ReplyReference
+	activeThread    *uimodel.ThreadDetailState
 }
 
 // selfNameFromState 返回当前登录用户的真实显示名；未登录、空白或占位
@@ -249,6 +250,10 @@ type App struct {
 	emojiPanelOpen bool
 	emojiAnchor    ui.Element
 	emojiList      ui.ListState
+
+	// iter-025：主/详情页输入框焦点句柄，由动作线程请求聚焦。
+	composerInputRef ui.Handle
+	threadInputRef   ui.Handle
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；
