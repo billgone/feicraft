@@ -125,19 +125,61 @@ func TestHoverToolbarOverlayNoLayoutShift(t *testing.T) {
 	if !ok {
 		t.Fatalf("悬停工具条容器未渲染: %v", tester.Texts())
 	}
-	for _, name := range []string{"点赞", "引用", "转发", "收藏", "更多"} {
+	for _, name := range []string{"点赞", "引用", "转发", "创建话题", "更多"} {
 		if _, ok := tester.Access(name); !ok {
 			t.Fatalf("工具条缺少无障碍入口 %q: %v", name, tester.Texts())
 		}
 	}
-	if favorite, _ := tester.Access("收藏"); !favorite.Disabled {
-		t.Fatal("收藏协议非目标，入口应禁用")
+	if favorite, _ := tester.Access("创建话题"); !favorite.Disabled {
+		t.Fatal("创建话题协议/面板尚未接入，入口应禁用")
 	}
 	if n := countExactText(tester.Texts(), "引用"); n != 1 {
 		t.Fatalf("引用入口应恰好一处（图标 cell 无障碍标签）: %d: %v", n, tester.Texts())
 	}
 	if n := countHoverBarDividers(t, tester, bar); n != 4 {
 		t.Fatalf("工具条分隔线应为 4（5 个等宽 cell），实际 %d", n)
+	}
+}
+
+// TestHoverToolbarTooltipsShowOfficialLabels 缺陷复现（2026-12-30 用户
+// 真机反馈，官方截图）：工具条各格悬停需显示官方中文 tooltip（回复/转发/
+// 创建话题/点赞/更多），而不是缺失或旧的收藏提示。
+func TestHoverToolbarTooltipsShowOfficialLabels(t *testing.T) {
+	tester, _ := newHoverTester(hoverMessages(), nil)
+	tester.Frame()
+	hoverTextCenter(t, tester, "吃了吗")
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("工具条未渲染: %v", tester.Texts())
+	}
+	cases := []struct {
+		button  string
+		tooltip string
+	}{
+		{"引用", "回复"},
+		{"转发", "转发"},
+		{"创建话题", "创建话题"},
+		{"更多", "更多"},
+	}
+	for _, tc := range cases {
+		cell, ok := tester.Access(tc.button)
+		if !ok {
+			t.Fatalf("工具条按钮 %q 未渲染: %v", tc.button, tester.Texts())
+		}
+		tester.Move(cell.Bounds.X+cell.Bounds.W/2, cell.Bounds.Y+cell.Bounds.H/2)
+		tester.Frame()
+		tester.Advance(2 * time.Second)
+		tester.Frame()
+		if !tester.HasText(tc.tooltip) {
+			t.Fatalf("悬停 %q 未显示 tooltip %q: %v", tc.button, tc.tooltip, tester.Texts())
+		}
+		if tc.button != tc.tooltip {
+			// 引用按钮标签与 tooltip 文本不同：tooltip 出现即新增该文本。
+			if n := countExactText(tester.Texts(), tc.tooltip); n < 1 {
+				t.Fatalf("悬停 %q tooltip %q 未渲染: %v", tc.button, tc.tooltip, tester.Texts())
+			}
+		} else if n := countExactText(tester.Texts(), tc.tooltip); n < 2 {
+			t.Fatalf("悬停 %q 应出现 tooltip（按钮标签+tooltip 至少 2 处，实际 %d）: %v", tc.button, n, tester.Texts())
+		}
 	}
 }
 

@@ -218,7 +218,7 @@ func TestMessageActionsToolbarAccessibleRefreshAndOffline(t *testing.T) {
 	a, tester := newMessageActionsApp(t, client)
 	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "工具条测试")
 	hoverActionsMessage(t, tester, "工具条测试")
-	for _, name := range []string{"点赞", "引用", "转发", "收藏"} {
+	for _, name := range []string{"点赞", "引用", "转发", "创建话题"} {
 		if _, ok := tester.AccessByRole(ui.RoleButton, name); !ok {
 			t.Fatalf("工具条缺少可访问按钮 %q", name)
 		}
@@ -226,7 +226,7 @@ func TestMessageActionsToolbarAccessibleRefreshAndOffline(t *testing.T) {
 	if _, ok := tester.AccessByRole(ui.RoleMenuButton, "更多"); !ok {
 		t.Fatalf("工具条缺少更多菜单按钮: %v", tester.Texts())
 	}
-	if info, _ := tester.AccessByRole(ui.RoleButton, "收藏"); !info.Disabled {
+	if info, _ := tester.AccessByRole(ui.RoleButton, "创建话题"); !info.Disabled {
 		t.Fatal("收藏应禁用")
 	}
 	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return s.ActionStatus == "回应已刷新" })

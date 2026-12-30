@@ -749,6 +749,15 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 				s.app.messageActions.reactionPickerSuppressed = true
 				c.Invalidate()
 			}
+			// 2026-12-30 用户反馈：面板弹出后指针未 hover 表情按钮（即使仍在
+			// hover 保持区域内，如移到其他工具条按钮/消息气泡）时面板应消失。
+			// 指针在点赞按钮、面板本体或其上方间隙时保持；其余位置关闭面板
+			//（工具条仍按保持区域规则显示）。
+			like := s.app.messageActions.reactionLikeCell
+			if !like.Hovered() && !picker.Hovered() && !hoverPickerGapHovered(c, like, picker) {
+				s.app.messageActions.reactionPickerOpen = false
+				c.Invalidate()
+			}
 		}
 		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen || bridgeHovered || (pickerShown && picker.Hovered()) {
 			s.hoverKeep = key
@@ -764,6 +773,34 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		s.hoverKeep = ""
 		c.Invalidate()
 	})
+}
+
+// hoverPickerGapHovered 检测指针是否位于点赞按钮与回应面板之间的间隙带
+// （PopoverBase 的 MarginTop 间隙）：面板已弹出时仅按钮+面板+该间隙视为
+// 悬停有效区，其余位置（同工具条其他按钮/气泡等）应关闭面板。矩形无效
+// （首帧布局尚未产生）返回 false，此时指针必在按钮上（打开条件）不受影响。
+func hoverPickerGapHovered(c *ui.Context, like, picker ui.Element) bool {
+	lb, pb := like.Bounds(), picker.Bounds()
+	if lb.W <= 0 || lb.H <= 0 || pb.W <= 0 || pb.H <= 0 {
+		return false
+	}
+	x0, x1 := maxFloat(lb.X, pb.X), minFloat(lb.X+lb.W, pb.X+pb.W)
+	if x1 <= x0 {
+		return false
+	}
+	var top, bottom float32
+	switch {
+	case lb.Y+lb.H <= pb.Y:
+		top, bottom = lb.Y+lb.H, pb.Y
+	case pb.Y+pb.H <= lb.Y:
+		top, bottom = pb.Y+pb.H, lb.Y
+	default:
+		return false
+	}
+	if bottom <= top || bottom-top > 16 {
+		return false
+	}
+	return ui.Box(c).Absolute().Left(x0).Top(top).Width(x1 - x0).Height(bottom - top).Hovered()
 }
 
 // otherMessageRow 渲染他人消息：头像 32 + 名字（组首）+ 左对齐气泡。

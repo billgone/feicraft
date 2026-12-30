@@ -346,7 +346,7 @@ func TestHoverToolbarCellsAccentHoverAndDisabledMark(t *testing.T) {
 	if n := countPixelsOfColor(checked.Image(), like, darkPalette.TextOnTip, 12); n >= 5 {
 		t.Fatalf("已回应点赞格非 hover 图标不应是白色（匹配像素 = %d）", n)
 	}
-	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "收藏")
+	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "创建话题")
 }
 
 // TestForwardTargetHoverAndSelectedLayer 验证转发目标行未选中/选中两态。

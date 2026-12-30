@@ -145,8 +145,16 @@ func TestReactionPickerClickOKAndHoverPickSendsKey(t *testing.T) {
 		t.Fatalf("hover 点赞应弹出回应选择器: %v", tester.Texts())
 	}
 
-	// 点击面板内 THUMBSUP 项：以面板 keyMap 键发送回应（非插入草稿）。
+	// 指针从点赞按钮移入面板本体：面板应保持打开；点击面板内 THUMBSUP 项：
+	// 以面板 keyMap 键发送回应（非插入草稿）。
 	name := reactionPickerTestName(t, "THUMBSUP")
+	if item, ok := tester.Access(name); ok {
+		tester.Move(item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2)
+		tester.Frame()
+		if _, ok := tester.Find("表情选择器"); !ok {
+			t.Fatalf("指针移入面板本体时面板应保持打开: %v", tester.Texts())
+		}
+	}
 	if err := tester.Click(name); err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +343,61 @@ func TestProjectMessageReactionsSkipsClearedReactions(t *testing.T) {
 	})["om_cleared"]
 	if len(projected) != 1 || projected[0].reactionType != "SMILE" {
 		t.Fatalf("Count<=0 的空类型不得渲染回应 pill: %#v", projected)
+	}
+}
+
+// TestReactionPickerClosesWhenPointerLeavesEmojiButton 缺陷复现（2026-12-30
+// 用户真机反馈）：表情面板弹出后，即使指针移出点赞按钮但仍在 hover 保持
+// 区域内（其他工具条按钮/消息气泡），面板也应消失；不是只有移出保持区域
+// 才关闭。
+func TestReactionPickerClosesWhenPointerLeavesEmojiButton(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_panel_leave", "oc_a", "ou_a", "面板离开按钮测试")
+	hoverActionsMessage(t, tester, "面板离开按钮测试")
+	waitReactionRefreshSettled(t, tester, a)
+
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("hover 点赞应弹出回应选择器: %v", tester.Texts())
+	}
+	// 移到同工具条的转发按钮（仍在 hover 区域/工具条上），面板应消失。
+	forward, ok := tester.Access("转发")
+	if !ok {
+		t.Fatalf("转发按钮未渲染: %v", tester.Texts())
+	}
+	tester.Move(forward.Bounds.X+forward.Bounds.W/2, forward.Bounds.Y+forward.Bounds.H/2)
+	tester.Frame()
+	tester.Frame()
+	if tester.HasText("表情选择器") {
+		t.Fatalf("指针离开点赞按钮到其他工具条按钮后面板应消失: %v", tester.Texts())
+	}
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("工具条应保持显示: %v", tester.Texts())
+	}
+
+	// 重新悬停点赞打开面板，再移到消息气泡（仍在保持区域），面板消失。
+	tester.Move(6, 460)
+	tester.Frame()
+	hoverActionsMessage(t, tester, "面板离开按钮测试")
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("再次 hover 点赞应弹出回应选择器: %v", tester.Texts())
+	}
+	bubble, ok := tester.Find("面板离开按钮测试")
+	if !ok {
+		t.Fatalf("气泡文本未渲染: %v", tester.Texts())
+	}
+	tester.Move(bubble.X+bubble.W/2, bubble.Y+bubble.H/2)
+	tester.Frame()
+	tester.Frame()
+	if tester.HasText("表情选择器") {
+		t.Fatalf("指针移到消息气泡后面板应消失: %v", tester.Texts())
+	}
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("气泡悬停期间工具条应保持显示: %v", tester.Texts())
 	}
 }
 

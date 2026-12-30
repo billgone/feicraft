@@ -97,6 +97,7 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		like := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("点赞").
 			Checked(checked).Disabled(!state.connected || reactionBusy)
 		hoverToolbarButton(c, like, IconHoverLike, state.connected && !reactionBusy, checked)
+		hoverToolbarTooltip(c, like, "点赞")
 		if like.Clicked() && a != nil {
 			a.reactToMessageNow(messageID)
 			// 点击只发回应：抑制选择器弹出并关闭已开的面板，直到指针离开
@@ -137,13 +138,17 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		forward := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("转发").
 			Disabled(!state.connected || forwardBusy)
 		hoverToolbarButton(c, forward, IconHoverForward, state.connected && !forwardBusy, false)
+		hoverToolbarTooltip(c, forward, "转发")
 		if forward.Clicked() && a != nil {
 			a.openForwardNow(messageID)
 		}
 		hoverDivider(c)
-		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("收藏").Disabled(true)
+		// 第四格官方语义为「创建话题」（2026-12-30 官方截图 tooltip 实证；
+		// 旧实现误标为收藏并提示协议未接入）。协议/话题面板尚未接入，保持
+		// 禁用但 tooltip 按官方文案显示。
+		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("创建话题").Disabled(true)
 		hoverToolbarButton(c, mark, IconHoverMark, false, false)
-		mark.Tooltip("收藏协议尚未接入")
+		hoverToolbarTooltip(c, mark, "创建话题")
 		hoverDivider(c)
 		open := false
 		if a != nil {
@@ -152,6 +157,7 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 		menu := ui.MenuBase(c, &open)
 		trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("更多")
 		hoverToolbarButton(c, trigger, IconHoverMore, true, false)
+		hoverToolbarTooltip(c, trigger, "更多")
 		if a != nil {
 			a.messageActions.moreOpen = open
 			a.messageActions.moreMessageID = messageID
@@ -210,9 +216,32 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 func hoverQuoteCell(c *ui.Context, a *App, messageID string) {
 	quote := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("引用")
 	hoverToolbarButton(c, quote, IconHoverQuote, true, false)
+	// 官方 tooltip 文案为「回复」（2026-12-30 官方截图实证）；内部入口与
+	// 既有引用回复语义不变。
+	hoverToolbarTooltip(c, quote, "回复")
 	if quote.Clicked() && a != nil {
 		a.beginReplyNow(messageID)
 	}
+}
+
+// hoverToolbarTooltip 工具条按钮官方 tooltip（2026-12-30 官方截图：深灰
+// 圆角气泡 + 下方小箭头 + 浅色文字，悬停停留展示，指针/键盘移出即隐藏；
+// 由 vendor TooltipBase 提供 0.6 秒停留与移出隐藏/按压隐藏/键盘焦点展示
+// 语义，这里只负责官方外观）。disabled 按钮同样显示（向用户解释状态）。
+func hoverToolbarTooltip(c *ui.Context, anchor ui.Element, text string) {
+	ui.TooltipBase(c, anchor, func(tip ui.Element) {
+		tip.MarginBottom(6).Children(func() {
+			ui.Column(c).Gap(0).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Radius(6).Background(pal(c).HoverTip).Padding(6, 12).Children(func() {
+					ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextOnTip).SingleLine()
+				})
+				// 下方小箭头：菱形下半露出深色气泡底部，指向按钮中心。
+				ui.Box(c).Height(4).Center().Children(func() {
+					ui.Box(c).Size(9, 9).Background(pal(c).HoverTip).Rotate(45)
+				})
+			})
+		})
+	})
 }
 
 // hoverDivider 格间竖直分隔线。
