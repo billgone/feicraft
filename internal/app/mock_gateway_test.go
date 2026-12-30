@@ -109,11 +109,13 @@ type gatewayConfig struct {
 	pushSink chan []byte
 	// putMessage 接管 cmd 5；nil 时保持旧默认（生成类型断言 + om_confirmed）。
 	putMessage func(body []byte) []byte
-	// cmd24/25/26/51/60 钩子：消息动作全链路只访问本地统一 Mock。
+	// cmd24/25/26/51/60/2016 钩子：消息动作与回复详情页只访问本地统一 Mock。
 	pullReactions    func(body []byte) []byte
+	getReplies       func(body []byte) []byte
 	putReaction      func(body []byte) []byte
 	deleteReaction   func(body []byte) []byte
 	transmitMessage  func(body []byte) []byte
+	mergeForward     func(body []byte) []byte
 	patchChatSetting func(body []byte) []byte
 }
 
@@ -180,9 +182,11 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		64:                          hookBytes(cfg.pullChats),
 		46:                          hookBytes(cfg.pullChatters),
 		proto.CommandPullReactions:  hookBytes(cfg.pullReactions),
+		proto.CommandGetReplies:     hookBytes(cfg.getReplies),
 		proto.CommandPutReaction:    hookBytes(cfg.putReaction),
 		proto.CommandDeleteReaction: hookBytes(cfg.deleteReaction),
 		51:                          hookBytes(cfg.transmitMessage),
+		1201:                        hookBytes(cfg.mergeForward),
 		60:                          hookBytes(cfg.patchChatSetting),
 		40:                          hookBytes(cfg.markRead),
 		43:                          hookBytes(cfg.pullHistory),

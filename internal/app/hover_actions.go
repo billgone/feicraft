@@ -216,6 +216,11 @@ func hoverCell(c *ui.Context, icon *ui.SVG, label string) ui.Element {
 func hoverQuoteCell(c *ui.Context, a *App, messageID string) {
 	quote := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("引用")
 	hoverToolbarButton(c, quote, IconHoverQuote, true, false)
+	// 官方回复按钮在目标消息存在未发送回复草稿时显示 badge（iter-025）。
+	if a != nil && a.controller != nil && a.controller.HasReplyDraft(messageID) {
+		ui.Box(c).Size(6, 6).Radius(3).Background(pal(c).Accent).
+			Absolute().Top(3).Right(6).Label("回复草稿").Shrink(0)
+	}
 	// 官方 tooltip 文案为「回复」（2026-12-30 官方截图实证）；内部入口与
 	// 既有引用回复语义不变。
 	hoverToolbarTooltip(c, quote, "回复")

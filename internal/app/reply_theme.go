@@ -14,8 +14,8 @@ const (
 	ReplyBarLeftPadding       = float32(4)
 
 	ThreadPanelWidth           = float32(351)
-	ThreadPanelCompactMinWidth = float32(764)
-	ThreadPanelTransitionMS    = 150
+	ThreadPanelCompactMinWidth = float32(700)
+	ThreadPanelTransitionMS    = 300
 
 	ReplyQuoteHeight    = float32(20)
 	ReplyQuoteBarWidth  = float32(2)

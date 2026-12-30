@@ -134,6 +134,7 @@ type nativeState struct {
 	actionStatus    string
 	actionBusy      map[string]bool
 	activeReply     *uimodel.ReplyReference
+	replyDrafts     map[string]bool
 	activeThread    *uimodel.ThreadDetailState
 }
 
@@ -256,6 +257,9 @@ type App struct {
 	threadInputRef   ui.Handle
 	threadList       messageListState
 	threadPanelWidth float32
+	threadPanelLast  *uimodel.ThreadDetailState
+	threadFocusPending bool
+	chatDetailBounds ui.Rect
 
 	// appearance 是外观五态设置（T-B 三态 + §10 官方深色 + §11 官方浅色，
 	// 零值=跟随系统）；
@@ -615,6 +619,8 @@ func (a *App) projectState(state uimodel.State) nativeState {
 		actionStatus:    state.ActionStatus,
 		actionBusy:      state.ActionBusy,
 		activeReply:     state.ActiveReply,
+		replyDrafts:     state.ActiveReplyDrafts,
+		activeThread:    state.ActiveThread,
 	}
 }
 
@@ -1296,7 +1302,7 @@ func (a *App) viewDetail(c *ui.Context, state nativeState) {
 				modules.View(c)
 			}
 		default:
-			a.viewChatDetail(c, state)
+			a.viewChatDetailWithThread(c, state)
 		}
 	})
 }
@@ -1308,10 +1314,74 @@ func (a *App) detailPlaceholder(c *ui.Context, text string) {
 	})
 }
 
-// viewChatDetail 渲染会话详情：头部 + 历史加载入口 + 消息流 + composer。
+// threadPanelCoverRequired 按官方 700 DIP 响应式阈值选择覆盖模式；首帧
+// 宽度未知（0）时先使用推挤，下一帧取得真实 Bounds 后再判定。
+func threadPanelCoverRequired(detailWidth float32) bool {
+	return detailWidth > 0 && detailWidth <= ThreadPanelCompactMinWidth
+}
+
+// viewChatDetailWithThread 在主聊天详情旁渲染 351 DIP 回复详情侧栏。侧栏
+// 使用官方 ChatThreadList 300ms 过渡；窄详情区采用 cover，避免主区被压没。
+func (a *App) viewChatDetailWithThread(c *ui.Context, state nativeState) {
+	a.messageList.openThread = a.openThreadNow
+	a.messageList.threadPlain = false
+	row := ui.Row(c).Grow(1).FillHeight().Gap(0)
+	target := float32(0)
+	if state.activeThread != nil {
+		target = 1
+		a.threadPanelLast = state.activeThread
+	}
+	panelWidth := row.Animate("thread-panel-width", target, time.Duration(ThreadPanelTransitionMS)*time.Millisecond) * ThreadPanelWidth
+	a.threadPanelWidth = panelWidth
+	cover := threadPanelCoverRequired(a.chatDetailBounds.W)
+	row.Children(func() {
+		main := ui.Column(c).Grow(1).FillHeight().Shrink(1)
+		main.Children(func() { a.viewChatDetailContent(c, state) })
+		a.chatDetailBounds = main.Bounds()
+		if panelWidth <= 0 || a.threadPanelLast == nil {
+			return
+		}
+		actions := threadPanelActions{
+			Close:          a.closeThreadNow,
+			ForwardThread:  a.openThreadForwardNow,
+			ForwardMessage: a.openForwardNow,
+			Send:           a.sendThreadNow,
+			Retry:          a.retryThreadNow,
+			SetDraft:       a.setThreadDraftNow,
+			Reaction:       a.reactToMessageNow,
+			ViewInChat:     a.viewThreadMessageInChat,
+		}
+		panel := func(absolute bool) {
+			column := ui.Column(c).Width(panelWidth).FillHeight().Shrink(0).ClipX()
+			if absolute {
+				column.Absolute().Top(0).Right(0).Bottom(0)
+			}
+			column.Children(func() { a.viewThreadPanel(c, state, a.threadPanelLast, actions) })
+		}
+		if cover {
+			back := ui.ButtonBase(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+				Modal().Label("关闭详情页背景").Shrink(0)
+			if back.Clicked() {
+				a.closeThreadNow()
+			}
+			panel(true)
+		} else {
+			panel(false)
+		}
+		if a.threadFocusPending && state.activeThread != nil {
+			a.threadFocusPending = false
+			a.threadInputRef.Focus()
+		}
+	})
+	if panelWidth <= 0 && state.activeThread == nil {
+		a.threadPanelLast = nil
+	}
+}
+
+// viewChatDetailContent 渲染会话详情：头部 + 历史加载入口 + 消息流 + composer。
 // 消息流容器在无活动会话时也保持挂载，保证消息摘要 live region 的节点
 // 位置稳定、消息变化始终可宣告。
-func (a *App) viewChatDetail(c *ui.Context, state nativeState) {
+func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
 	a.messageList.selfID = state.accountID
 	if a.messageList.selfID == "" {
 		a.messageList.selfID = a.controller.AccountID()

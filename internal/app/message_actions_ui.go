@@ -37,6 +37,7 @@ type messageActionsUIState struct {
 	reactionEmojiList        ui.ListState
 	forwardOpen              bool
 	forwardMessageID         string
+	forwardThread            bool
 	forwardTarget            string
 	forwardPending           bool
 	forwardDone              chan error
@@ -146,6 +147,9 @@ func (a *App) beginReplyNow(messageID string) {
 	a.messageActions.notice = ""
 	if err := a.controller.BeginReply(messageID); err != nil {
 		a.messageActions.notice = err.Error()
+	} else {
+		// 官方点击回复后立即聚焦主输入框；同目标再次点击由控制器幂等处理。
+		a.composerInputRef.Focus()
 	}
 	a.invalidateWindow()
 }
@@ -160,10 +164,75 @@ func (a *App) openForwardNow(messageID string) {
 	a.messageActions.notice = ""
 	a.messageActions.forwardOpen = true
 	a.messageActions.forwardMessageID = messageID
+	a.messageActions.forwardThread = false
 	a.messageActions.forwardTarget = ""
 	a.messageActions.forwardPending = false
 	a.messageActions.forwardDone = nil
 	a.invalidateWindow()
+}
+
+func (a *App) openThreadForwardNow(rootID string) {
+	a.messageActions.moreOpen = false
+	a.messageActions.notice = ""
+	a.messageActions.forwardOpen = true
+	a.messageActions.forwardMessageID = rootID
+	a.messageActions.forwardThread = true
+	a.messageActions.forwardTarget = ""
+	a.messageActions.forwardPending = false
+	a.messageActions.forwardDone = nil
+	a.invalidateWindow()
+}
+
+func (a *App) openThreadNow(rootID, targetReplyID string) {
+	if rootID == "" {
+		return
+	}
+	if a.messageActions.noticeDone == nil {
+		a.messageActions.noticeDone = make(chan string, 1)
+	}
+	a.threadFocusPending = true
+	go func() {
+		if err := a.controller.OpenThread(context.Background(), rootID, targetReplyID); err != nil {
+			a.messageActions.noticeDone <- err.Error()
+		}
+	}()
+	a.invalidateWindow()
+}
+
+func (a *App) closeThreadNow() {
+	a.controller.CloseThread()
+	a.invalidateWindow()
+}
+
+func (a *App) retryThreadNow() {
+	go func() { _ = a.controller.RetryThread(context.Background()) }()
+	a.invalidateWindow()
+}
+
+func (a *App) setThreadDraftNow(text string) {
+	_ = a.controller.SetThreadDraft(text)
+}
+
+func (a *App) sendThreadNow() {
+	if a.messageActions.noticeDone == nil {
+		a.messageActions.noticeDone = make(chan string, 1)
+	}
+	go func() {
+		if err := a.controller.SendThread(context.Background()); err != nil {
+			a.messageActions.noticeDone <- err.Error()
+		}
+	}()
+	a.invalidateWindow()
+}
+
+func (a *App) viewThreadMessageInChat(messageID string) {
+	if messageID == "" {
+		return
+	}
+	if state := a.nativeState(); state.activeChatID != "" {
+		a.messageList.revealMessage(state.activeChatID, messageID)
+	}
+	a.closeThreadNow()
 }
 
 func (a *App) confirmForwardNow() {
@@ -178,7 +247,14 @@ func (a *App) confirmForwardNow() {
 	done := make(chan error, 1)
 	a.messageActions.forwardDone = done
 	target := a.messageActions.forwardTarget
-	go func() { done <- a.controller.ForwardMessage(context.Background(), messageID, target) }()
+	forwardThread := a.messageActions.forwardThread
+	go func() {
+		if forwardThread {
+			done <- a.controller.ForwardThread(context.Background(), target)
+			return
+		}
+		done <- a.controller.ForwardMessage(context.Background(), messageID, target)
+	}()
 	a.invalidateWindow()
 }
 
