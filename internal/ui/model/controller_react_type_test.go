@@ -185,6 +185,67 @@ func TestReactToMessageWithOKAndTypeCoexist(t *testing.T) {
 	}
 }
 
+// TestReactionEventDeltaPreservesOtherTypes 缺陷复现（2026-12-29 用户真机
+// 实测）：服务端 cmd 27 推送为增量事件（仅携带本次变更的回应类型），本地
+// 此前用事件内 Reactions 整表替换快照，导致后加的表情覆盖先前表情。断言
+// 增量事件按类型合并、其余类型保留且陈旧事件仍被忽略。
+func TestReactionEventDeltaPreservesOtherTypes(t *testing.T) {
+	chat := newReactionTypeChat()
+	msg := knownMessage()
+	msg.SelfReactionTypes = []string{"OK"}
+	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
+		Reactions: []coremodel.Reaction{{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}}}}}
+	c := reactionTypeController(t, chat, msg)
+	if !c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 20,
+		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_self"}}}}) {
+		t.Fatal("增量回应事件未被接受")
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 2 || views[0].Type != "OK" || views[1].Type != "THUMBSUP" {
+		t.Fatalf("增量事件后应保留 OK 并合并 THUMBSUP: %#v", views)
+	}
+	if !views[0].Self || !views[1].Self {
+		t.Fatalf("合并后本人状态 = %#v", views)
+	}
+	log := c.ChatMessages("oc_a")
+	if !reflect.DeepEqual(log[0].SelfReactionTypes, []string{"OK", "THUMBSUP"}) {
+		t.Fatalf("合并后 SelfReactionTypes = %#v", log[0].SelfReactionTypes)
+	}
+	if c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 15,
+		Reactions: []coremodel.Reaction{{Type: "CLAP", Count: 1, UserIDs: []string{"ou_peer"}}}}) {
+		t.Fatal("陈旧增量事件未被忽略")
+	}
+	if views = reactionState(c, "om_a"); len(views) != 2 {
+		t.Fatalf("陈旧事件污染快照: %#v", views)
+	}
+}
+
+// TestReactionEventDeltaRemovalKeepsOtherTypes 增量事件把某一类型计数降为 0
+// 时仅移除该类型，不影响其余表情与本人其他类型集合。
+func TestReactionEventDeltaRemovalKeepsOtherTypes(t *testing.T) {
+	chat := newReactionTypeChat()
+	msg := knownMessage()
+	msg.SelfReactionTypes = []string{"OK", "THUMBSUP"}
+	msg.Reactions = []coremodel.MessageReaction{{MessageID: "om_a", NanoUpdateTime: 10,
+		Reactions: []coremodel.Reaction{
+			{Type: "OK", Count: 1, UserIDs: []string{"ou_self"}},
+			{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_self"}},
+		}}}
+	c := reactionTypeController(t, chat, msg)
+	if !c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 20,
+		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 0}}}) {
+		t.Fatal("撤销增量事件未被接受")
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 1 || views[0].Type != "OK" || !views[0].Self {
+		t.Fatalf("撤销 THUMBSUP 后仅应保留 OK: %#v", views)
+	}
+	log := c.ChatMessages("oc_a")
+	if !reflect.DeepEqual(log[0].SelfReactionTypes, []string{"OK"}) {
+		t.Fatalf("撤销后 SelfReactionTypes = %#v", log[0].SelfReactionTypes)
+	}
+}
+
 func TestReactToMessageWithPersistsTypeKey(t *testing.T) {
 	ctx := context.Background()
 	messageStore := newRecordingStore(t)
@@ -251,6 +312,40 @@ func TestReactToMessageWithSharesSingleFlightWithOK(t *testing.T) {
 	put, del, pull := chat.typeCalls()
 	if put != 1 || del != 0 || pull != 0 {
 		t.Fatalf("单飞期间请求 put/delete/pull = %d/%d/%d", put, del, pull)
+	}
+}
+
+// TestReactionEventDuringPutDoesNotDoubleCount 网络请求在途期间服务端增量
+// 事件先到（已含本人与 count=1）时，本地成功落定不得再次递增计数或重复
+// 追加本人。
+func TestReactionEventDuringPutDoesNotDoubleCount(t *testing.T) {
+	chat := newReactionTypeChat()
+	chat.putTypeStarted = make(chan struct{})
+	chat.putTypeRelease = make(chan struct{})
+	c := reactionTypeController(t, chat, knownMessage())
+	done := make(chan error, 1)
+	go func() { done <- c.ReactToMessageWith(context.Background(), "om_a", "THUMBSUP") }()
+	select {
+	case <-chat.putTypeStarted:
+	case err := <-done:
+		t.Fatalf("新增提前结束: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("新增未进入在途")
+	}
+	if !c.handleReactionEvent(chat, coremodel.ReactionEvent{MessageID: "om_a", NanoUpdateTime: 30,
+		Reactions: []coremodel.Reaction{{Type: "THUMBSUP", Count: 1, UserIDs: []string{"ou_self"}}}}) {
+		t.Fatal("在途增量事件未被接受")
+	}
+	chat.mu.Lock()
+	close(chat.putTypeRelease)
+	chat.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	views := reactionState(c, "om_a")
+	if len(views) != 1 || views[0].Type != "THUMBSUP" || views[0].Count != 1 ||
+		len(views[0].UserIDs) != 1 || !views[0].Self {
+		t.Fatalf("在途事件 + 本地成功落定后计数不应重复递增: %#v", views)
 	}
 }
 

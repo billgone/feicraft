@@ -273,6 +273,49 @@ func TestReactionPickerSelectedEmojiRendersInsideCardMessage(t *testing.T) {
 	}
 }
 
+// TestReactionPickerDeltaPushPreservesEarlierPills 缺陷复现（2026-12-29 用户
+// 真机实测）：服务端 cmd 27 增量推送只携带本次变更的回应类型；本地此前
+// 整表替换快照，导致后加表情在卡片上覆盖先前表情。断言卡片保留先前
+// 两个回应 pill 并合并增量推送的第三枚表情。
+func TestReactionPickerDeltaPushPreservesEarlierPills(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_delta", "oc_a", "ou_a", "增量推送测试")
+	hoverActionsMessage(t, tester, "增量推送测试")
+	waitReactionRefreshSettled(t, tester, a)
+
+	if err := tester.Click("点赞"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "已添加回应 OK")
+	})
+	tester.Move(6, 460)
+	tester.Frame()
+	hoverActionsMessage(t, tester, "增量推送测试")
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	tester.Frame()
+	if err := tester.Click(reactionPickerTestName(t, "THUMBSUP")); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "已添加回应 THUMBSUP")
+	})
+	// 增量推送：服务端只带本次变更的 FISTBUMP（不含 OK/THUMBSUP）。
+	client.events <- coremodel.ReactionEvent{MessageID: "om_delta", NanoUpdateTime: 999,
+		Reactions: []coremodel.Reaction{{Type: "FISTBUMP", Count: 1, UserIDs: []string{"ou_peer"}, ChatterIDs: []string{"ou_peer"}}}}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return len(s.ActiveReactions["om_delta"]) == 3
+	})
+	tester.Frame()
+	for _, want := range []string{"OK ou_me", "赞 ou_me", "碰拳 ou_peer"} {
+		if !tester.HasText(want) {
+			t.Fatalf("增量推送后卡片应保留全部回应 pill（缺 %q）: %v", want, tester.Texts())
+		}
+	}
+}
+
 // TestReactionPickerEscapeAndOutsideClickClose 选择器 Esc/外部点击关闭
 // （复用表情面板透明背景关闭模式）。
 func TestReactionPickerEscapeAndOutsideClickClose(t *testing.T) {

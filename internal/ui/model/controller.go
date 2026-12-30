@@ -4081,16 +4081,24 @@ func (c *Controller) ReactToMessageWith(ctx context.Context, messageID, reaction
 		foundReaction = true
 		ids := make([]string, 0, len(reaction.UserIDs)+len(reaction.ChatterIDs)+1)
 		seen := map[string]bool{}
+		hadSelf := false
 		for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+			if id == accountID && id != "" {
+				hadSelf = true
+			}
 			if id != accountID && id != "" && !seen[id] {
 				seen[id] = true
 				ids = append(ids, id)
 			}
 		}
+		// 幂等落定：若在途服务端增量事件已先反映本人增删，不得再次递增
+		// 计数或重复扣减（2026-12-29 真机增量事件修复配套）。
 		if !self {
 			ids = append(ids, accountID)
-			reaction.Count++
-		} else if reaction.Count > 0 {
+			if !hadSelf {
+				reaction.Count++
+			}
+		} else if hadSelf && reaction.Count > 0 {
 			reaction.Count--
 		}
 		reaction.UserIDs = ids
@@ -4278,29 +4286,90 @@ func (c *Controller) handleReactionEvent(client Client, event coremodel.Reaction
 		return false
 	}
 	snapshots := copyReactions(message.Reactions)
-	incoming := coremodel.MessageReaction{MessageID: event.MessageID, Reactions: event.Reactions, UpdateTime: event.UpdateTime, NanoUpdateTime: event.NanoUpdateTime}
-	replaced := false
+	snapshotIndex := -1
 	for i := range snapshots {
 		if snapshots[i].MessageID == event.MessageID {
-			snapshots[i] = incoming
-			replaced = true
+			snapshotIndex = i
 			break
 		}
 	}
-	if !replaced {
-		snapshots = append(snapshots, incoming)
+	if snapshotIndex < 0 {
+		snapshots = append(snapshots, coremodel.MessageReaction{MessageID: event.MessageID})
+		snapshotIndex = len(snapshots) - 1
 	}
-	updated := message
-	updated.Reactions = snapshots
-	updated.ReactionsKnown = true
-	selfTypes := make([]string, 0, len(message.SelfReactionTypes)+1)
-	for _, reactionType := range message.SelfReactionTypes {
-		if reactionType != "OK" {
-			selfTypes = append(selfTypes, reactionType)
+	snapshot := &snapshots[snapshotIndex]
+	// cmd 27 增量事件（2026-12-29 真机实测）：服务端只携带本次变更的回应
+	// 类型，不得整表替换本地快照（否则后加的表情会覆盖先前表情，本地始终
+	// 只剩一个）。按类型合并：已存在则更新，新类型追加；Count<=0 且无成员
+	// 表示该类型已清空，仅移除该类型，其余类型保持不动。
+	changedTypes := make([]string, 0, len(event.Reactions))
+	for _, incomingReaction := range event.Reactions {
+		incomingReaction.Type = strings.TrimSpace(incomingReaction.Type)
+		if incomingReaction.Type == "" {
+			continue
+		}
+		changedTypes = append(changedTypes, incomingReaction.Type)
+		position := -1
+		for i := range snapshot.Reactions {
+			if snapshot.Reactions[i].Type == incomingReaction.Type {
+				position = i
+				break
+			}
+		}
+		cleared := incomingReaction.Count <= 0 && len(incomingReaction.UserIDs) == 0 && len(incomingReaction.ChatterIDs) == 0
+		if cleared {
+			if position >= 0 {
+				snapshot.Reactions = append(snapshot.Reactions[:position], snapshot.Reactions[position+1:]...)
+			}
+			continue
+		}
+		if position >= 0 {
+			snapshot.Reactions[position] = incomingReaction
+		} else {
+			snapshot.Reactions = append(snapshot.Reactions, incomingReaction)
 		}
 	}
-	if hasSelfOKReaction(updated, c.accountID) {
-		selfTypes = append(selfTypes, "OK")
+	snapshot.UpdateTime = event.UpdateTime
+	snapshot.NanoUpdateTime = event.NanoUpdateTime
+	// 本人状态只按事件涉及的类型重算（事件无 self_reaction_status，成员 ID
+	// 即权威），未涉及类型保持本地已确认集合。
+	selfTypes := make([]string, 0, len(message.SelfReactionTypes)+len(changedTypes))
+	seenSelf := map[string]bool{}
+	for _, reactionType := range message.SelfReactionTypes {
+		if seenSelf[reactionType] {
+			continue
+		}
+		seenSelf[reactionType] = true
+		selfTypes = append(selfTypes, reactionType)
+	}
+	for _, changedType := range changedTypes {
+		hasSelf := false
+		for _, reaction := range snapshot.Reactions {
+			if reaction.Type != changedType {
+				continue
+			}
+			for _, id := range append(append([]string(nil), reaction.UserIDs...), reaction.ChatterIDs...) {
+				if c.accountID != "" && id == c.accountID {
+					hasSelf = true
+				}
+			}
+			break
+		}
+		if hasSelf {
+			if !seenSelf[changedType] {
+				seenSelf[changedType] = true
+				selfTypes = append(selfTypes, changedType)
+			}
+			continue
+		}
+		filtered := selfTypes[:0]
+		for _, reactionType := range selfTypes {
+			if reactionType != changedType {
+				filtered = append(filtered, reactionType)
+			}
+		}
+		selfTypes = filtered
+		delete(seenSelf, changedType)
 	}
 	if err := c.persistReactionSnapshot(c.ctx, c.accountID, rec.chatID, event.MessageID, snapshots, selfTypes); err != nil {
 		c.logger.Warn("回应事件保存失败", "error", logging.RedactText(err.Error()))
