@@ -60,21 +60,36 @@ type MediaUI struct {
 
 	openFolder func(string) error
 
-	mu           sync.Mutex
-	rows         map[string]*mediaRowState
-	decoded      map[string]ui.ImageSource
-	decodeOrder  []string
-	decodeCount  int
-	previewOpen  bool
-	previewEntry media.Entry
-	previewErr   string
-	invalidate   func()
-	ctx          context.Context
-	cancel       context.CancelFunc
+	mu            sync.Mutex
+	rows          map[string]*mediaRowState
+	decoded       map[string]ui.ImageSource
+	decodeOrder   []string
+	decodeBytes   map[string]int64
+	decodedTotal  int64
+	decodedBudget int64
+	decodeCount   int
+	previewOpen   bool
+	previewEntry  media.Entry
+	previewErr    string
+	invalidate    func()
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 // maxDecodedImages 限制驻留内存的解码位图数量；超出按先进先出淘汰。
 const maxDecodedImages = 32
+
+// maxDecodedSide 是解码位图的最大边（像素）：聊天图片展示宽 181 DIP、高
+// 上限 480 DIP（2.5x DPI 约 452×1200 物理像素），链接预览窗 400 DIP 宽
+// （约 1000 物理像素）。全尺寸解码真实图片（1080×1920=8.3MB、2858×1400
+// =16MB）会把 32 张缓存推到 200MB+（2026-12-30 用户报告 400MB 内存）；
+// 按显示所需缩放解码（MyGo DecodeBitmapScaled 均值缩放）保留清晰度并
+// 把单张降到 ≤4MB。
+const maxDecodedSide = 1024
+
+// maxDecodedBytes 是解码位图缓存的总字节预算（w*h*4 近似）：即使缩放后
+// 仍按预算淘汰最旧项，防止长会话滚动积累。单张超过预算时保留最新一张。
+const maxDecodedBytes int64 = 48 << 20
 
 // NewMediaUI 创建富媒体 UI；nil 保存器采用安全的错误回退。
 func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, chooser SaveChooser) *MediaUI {
@@ -83,6 +98,7 @@ func NewMediaUI(store MediaStore, preview PreviewPresenter, saver FileSaver, cho
 		store: store, preview: preview, saver: saver, chooser: chooser,
 		openFolder: mygo.Shell.OpenPath,
 		rows:       map[string]*mediaRowState{}, decoded: map[string]ui.ImageSource{},
+		decodeBytes: map[string]int64{}, decodedBudget: maxDecodedBytes,
 		ctx: ctx, cancel: cancel,
 	}
 }
@@ -92,7 +108,9 @@ func (m *MediaUI) Close() error {
 	m.cancel()
 	m.mu.Lock()
 	m.decoded = map[string]ui.ImageSource{}
+	m.decodeBytes = map[string]int64{}
 	m.decodeOrder = nil
+	m.decodedTotal = 0
 	m.mu.Unlock()
 	if m.preview != nil {
 		return m.preview.Close()
@@ -115,19 +133,32 @@ func (m *MediaUI) decodedImage(entry media.Entry) (ui.ImageSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	source, err := ui.DecodeImage(data)
-	if err != nil {
+	// 按显示所需最大边缩放解码（保留纵横比）；非位图（如 SVG）回退通用解码。
+	var source ui.ImageSource
+	if bitmap, decodeErr := ui.DecodeBitmapScaled(data, maxDecodedSide); decodeErr == nil {
+		source = bitmap
+	} else if source, err = ui.DecodeImage(data); err != nil {
 		return nil, err
 	}
+	width, height := ui.ImageSize(source)
+	bytes := int64(width) * int64(height) * 4
 	m.mu.Lock()
 	if _, ok := m.decoded[key]; !ok {
 		m.decoded[key] = source
 		m.decodeOrder = append(m.decodeOrder, key)
+		m.decodeBytes[key] = bytes
+		m.decodedTotal += bytes
 		m.decodeCount++
-		for len(m.decodeOrder) > maxDecodedImages {
+		budget := m.decodedBudget
+		if budget <= 0 {
+			budget = maxDecodedBytes
+		}
+		for len(m.decodeOrder) > maxDecodedImages || (m.decodedTotal > budget && len(m.decodeOrder) > 1) {
 			oldest := m.decodeOrder[0]
 			m.decodeOrder = m.decodeOrder[1:]
 			delete(m.decoded, oldest)
+			m.decodedTotal -= m.decodeBytes[oldest]
+			delete(m.decodeBytes, oldest)
 		}
 	}
 	m.mu.Unlock()

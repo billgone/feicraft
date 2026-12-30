@@ -474,3 +474,45 @@ func TestDownloadAvatarRejectsUnresolvableHost(t *testing.T) {
 		t.Fatal("解析失败的白名单域应被拒绝下载")
 	}
 }
+
+// 内存优化：真实头像 640×640~776×776（单张解码 1.6~2.4MB），显示仅 40 DIP
+// （2.5x DPI 约 100px）。解码时缩放到 maxAvatarSide，64 张缓存从 ~150MB
+// 降到 ~4MB。
+func TestAvatarDecodeScalesToDisplaySize(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 640, 640))
+	var buf strings.Builder
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	loader := newAvatarLoader(avatarDownloaderFunc(func(context.Context, string) ([]byte, error) {
+		return []byte(buf.String()), nil
+	}))
+	defer loader.cancel()
+	done := make(chan struct{})
+	var got ui.ImageSource
+	loader.source("acct", "https://avatar.example.test/a.png", func() {
+		loader.mu.Lock()
+		entry := loader.entries[avatarCacheKey("acct", "https://avatar.example.test/a.png")]
+		if entry != nil && entry.source != nil {
+			got = entry.source
+		}
+		loader.mu.Unlock()
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+	})
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("头像加载超时")
+	}
+	if got == nil {
+		t.Fatal("头像未解码")
+	}
+	w, h := ui.ImageSize(got)
+	if w > maxAvatarSide || h > maxAvatarSide {
+		t.Fatalf("头像应缩放到 ≤ %d，got %vx%v", maxAvatarSide, w, h)
+	}
+}

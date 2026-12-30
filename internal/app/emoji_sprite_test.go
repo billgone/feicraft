@@ -138,3 +138,21 @@ func TestEmojiPanelItemBackgroundOnlyOnHover(t *testing.T) {
 		t.Fatal("悬停后表情项未显示 HoverFill")
 	}
 }
+
+// 内存优化：emojiSpriteSource 原实现每次调用都 NewBitmap 拷贝 96×96 子图
+// （36KB）——每帧渲染每个表情都新建 Bitmap/GPU 纹理（面板 100+ 表情≈4MB/
+// 帧分配与纹理抖动）。改为按占位名缓存复用同一 ImageSource。
+func TestEmojiSpriteSourceCached(t *testing.T) {
+	names := emojiPanelNames()
+	if len(names) == 0 {
+		t.Skip("雪碧图资源不可用")
+	}
+	a := emojiSpriteSource(names[0])
+	b := emojiSpriteSource(names[0])
+	if a == nil || b == nil {
+		t.Fatal("雪碧图子图未返回")
+	}
+	if a != b {
+		t.Fatal("同一占位名应复用缓存的 ImageSource（避免每帧重新拷贝 Bitmap）")
+	}
+}

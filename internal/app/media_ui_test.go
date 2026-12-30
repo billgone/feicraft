@@ -480,3 +480,69 @@ func (p *failingFakePreview) count() int {
 	defer p.mu.Unlock()
 	return p.entries
 }
+
+// 内存优化（2026-12-30 用户报告 400MB+ 内存）：真实聊天图片 1080×1920/2858×1400
+// 全尺寸解码 2~16MB/张，32 张缓存最坏 200MB+。改为按显示所需最大边
+// （maxDecodedSide）缩放解码，并按字节预算淘汰（不再仅按张数）。
+func TestDecodedImageScalesDownAndBudgetsByBytes(t *testing.T) {
+	picture := image.NewNRGBA(image.Rect(0, 0, 2048, 1024))
+	for y := 0; y < 1024; y++ {
+		for x := 0; x < 2048; x++ {
+			picture.Set(x, y, color.NRGBA{R: uint8(x), G: uint8(y), B: 128, A: 255})
+		}
+	}
+	path := filepath.Join(t.TempDir(), "big.png")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(file, picture); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	mediaUI := NewMediaUI(newFakeMediaStore(t), nil, nil, nil)
+	source, err := mediaUI.decodedImage(media.Entry{Path: path, Size: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, h := ui.ImageSize(source)
+	if w > maxDecodedSide || h > maxDecodedSide {
+		t.Fatalf("解码图应缩放到最大边 ≤ %d，got %vx%v", maxDecodedSide, w, h)
+	}
+	if w <= 0 || h <= 0 {
+		t.Fatalf("缩放后尺寸无效: %vx%v", w, h)
+	}
+}
+
+func TestDecodedImageEvictsByByteBudget(t *testing.T) {
+	dir := t.TempDir()
+	makePNG := func(name string, side int) string {
+		img := image.NewNRGBA(image.Rect(0, 0, side, side))
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, img); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return p
+	}
+	p1, p2 := makePNG("a.png", 256), makePNG("b.png", 256)
+	mediaUI := NewMediaUI(newFakeMediaStore(t), nil, nil, nil)
+	// 每张 256×256×4 = 256KiB；预算设为 300KiB → 第二张解码后必须淘汰第一张。
+	mediaUI.decodedBudget = 300 << 10
+	if _, err := mediaUI.decodedImage(media.Entry{Path: p1, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mediaUI.decodedImage(media.Entry{Path: p2, Size: 2}); err != nil {
+		t.Fatal(err)
+	}
+	mediaUI.mu.Lock()
+	n := len(mediaUI.decoded)
+	mediaUI.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("超字节预算应淘汰最旧解码图，缓存数 = %d，want 1", n)
+	}
+}

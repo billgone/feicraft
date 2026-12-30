@@ -18,6 +18,9 @@ const (
 	maxAvatarBytes     = 2 << 20
 	maxAvatarDownloads = 4
 	maxCachedAvatars   = 64
+	// maxAvatarSide 是头像解码最大边（像素）：显示 32/40 DIP，2.5x DPI 约
+	// 80/100 物理像素，128 留足余量。
+	maxAvatarSide = 128
 )
 
 // AvatarDownloader 是头像字节下载边界；生产实现限制 HTTPS/CDN，测试可注入假实现。
@@ -98,8 +101,14 @@ func (l *avatarLoader) fetch(key, rawURL string, invalidate func()) {
 	defer func() { <-l.sem }()
 	data, err := l.downloader.DownloadAvatar(l.ctx, rawURL)
 	if err == nil {
+		// 真实头像 640×640~776×776（单张解码 1.6~2.4MB），显示仅 40 DIP
+		// （2.5x DPI 约 100px）；缩放到 maxAvatarSide 解码，64 张缓存从
+		// ~150MB 降到 ~4MB（2026-12-30 内存优化）。
 		var source ui.ImageSource
-		source, err = ui.DecodeImage(data)
+		source, err = ui.DecodeBitmapScaled(data, maxAvatarSide)
+		if err != nil {
+			source, err = ui.DecodeImage(data)
+		}
 		if err == nil {
 			l.mu.Lock()
 			entry := l.entries[key]

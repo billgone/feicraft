@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -36,6 +37,11 @@ type emojiSpriteAtlas struct {
 	image  image.Image
 	coords map[string]emojiSpriteCoord // 占位名（zh-CN，如"笑哭"）→ 裁剪区
 	keys   map[string]string           // 占位名（zh-CN）→ 官方 EMOTION key（如"泪奔"→TEARS）
+	// sources 缓存已裁剪的子图 Bitmap（按占位名）：原实现每次调用都
+	// NewBitmap 拷贝 96×96 子图（36KB），面板 100+ 表情每帧重建 ≈4MB/帧
+	// 分配 + 新 GPU 纹理抖动（2026-12-30 内存优化）。
+	srcMu   sync.Mutex
+	sources map[string]ui.ImageSource
 }
 
 // emojiAtlas 包初始化时同步加载一次雪碧图（启动时执行，非 UI 渲染帧），
@@ -136,7 +142,7 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 	if err != nil {
 		return nil
 	}
-	return &emojiSpriteAtlas{image: img, coords: coords, keys: keys}
+	return &emojiSpriteAtlas{image: img, coords: coords, keys: keys, sources: map[string]ui.ImageSource{}}
 }
 
 // emojiSpriteKeyMap 返回占位名→官方 EMOTION key 的独立副本，供控制器构造
@@ -178,12 +184,26 @@ func emojiSpriteSource(placeholder string) ui.ImageSource {
 	if !ok {
 		return nil
 	}
-	// 裁剪子图（image.Image.SubImage 支持 RGBA/NRGBA）。
+	// 裁剪子图（image.Image.SubImage 支持 RGBA/NRGBA），按占位名缓存复用。
+	emojiAtlas.srcMu.Lock()
+	if src, ok := emojiAtlas.sources[placeholder]; ok {
+		emojiAtlas.srcMu.Unlock()
+		return src
+	}
+	emojiAtlas.srcMu.Unlock()
 	type subImager interface {
 		SubImage(r image.Rectangle) image.Image
 	}
 	if si, ok := emojiAtlas.image.(subImager); ok {
-		return ui.NewBitmap(si.SubImage(image.Rect(coord.X, coord.Y, coord.X+coord.W, coord.Y+coord.H)))
+		src := ui.NewBitmap(si.SubImage(image.Rect(coord.X, coord.Y, coord.X+coord.W, coord.Y+coord.H)))
+		emojiAtlas.srcMu.Lock()
+		if existing, ok := emojiAtlas.sources[placeholder]; ok {
+			emojiAtlas.srcMu.Unlock()
+			return existing
+		}
+		emojiAtlas.sources[placeholder] = src
+		emojiAtlas.srcMu.Unlock()
+		return src
 	}
 	return nil
 }
