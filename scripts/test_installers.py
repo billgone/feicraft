@@ -1,0 +1,277 @@
+"""安装器编排、构建输入指纹、deb/DMG 与输出布局的离线测试。"""
+
+import hashlib
+import io
+import json
+import plistlib
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+import unittest
+from unittest import mock
+
+import build
+import installers
+
+
+def deb_bytes(version="1.2.3"):
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        payloads = {
+            "./control": ("Package: feicraft\nVersion: %s\nArchitecture: amd64\nMaintainer: FeiCraft\n" % version).encode(),
+            "./opt/feicraft/feicraft": b"binary",
+            "./usr/bin/feicraft": b"/opt/feicraft/feicraft",
+            "./usr/share/applications/feicraft.desktop": b"[Desktop Entry]\nType=Application\nName=FeiCraft\nExec=/usr/bin/feicraft\nIcon=feicraft\nTerminal=false\n",
+            "./usr/share/doc/feicraft/copyright": (installers.PACKAGING / "PRIVATE-NOTICE.txt").read_bytes(),
+        }
+        for size in installers.ICON_SIZES:
+            payloads[f"./usr/share/icons/hicolor/{size}x{size}/apps/feicraft.png"] = (installers.PROJECT_ROOT / "assets" / "icons" / "png" / f"feicraft-{size}.png").read_bytes()
+        for name, content in payloads.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            info.mode = 0o755 if name.endswith("/feicraft") and "/opt/" in name else 0o644
+            if name == "./usr/bin/feicraft":
+                info.type = tarfile.SYMTYPE
+                info.linkname = "/opt/feicraft/feicraft"
+                info.mode = 0o777
+                info.size = 0
+                content = b""
+            archive.addfile(info, io.BytesIO(content))
+    data = output.getvalue()
+    def member(name, payload):
+        header = (name + "/").ljust(16).encode() + str(0).ljust(12).encode() + str(0).ljust(6).encode() + str(0).ljust(6).encode() + str(0o100644).ljust(8).encode() + str(len(payload)).ljust(10).encode() + b"`\n"
+        return header + payload + (b"\n" if len(payload) % 2 else b"")
+    return b"!<arch>\n" + member("debian-binary", b"2.0\n") + member("control.tar.gz", deb_member("control.tar.gz", payloads["./control"])) + member("data.tar.gz", data)
+
+
+def deb_member(name, payload):
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        info = tarfile.TarInfo("./control")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    return output.getvalue()
+
+
+class InstallerFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def args(self, *extra):
+        return ["--bin-dir", str(self.root / "bin"), "--output-dir", str(self.root / "out"), "--tools-dir", str(self.root / "tools"), *extra]
+
+    def write_build(self, target="linux", version="1.2.3"):
+        goos, goarch = build.TARGET_MATRIX[target]
+        directory = self.root / "bin" / f"{goos}-{goarch}"
+        directory.mkdir(parents=True, exist_ok=True)
+        name = "feicraft.exe" if goos == "windows" else "feicraft"
+        artifact = directory / name
+        artifact.write_bytes(b"binary")
+        info = {"schema_version": 1, "product": "FeiCraft", "version": version, "commit": "abc", "target": {"goos": goos, "goarch": goarch}, "binary": {"path": name, "sha256": hashlib.sha256(b"binary").hexdigest()}, "build": {"command": ["go", "build"], "cgo_enabled": False}}
+        (directory / "build-info.json").write_text(json.dumps(info), encoding="utf-8")
+        return artifact, info
+
+    def test_dry_run_has_no_side_effects(self):
+        for target in ("windows", "darwin", "linux"):
+            goos, goarch = build.TARGET_MATRIX[target]
+            directory = self.root / "bin" / f"{goos}-{goarch}"
+            directory.mkdir(parents=True)
+            (directory / ("feicraft.exe" if goos == "windows" else "feicraft")).write_bytes(b"binary")
+        with mock.patch("installers.subprocess.run") as run, mock.patch("installers.package_tools.ensure_tool") as tool, mock.patch("installers.build.app_version", return_value="1.2.3"):
+            code = installers.main(self.args("--target", "all", "--dry-run"))
+        self.assertEqual(code, 0)
+        run.assert_not_called()
+        tool.assert_not_called()
+        self.assertFalse((self.root / "out").exists())
+
+    def test_skip_build_accepts_matching_info_and_rejects_mismatch(self):
+        artifact, info = self.write_build()
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.package_linux") as package, mock.patch("installers.package_tools.ensure_tool") as tool, mock.patch("installers.verify_deb"):
+            tool.return_value = Path("nfpm")
+            def fake_package(staging, version, binary, nfpm, config):
+                output = staging / installers.artifact_name("linux", "1.2.3")
+                output.write_bytes(deb_bytes())
+                return output
+            package.side_effect = fake_package
+            self.assertEqual(installers.main(self.args("--target", "linux", "--skip-build")), 0)
+        artifact.write_bytes(b"changed")
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.package_linux") as package:
+            self.assertEqual(installers.main(self.args("--target", "linux", "--skip-build")), 1)
+        package.assert_not_called()
+
+    def test_default_build_runs_before_tool_download(self):
+        events = []
+        def fake_package(staging, version, binary, nfpm, config):
+            events.append("package")
+            output = staging / installers.artifact_name("linux", "1.2.3")
+            output.write_bytes(deb_bytes())
+            return output
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.subprocess.run", side_effect=lambda *a, **k: events.append("build") or subprocess.CompletedProcess([], 0)), mock.patch("installers.validate_build_info", return_value=Path("binary")), mock.patch("installers.package_tools.ensure_tool", side_effect=lambda *a, **k: events.append("tool") or Path("nfpm")), mock.patch("installers.package_linux", side_effect=fake_package), mock.patch("installers.verify_deb"):
+            self.assertEqual(installers.main(self.args("--target", "linux")), 0)
+        self.assertEqual(events, ["build", "tool", "package"])
+
+    def test_output_refusal_and_failure_cleanup(self):
+        (self.root / "out").mkdir(parents=True)
+        (self.root / "out" / installers.artifact_name("linux", "1.2.3")).write_bytes(b"old")
+        self.write_build()
+        with mock.patch("installers.build.app_version", return_value="1.2.3"):
+            self.assertEqual(installers.main(self.args("--target", "linux", "--skip-build")), 1)
+        self.assertEqual((self.root / "out" / installers.artifact_name("linux", "1.2.3")).read_bytes(), b"old")
+
+    def test_default_dry_run_still_requires_real_inputs(self):
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.subprocess.run") as run, mock.patch("installers.package_tools.ensure_tool") as tool:
+            self.assertEqual(installers.main(self.args("--target", "linux", "--dry-run")), 1)
+        run.assert_not_called()
+        tool.assert_not_called()
+
+    def test_publish_rejects_staging_intermediate_files(self):
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / installers.artifact_name("linux", "1.2.3")).write_bytes(b"deb")
+        (staging / "linux.nfpm.yaml").write_text("config", encoding="utf-8")
+        with self.assertRaises(installers.InstallerError):
+            installers.publish(staging, self.root / "out", False)
+        self.assertFalse((self.root / "out").exists())
+
+    def test_invalid_build_info_shape_is_installer_error(self):
+        _artifact, info = self.write_build()
+        info["binary"] = "not-a-dict"
+        (self.root / "bin" / "linux-amd64" / "build-info.json").write_text(json.dumps(info), encoding="utf-8")
+        with self.assertRaises(installers.InstallerError):
+            installers.validate_build_info("linux", "1.2.3", self.root / "bin")
+
+    def test_checksums_require_one_artifact_per_target(self):
+        staging = self.root / "incomplete"
+        staging.mkdir()
+        for target in ("windows", "linux"):
+            (staging / installers.artifact_name(target, "1.2.3")).write_bytes(b"artifact")
+        with self.assertRaises(installers.InstallerError):
+            installers.write_checksums(staging, True)
+
+    def test_only_all_writes_complete_checksums(self):
+        staging = self.root / "staging"
+        staging.mkdir()
+        for target, data in (("windows", b"msi"), ("linux", b"deb"), ("darwin", b"dmg")):
+            (staging / installers.artifact_name(target, "1.2.3")).write_bytes(data)
+        installers.publish(staging, self.root / "out", all_targets=True)
+        checksums = (self.root / "out" / "SHA256SUMS.txt").read_text(encoding="utf-8")
+        self.assertNotIn(b"\r", (self.root / "out" / "SHA256SUMS.txt").read_bytes())
+        self.assertEqual(len(checksums.splitlines()), 3)
+        self.assertNotIn("SHA256SUMS", checksums)
+        single_staging = self.root / "single-staging"
+        single_staging.mkdir()
+        (single_staging / installers.artifact_name("linux", "1.2.3")).write_bytes(b"deb")
+        installers.publish(single_staging, self.root / "single", all_targets=False)
+        self.assertFalse((self.root / "single" / "SHA256SUMS.txt").exists())
+
+
+class ArtifactVerificationTests(unittest.TestCase):
+    def test_rendered_nfpm_paths_are_single_quoted_yaml_scalars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "windows.yaml"
+            binary = Path(directory) / "feicraft.exe"
+            installers.render_config("windows", "1.2.3", binary, output)
+            text = output.read_text(encoding="utf-8")
+            self.assertNotIn('""', text)
+            self.assertIn('version: "1.2.3"', text)
+            self.assertIn('preinstall: "', text)
+
+    def test_linux_config_has_no_data_deleting_maintenance_script(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "linux.yaml"
+            installers.render_config("linux", "1.2.3", Path(directory) / "feicraft", output)
+            self.assertNotIn("\nscripts:", output.read_text(encoding="utf-8"))
+
+    def test_postinstall_bat_captures_powershell_output(self):
+        script = (installers.PACKAGING / "windows" / "postinstall.bat").read_text(encoding="utf-8")
+        self.assertIn("SetShortcutAumid.ps1", script)
+        self.assertIn("postinstall.log", script)
+        self.assertIn("exit /b", script)
+
+    def test_windows_shortcuts_are_created_by_postinstall_script(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "windows.yaml"
+            installers.render_config("windows", "1.2.3", Path(directory) / "feicraft.exe", output)
+            self.assertNotIn("\n  shortcuts:", output.read_text(encoding="utf-8"))
+        postinstall = (installers.PACKAGING / "windows" / "SetShortcutAumid.ps1").read_text(encoding="utf-8-sig")
+        preremove = (installers.PACKAGING / "windows" / "StopFeiCraft.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("CreateShortcut", postinstall)
+        self.assertIn("ExtendedProperty", postinstall)
+        self.assertIn("EnumProcesses", preremove)
+        self.assertIn("QueryFullProcessImageName", preremove)
+        self.assertIn("Remove-Item", preremove)
+
+    def test_aumid_native_helper_is_public_to_powershell(self):
+        script = (installers.PACKAGING / "windows" / "SetShortcutAumid.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("public static class NativePropertyStore", script)
+
+    def test_powershell_scripts_have_utf8_bom_for_windows_powershell(self):
+        for name in ("SetShortcutAumid.ps1", "StopFeiCraft.ps1"):
+            payload = (installers.PACKAGING / "windows" / name).read_bytes()
+            self.assertTrue(payload.startswith(b"\xef\xbb\xbf"), name)
+            payload.decode("utf-8-sig")
+
+    def test_deb_standard_library_reader_and_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "x.deb"
+            path.write_bytes(deb_bytes())
+            package = installers.DebPackage(path)
+            self.assertEqual(package.control()["Version"], "1.2.3")
+            installers.verify_deb(package, "1.2.3")
+            path.write_bytes(deb_bytes("9.9.9"))
+            with self.assertRaises(installers.InstallerError):
+                installers.verify_deb(installers.DebPackage(path), "1.2.3")
+
+    def test_macos_notice_must_match_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "binary"
+            binary.write_bytes(b"binary")
+            icon = root / "icon.icns"
+            icon.write_bytes(b"icns")
+            notice = root / "notice.txt"
+            notice.write_text("PRIVATE", encoding="utf-8")
+            app = installers.assemble_macos_app(root / "app", binary, icon, notice, "1.2.3")
+            (app / "Contents" / "Resources" / "PRIVATE-NOTICE.txt").write_text("CHANGED", encoding="utf-8")
+            with self.assertRaises(installers.InstallerError):
+                installers.verify_macos_app(app, "1.2.3", notice)
+
+    def test_app_and_dmg_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source_binary = root / "source"
+            source_binary.write_bytes(b"binary")
+            source_icon = root / "icon.icns"
+            source_icon.write_bytes(b"icns")
+            source_notice = root / "notice.txt"
+            source_notice.write_text("PRIVATE", encoding="utf-8")
+            app = installers.assemble_macos_app(root / "app", source_binary, source_icon, source_notice, "1.2.3")
+            binary = app / "Contents" / "MacOS" / "feicraft"
+            binary.write_bytes(b"binary")
+            binary.chmod(0o755)
+            (app / "Contents" / "Resources" / "feicraft.icns").write_bytes(b"icns")
+            (app / "Contents" / "Resources" / "PRIVATE-NOTICE.txt").write_text("PRIVATE", encoding="utf-8")
+            installers.verify_macos_app(app, "1.2.3", source_notice)
+            info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleIconFile"], "feicraft.icns")
+            dmg = root / "x.dmg"
+            import struct
+            trailer = bytearray(512)
+            trailer[:4] = b"koly"
+            struct.pack_into(">Q", trailer, 24, 0)
+            struct.pack_into(">Q", trailer, 32, 512)
+            struct.pack_into(">Q", trailer, 216, 512)
+            struct.pack_into(">Q", trailer, 224, 0)
+            struct.pack_into(">Q", trailer, 492, 120200)
+            dmg.write_bytes(b"\0" * 512 + bytes(trailer))
+            installers.verify_dmg(dmg)
+            dmg.write_bytes(b"not a dmg")
+            with self.assertRaises(installers.InstallerError):
+                installers.verify_dmg(dmg)
+
+
+if __name__ == "__main__":
+    unittest.main()

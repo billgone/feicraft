@@ -1,7 +1,9 @@
 """跨平台构建脚本的单元测试。"""
 
 import contextlib
+import hashlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -156,7 +158,20 @@ class TargetTests(unittest.TestCase):
         self.assertEqual(build.executable_name(windows, "custom"), "custom.exe")
 
 
-class CommandTests(unittest.TestCase):
+class BuildCommandTestCase(unittest.TestCase):
+    """旧命令测试共用的假构建器。"""
+
+    def setUp(self):
+        patcher = mock.patch("build.git_commit", return_value="a" * 40)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_fake(self, command, **kwargs):
+        Path(command[command.index("-o") + 1]).write_bytes(b"binary")
+        return subprocess.CompletedProcess(command, 0)
+
+
+class CommandTests(BuildCommandTestCase):
     def test_build_command_uses_required_flags(self):
         target = build.targets_for("windows")[0]
         output = Path("out") / "windows-amd64" / "feicraft.exe"
@@ -180,9 +195,11 @@ class CommandTests(unittest.TestCase):
             ],
         )
 
+    @mock.patch("build.subprocess.check_output", return_value=b"abc123\n")
+    @mock.patch("build.app_version", return_value="1.2.3")
     @mock.patch("build.subprocess.run")
-    def test_build_targets_sets_environment_and_creates_directories(self, run):
-        run.return_value = subprocess.CompletedProcess([], 0)
+    def test_build_targets_sets_environment_and_creates_directories(self, run, version, commit):
+        run.side_effect = self.run_fake
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             with contextlib.redirect_stdout(io.StringIO()):
@@ -199,19 +216,23 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(call.args[0], build.build_command(target, artifact))
                 self.assertTrue(artifact.parent.is_dir())
 
+    @mock.patch("build.subprocess.check_output", return_value=b"abc123\n")
+    @mock.patch("build.app_version", return_value="1.2.3")
     @mock.patch("build.gen_windows_resources.ensure_default")
     @mock.patch("build.subprocess.run")
-    def test_windows_build_embeds_icon_and_version_resources(self, run, ensure_default):
-        run.return_value = subprocess.CompletedProcess([], 0)
+    def test_windows_build_embeds_icon_and_version_resources(self, run, ensure_default, version, commit):
+        run.side_effect = self.run_fake
         with tempfile.TemporaryDirectory() as directory:
             with contextlib.redirect_stdout(io.StringIO()):
                 build.build_targets("windows", Path(directory), "feicraft")
             ensure_default.assert_called_once_with()
 
+    @mock.patch("build.subprocess.check_output", return_value=b"abc123\n")
+    @mock.patch("build.app_version", return_value="1.2.3")
     @mock.patch("build.gen_windows_resources.ensure_default")
     @mock.patch("build.subprocess.run")
-    def test_non_windows_build_skips_windows_resources(self, run, ensure_default):
-        run.return_value = subprocess.CompletedProcess([], 0)
+    def test_non_windows_build_skips_windows_resources(self, run, ensure_default, version, commit):
+        run.side_effect = self.run_fake
         with tempfile.TemporaryDirectory() as directory:
             with contextlib.redirect_stdout(io.StringIO()):
                 build.build_targets("linux", Path(directory), "feicraft")
@@ -255,6 +276,71 @@ class MainTests(unittest.TestCase):
             self.assertEqual(build.main([]), 1)
 
         self.assertIn("拒绝访问", stderr.getvalue())
+
+
+class VersionTests(unittest.TestCase):
+    def test_reads_unique_go_version_and_rejects_bad_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "app.go"
+            source.write_text('package app\nconst (\n Version = "1.2.3-rc.1"\n)\n', encoding="utf-8")
+            self.assertEqual(build.app_version(source), "1.2.3-rc.1")
+            for text in ('package app\n', 'Version = "banana"\n', 'Version = "1.2"\n', 'Version = "1.2.3"\nVersion = "2.0.0"\n'):
+                source.write_text(text, encoding="utf-8")
+                with self.subTest(text=text), self.assertRaises(build.BuildError):
+                    build.app_version(source)
+            with self.assertRaises(build.BuildError):
+                build.app_version(Path(directory) / "missing.go")
+
+
+class BuildInfoTests(unittest.TestCase):
+    def run_build(self, directory, target="linux"):
+        def fake_run(command, **kwargs):
+            output = Path(command[command.index("-o") + 1])
+            output.write_bytes((output.name + ":binary").encode())
+            return subprocess.CompletedProcess(command, 0)
+
+        with mock.patch("build.subprocess.run", side_effect=fake_run), mock.patch(
+            "build.git_commit", return_value="a" * 40
+        ), mock.patch("build.app_version", return_value="1.2.3"), mock.patch(
+            "build.gen_windows_resources.ensure_default"
+        ):
+            return build.build_targets(target, Path(directory), "feicraft")
+
+    def test_each_successful_target_writes_verifiable_build_info(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for artifact in self.run_build(directory, "all"):
+                info = json.loads((artifact.parent / "build-info.json").read_text(encoding="utf-8"))
+                self.assertEqual(info["schema_version"], 1)
+                self.assertEqual(info["product"], "FeiCraft")
+                self.assertEqual(info["version"], "1.2.3")
+                self.assertEqual(info["commit"], "a" * 40)
+                self.assertEqual(info["binary"]["path"], artifact.name)
+                self.assertEqual(info["binary"]["sha256"], hashlib.sha256(artifact.read_bytes()).hexdigest())
+                goos, goarch = artifact.parent.name.split("-", 1)
+                self.assertEqual(info["target"], {"goos": goos, "goarch": goarch})
+                self.assertIs(info["build"]["cgo_enabled"], False)
+                self.assertIn("-mod=vendor", info["build"]["command"])
+
+    def test_failed_target_does_not_write_build_info(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch("build.subprocess.run", return_value=subprocess.CompletedProcess([], 3)), mock.patch(
+                "build.subprocess.check_output", return_value=b"abc\n"
+            ), mock.patch("build.app_version", return_value="1.2.3"), self.assertRaises(build.BuildError):
+                build.build_targets("linux", Path(directory), "feicraft")
+            self.assertFalse((Path(directory) / "linux-amd64" / "build-info.json").exists())
+
+    def test_missing_version_or_commit_fails_before_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch("build.subprocess.run") as run, mock.patch(
+                "build.app_version", side_effect=build.BuildError("版本缺失")
+            ), self.assertRaises(build.BuildError):
+                build.build_targets("linux", Path(directory), "feicraft")
+            run.assert_not_called()
+            with mock.patch("build.subprocess.run") as run, mock.patch(
+                "build.app_version", return_value="1.2.3"
+            ), mock.patch("build.subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "git")), self.assertRaises(build.BuildError):
+                build.build_targets("linux", Path(directory), "feicraft")
+            run.assert_not_called()
 
 
 if __name__ == "__main__":

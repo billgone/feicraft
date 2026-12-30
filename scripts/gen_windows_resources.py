@@ -24,7 +24,6 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ICO = PROJECT_ROOT / "assets" / "icons" / "windows" / "feicraft.ico"
 DEFAULT_OUTPUT = PROJECT_ROOT / "cmd" / "feicraft" / "rsrc_windows_amd64.syso"
 APP_SOURCE = PROJECT_ROOT / "internal" / "app" / "app.go"
-APP_VERSION = "0.1.0"
 APP_NAME = "FeiCraft"
 LANG_EN_US = 0x0409
 CODEPAGE_UNICODE = 0x04B0
@@ -278,13 +277,15 @@ def _section_with_data_entries_len(ordered: list[Resource]) -> int:
 
 
 def app_version(source: Path = APP_SOURCE) -> str:
-    """读取应用版本常量（internal/app/app.go 的 Version），缺失回退默认值。"""
-    try:
-        text = source.read_text(encoding="utf-8")
-    except OSError:
-        return APP_VERSION
-    match = re.search(r'(?m)^\s*Version\s*=\s*"([^"]+)"', text)
-    return match.group(1) if match else APP_VERSION
+    """严格读取唯一版本常量；缺失、重复或非法均显式报错。"""
+    text = source.read_text(encoding="utf-8")
+    matches = re.findall(r'(?m)^\s*Version\s*=\s*"([^"]+)"', text)
+    if len(matches) != 1:
+        raise ValueError(f"版本真源必须且只能声明一次 Version：{source}")
+    version = matches[0]
+    if not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+        raise ValueError(f"Version 不是合法语义化版本：{version}")
+    return version
 
 
 def ensure_default() -> Path:

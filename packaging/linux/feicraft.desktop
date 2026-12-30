@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=FeiCraft
+Exec=/usr/bin/feicraft
+Icon=feicraft
+Terminal=false
+Categories=Utility;

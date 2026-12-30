@@ -1,0 +1,26 @@
+name: feicraft
+arch: amd64
+platform: windows
+version: "@VERSION@"
+maintainer: FeiCraft
+description: FeiCraft 私有候选桌面客户端
+contents:
+  - src: "@BINARY@"
+    dst: /feicraft.exe
+  - src: "@SET_AUMID@"
+    dst: /SetShortcutAumid.ps1
+  - src: "@STOP_SCRIPT@"
+    dst: /StopFeiCraft.ps1
+  - src: "@POSTINSTALL@"
+    dst: /postinstall.bat
+  - src: "@NOTICE@"
+    dst: /PRIVATE-NOTICE.txt
+scripts:
+  preinstall: "@STOP_SCRIPT@"
+  postinstall: "@POSTINSTALL@"
+  preremove: "@STOP_SCRIPT@"
+msi:
+  product_name: FeiCraft
+  per_user: true
+  install_dir: FeiCraft
+  upgrade_code: "{1891434A-FD40-59FD-9447-163A1C418DA4}"

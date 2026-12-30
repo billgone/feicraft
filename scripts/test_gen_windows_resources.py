@@ -20,8 +20,12 @@ class WindowsResourcesTests(unittest.TestCase):
             source = Path(directory) / "app.go"
             source.write_text('const (\n\tVersion = "1.2.3"\n)\n', encoding="utf-8")
             self.assertEqual(resources.app_version(source), "1.2.3")
-            missing = resources.app_version(Path(directory) / "missing.go")
-            self.assertEqual(missing, resources.APP_VERSION)
+            missing = Path(directory) / "missing.go"
+            with self.assertRaises(OSError):
+                resources.app_version(missing)
+            missing.write_text("package app\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                resources.app_version(missing)
 
     def test_icon_resources_assign_group_id_one(self):
         resources_list = resources.icon_resources(resources.DEFAULT_ICO.read_bytes())

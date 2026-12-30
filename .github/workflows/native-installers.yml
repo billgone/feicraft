@@ -1,0 +1,207 @@
+name: 三平台原生安装器候选
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: 安装 Go
+        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 安装 Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: 运行打包脚本测试
+        run: python -I -m unittest discover -s scripts -p 'test_*.py'
+      - name: 构建三平台安装器
+        run: python -I scripts/installers.py --target all
+      - name: 复核完整校验和
+        working-directory: dist/installers
+        run: sha256sum --check SHA256SUMS.txt
+      - name: 上传安装器候选
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-installers
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            dist/installers/feicraft-*-windows-amd64.msi
+            dist/installers/feicraft_*_amd64.deb
+            dist/installers/feicraft-*-macos-arm64.dmg
+            dist/installers/SHA256SUMS.txt
+
+  windows-verify:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: 安装 Go
+        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 安装 Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: 下载安装器候选
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-installers
+          path: candidate
+      - name: Windows 安装生命周期验收
+        # nfpm/MSI 自定义动作无法可靠枚举用户进程；升级与卸载在应用关闭状态验收。
+        shell: pwsh
+        env:
+          CANDIDATE_DIR: ${{ github.workspace }}\candidate
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Get-Content -Raw internal/app/app.go
+          if ($source -notmatch 'Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+            throw '无法读取 app.go 版本'
+          }
+          $version = $Matches[1]
+          $msi = Join-Path $env:CANDIDATE_DIR "feicraft-$version-windows-amd64.msi"
+          if (-not (Test-Path $msi)) { throw "缺少安装器：$msi" }
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\FeiCraft'
+          $localData = Join-Path $env:LOCALAPPDATA 'FeiCraft'
+          $roamingData = Join-Path $env:APPDATA 'FeiCraft'
+          $localSentinel = Join-Path $localData 'e2e-preserve.txt'
+          $roamingSentinel = Join-Path $roamingData 'e2e-preserve.txt'
+          New-Item -ItemType Directory -Force -Path $localData, $roamingData | Out-Null
+          Set-Content -LiteralPath $localSentinel -Value 'local-data'
+          Set-Content -LiteralPath $roamingSentinel -Value 'roaming-data'
+          try {
+            $process = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', 'install.log') -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "首次安装失败：$($process.ExitCode)" }
+            $exe = Join-Path $installDir 'feicraft.exe'
+            if (-not (Test-Path $exe)) { throw '安装后缺少 feicraft.exe' }
+            $actual = & $exe --version
+            if ($actual -ne "FeiCraft $version") { throw "版本不一致：$actual" }
+            & $exe --smoke-test
+            if ($LASTEXITCODE -ne 0) { throw 'Windows 冒烟失败' }
+            $shortcutScript = Join-Path $installDir 'SetShortcutAumid.ps1'
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
+            if ($LASTEXITCODE -ne 0) { throw '快捷方式 AUMID 验收失败' }
+
+            $repair = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log') -Wait -PassThru
+            if ($repair.ExitCode -ne 0) { throw "修复/重装失败：$($repair.ExitCode)" }
+
+            $nextVersion = [version]$version
+            $nextText = '{0}.{1}.{2}' -f $nextVersion.Major, $nextVersion.Minor, ($nextVersion.Patch + 1)
+            $updated = Get-Content -Raw internal/app/app.go
+            $updated = $updated -replace 'Version\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"', "Version = `"$nextText`""
+            Set-Content -Encoding utf8 -LiteralPath internal/app/app.go -Value $updated
+            python -I scripts/installers.py --target windows --output-dir upgrade
+            if ($LASTEXITCODE -ne 0) { throw '升级包构建失败' }
+            $upgradeMsi = Join-Path (Get-Location) "upgrade\feicraft-$nextText-windows-amd64.msi"
+            $upgrade = Start-Process msiexec.exe -ArgumentList @('/i', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'upgrade.log') -Wait -PassThru
+            if ($upgrade.ExitCode -ne 0) { throw "升级失败：$($upgrade.ExitCode)" }
+            $upgraded = & $exe --version
+            if ($upgraded -ne "FeiCraft $nextText") { throw "升级后版本不一致：$upgraded" }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
+            if ($LASTEXITCODE -ne 0) { throw '升级后快捷方式 AUMID 验收失败' }
+
+            $remove = Start-Process msiexec.exe -ArgumentList @('/x', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'uninstall.log') -Wait -PassThru
+            if ($remove.ExitCode -ne 0) { throw "卸载失败：$($remove.ExitCode)" }
+            if (Test-Path $exe) { throw '卸载后仍保留已安装程序文件' }
+            if ((Get-Content -LiteralPath $localSentinel) -ne 'local-data') { throw '卸载删除了 LOCALAPPDATA 用户数据' }
+            if ((Get-Content -LiteralPath $roamingSentinel) -ne 'roaming-data') { throw '卸载删除了 APPDATA 用户数据' }
+          }
+          finally {
+            Remove-Item -LiteralPath @($localSentinel, $roamingSentinel) -Force -ErrorAction SilentlyContinue
+          }
+
+  linux-verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: 安装 Go
+        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: 下载安装器候选
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-installers
+          path: candidate
+      - name: Linux 安装生命周期验收
+        run: |
+          set -euo pipefail
+          source=$(grep -E 'Version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' internal/app/app.go | head -n1 | cut -d'"' -f2)
+          deb="candidate/feicraft_${source}_amd64.deb"
+          test -f "$deb"
+          data_dir="$HOME/.local/share/FeiCraft"
+          config_dir="$HOME/.config/FeiCraft"
+          mkdir -p "$data_dir" "$config_dir"
+          printf 'linux-data' > "$data_dir/e2e-preserve.txt"
+          printf 'linux-config' > "$config_dir/e2e-preserve.txt"
+          cleanup() {
+            sudo dpkg --purge feicraft >/dev/null 2>&1 || true
+            rm -f "$data_dir/e2e-preserve.txt" "$config_dir/e2e-preserve.txt"
+          }
+          trap cleanup EXIT
+          sudo dpkg -i "$deb"
+          test -x /opt/feicraft/feicraft
+          test "$(readlink -f /usr/bin/feicraft)" = /opt/feicraft/feicraft
+          test -f /usr/share/applications/feicraft.desktop
+          test "$(feicraft --version)" = "FeiCraft $source"
+          feicraft --smoke-test
+          sudo dpkg -i "$deb"
+          sudo dpkg --purge feicraft
+          test ! -e /opt/feicraft/feicraft
+          test "$(cat "$data_dir/e2e-preserve.txt")" = linux-data
+          test "$(cat "$config_dir/e2e-preserve.txt")" = linux-config
+
+  macos-verify:
+    needs: build
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: 下载安装器候选
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-installers
+          path: candidate
+      - name: macOS DMG 验收
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          source=$(grep -E 'Version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' internal/app/app.go | head -n1 | cut -d'"' -f2)
+          dmg="candidate/feicraft-${source}-macos-arm64.dmg"
+          test -f "$dmg"
+          hdiutil verify "$dmg"
+          mount_dir="$RUNNER_TEMP/feicraft-dmg"
+          mkdir -p "$mount_dir"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$dmg"
+          cleanup() {
+            hdiutil detach "$mount_dir" >/dev/null 2>&1 || true
+            rm -rf "$RUNNER_TEMP/FeiCraft.app"
+          }
+          trap cleanup EXIT
+          test -d "$mount_dir/FeiCraft.app"
+          cp -R "$mount_dir/FeiCraft.app" "$RUNNER_TEMP/FeiCraft.app"
+          exe="$RUNNER_TEMP/FeiCraft.app/Contents/MacOS/feicraft"
+          test -x "$exe"
+          test "$("$exe" --version)" = "FeiCraft $source"
+          "$exe" --smoke-test
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/FeiCraft.app/Contents/Info.plist" | grep -x 'com.qiangyt.feicraft'

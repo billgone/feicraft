@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import functools
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -199,8 +201,58 @@ def build_command(target: Target, output: Path) -> list[str]:
     ]
 
 
+def app_version(source: Path | None = None) -> str:
+    """从 Go 常量读取唯一版本；任何缺失或非法值均中止构建。"""
+    try:
+        return gen_windows_resources.app_version(source or gen_windows_resources.APP_SOURCE)
+    except (OSError, ValueError) as error:
+        raise BuildError(f"无法读取 Version 版本真源：{error}") from error
+
+
+def git_commit() -> str:
+    """读取当前提交；失败时不使用占位值。"""
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=PROJECT_ROOT, stderr=subprocess.DEVNULL
+        ).decode("ascii").strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise BuildError("无法通过 git rev-parse HEAD 获取提交号") from error
+    if not re.fullmatch(r"[0-9a-fA-F]{40,64}", commit):
+        raise BuildError("git rev-parse HEAD 返回了非法提交号")
+    return commit
+
+
+def sha256_file(path: Path) -> str:
+    """流式计算文件 SHA-256。"""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_build_info(target: Target, artifact: Path, version: str, commit: str, command: list[str]) -> Path:
+    """构建成功后原子写入可复验的输入指纹。"""
+    info = {
+        "schema_version": 1,
+        "product": "FeiCraft",
+        "version": version,
+        "commit": commit,
+        "target": {"goos": target.goos, "goarch": target.goarch},
+        "binary": {"path": artifact.name, "sha256": sha256_file(artifact)},
+        "build": {"command": command, "cgo_enabled": False},
+    }
+    destination = artifact.parent / "build-info.json"
+    temporary = destination.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(destination)
+    return destination
+
+
 def build_targets(name: str, output_dir: Path, executable: str) -> list[Path]:
     """构建选定平台，任一目标失败后立即停止。"""
+    version = app_version()
+    commit = git_commit()
     artifacts = []
     for target in targets_for(name):
         directory = output_dir / target.directory
@@ -232,6 +284,9 @@ def build_targets(name: str, output_dir: Path, executable: str) -> list[Path]:
             raise BuildError(
                 f"构建失败：{target.goos}/{target.goarch} 退出码为 {result.returncode}"
             )
+        if not artifact.is_file():
+            raise BuildError(f"构建命令成功但未生成二进制：{artifact}")
+        write_build_info(target, artifact, version, commit, command)
         artifacts.append(artifact)
         print(f"已构建 {target.goos}/{target.goarch}：{artifact}")
     return artifacts
