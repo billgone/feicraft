@@ -1,10 +1,11 @@
 package app
 
-// 迭代 023：官方表情艺术字渲染（雪碧图裁剪显示）。飞书默认表情是定制小
-// 黄脸图片（官方艺术字），用户要求全部使用官方艺术字。数据源：官方客户
-// 端本地资源（sprite-min.png 雪碧图 + sprite-meta.json 坐标 + emojiKeyTo
-// I18n.json 占位名映射）——运行时只读，不复制入仓；资源目录随版本动态
-// 探测（FeiCraft 原型阶段本机已有官方客户端）。
+// 迭代 023：官方表情艺术字渲染（紧凑图集裁剪显示）。飞书默认表情是定制
+// 小黄脸图片（官方艺术字）。原始官方资源（sprite-min.png / sprite-meta.json /
+// emojiKeyToI18n.json）不再进入 app 仓库，仅存于外层仓库根
+// assets/emoji-official/；app 内嵌的是由 scripts/gen_emoji_compact.go 生成
+// 的紧凑图集 compact-sprite.png（264 格 96×96 调色板 PNG）+ compact-meta.json
+// （占位名/官方 key/格位）。
 
 import (
 	"embed"
@@ -12,20 +13,17 @@ import (
 	"image"
 	"image/color"
 	_ "image/png"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// 官方表情资源嵌入 binary（发布独立运行，不依赖本机官方客户端）：
-// sprite-min.png 雪碧图 + sprite-meta.json 坐标 + emojiKeyToI18n.json 占位名
-// 映射。官方默认表情集是飞书公开默认表情（通用功能素材），嵌入是发布独立
-// 运行的必需——与品牌图标素材（禁止复制入仓）不同类。
+// 紧凑表情图集嵌入 binary（发布独立运行，不依赖本机官方客户端）：
+// compact-sprite.png（96×96 单元格，官方原生长边，保证 zoom 2x + 2x DPI
+// 下 24 DIP 表情不额外变糊）+ compact-meta.json。原始官方资源留在外层
+// 仓库根 assets/emoji-official/，不随 app 仓库分发。
 //
-//go:embed assets/emoji/sprite-min.png assets/emoji/sprite-meta.json assets/emoji/emojiKeyToI18n.json
+//go:embed assets/emoji/compact-sprite.png assets/emoji/compact-meta.json
 var emojiAssets embed.FS
 
 // emojiSpriteCoord 是一个表情在雪碧图中的裁剪区（源像素坐标与尺寸）。
@@ -51,90 +49,29 @@ type emojiSpriteAtlas struct {
 // 不会 UI 帧卡死。
 var emojiAtlas = loadEmojiAtlas()
 
-// findEmojiResourceDir 动态探测官方客户端表情资源目录（最新版本）。
-func findEmojiResourceDir() string {
-	base := filepath.Join(os.Getenv("LOCALAPPDATA"), "Feishu")
-	entries, err := os.ReadDir(base)
-	if err != nil {
-		return ""
-	}
-	latest := ""
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		// 版本目录形如 8.12.7（数字点分）；跳过 app/User Data 等非版本目录。
-		if name[0] < '0' || name[0] > '9' {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(base, name, "assets", "emoji", "sprite-min.png")); err == nil {
-			if name > latest {
-				latest = name
-			}
-		}
-	}
-	if latest == "" {
-		return ""
-	}
-	return filepath.Join(base, latest, "assets", "emoji")
-}
-
 // loadEmojiAtlas 加载雪碧图与占位名→裁剪区映射（官方资源只读）。
 func loadEmojiAtlas() *emojiSpriteAtlas {
-	// 占位名→key（emojiKeyToI18n.json 的 zh-CN 值即占位名，如"笑哭"→"LOL"）。
-	i18nRaw, err := emojiAssets.ReadFile("assets/emoji/emojiKeyToI18n.json")
-	if err != nil {
-		return nil
-	}
-	var i18n map[string]map[string]string
-	if err := json.Unmarshal(i18nRaw, &i18n); err != nil {
-		return nil
-	}
-	// 坐标元数据：key→{x,y,width,height}。
-	metaRaw, err := emojiAssets.ReadFile("assets/emoji/sprite-meta.json")
+	// 紧凑元数据：占位名/官方 key/格位（由 scripts/gen_emoji_compact.go 从
+	// 原始官方资源生成）。
+	metaRaw, err := emojiAssets.ReadFile("assets/emoji/compact-meta.json")
 	if err != nil {
 		return nil
 	}
 	var meta struct {
-		Coords map[string]struct {
-			X      int `json:"x"`
-			Y      int `json:"y"`
-			Width  int `json:"width"`
-			Height int `json:"height"`
-		} `json:"coords"`
+		Cell    int `json:"cell"`
+		Columns int `json:"columns"`
+		Rows    int `json:"rows"`
+		Entries []struct {
+			Name string `json:"name"`
+			Key  string `json:"key"`
+			Col  int    `json:"col"`
+			Row  int    `json:"row"`
+		} `json:"entries"`
 	}
-	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+	if err := json.Unmarshal(metaRaw, &meta); err != nil || meta.Cell <= 0 {
 		return nil
 	}
-	// key→coord 索引：coord key 形如 emoji_lol.png / emoji_ok_v2.png，匹配
-	// 规则 = 去掉 emoji_ 前缀和 .png 后缀后 == lower(key) 或以 lower(key)+"_v"
-	// 开头（OK→emoji_ok_v2.png 实证）。
-	coordByKey := map[string]emojiSpriteCoord{}
-	for coordKey, c := range meta.Coords {
-		base := strings.TrimSuffix(strings.TrimPrefix(coordKey, "emoji_"), ".png")
-		for key := range i18n {
-			lk := strings.ToLower(key)
-			if base == lk || strings.HasPrefix(base, lk+"_v") {
-				coordByKey[key] = emojiSpriteCoord{X: c.X, Y: c.Y, W: c.Width, H: c.Height}
-			}
-		}
-	}
-	// 占位名（zh-CN）→裁剪区与官方 EMOTION key。显示与发送共用同一份
-	// i18n 映射，避免 UI 选了 [泪奔] 而协议层却猜成别的 key。
-	coords := map[string]emojiSpriteCoord{}
-	keys := map[string]string{}
-	for key, names := range i18n {
-		name := names["zh-CN"]
-		if name == "" {
-			continue
-		}
-		if c, ok := coordByKey[key]; ok {
-			coords[name] = c
-			keys[name] = key
-		}
-	}
-	imgFile, err := emojiAssets.Open("assets/emoji/sprite-min.png")
+	imgFile, err := emojiAssets.Open("assets/emoji/compact-sprite.png")
 	if err != nil {
 		return nil
 	}
@@ -143,17 +80,27 @@ func loadEmojiAtlas() *emojiSpriteAtlas {
 	if err != nil {
 		return nil
 	}
-	// 预裁剪为显示所需尺寸并丢弃整张原图（2026-12-30 内存优化）：原图
-	// 1785×1728 RGBA 常驻 12.3MB，全部 266 个表情子图再占 9.8MB；按显示
-	// 24 DIP（2.5x DPI≈60px）裁剪为 ≤64px 子图后合计约 4MB。
+	coords := make(map[string]emojiSpriteCoord, len(meta.Entries))
+	keys := make(map[string]string, len(meta.Entries))
+	for _, e := range meta.Entries {
+		if e.Name == "" {
+			continue
+		}
+		coords[e.Name] = emojiSpriteCoord{X: e.Col * meta.Cell, Y: e.Row * meta.Cell, W: meta.Cell, H: meta.Cell}
+		keys[e.Name] = e.Key
+	}
+	// 预裁剪为显示所需尺寸并丢弃整张图集：264 格 96×96（官方原生长边，
+	// 保证 zoom 2x 与 2x DPI 下 24 DIP 表情不额外变糊）常驻解码内存约
+	// 9.5MB（原整张 1785×1728 原图 + 96px 子图共约 22MB）。
 	return &emojiSpriteAtlas{coords: coords, keys: keys, sources: compactEmojiSources(img, coords)}
 }
 
-// emojiCellMaxSide 是表情子图预裁剪的最大边（像素）：24 DIP 在 2.5x DPI
-// 下约 60px，64 留少量余量。
-const emojiCellMaxSide = 64
+// emojiCellMaxSide 是表情子图预裁剪的最大边（像素）：官方单元格 96×96
+// 是原生长边（24 DIP × 4x = 96，覆盖 zoom 2x + 2x DPI），预裁剪不再
+// 额外缩小以免影响整体缩放后的清晰度。
+const emojiCellMaxSide = 96
 
-// compactEmojiSources 把雪碧图坐标区按 ≤emojiCellMaxSide 均值缩小为独立
+// compactEmojiSources 把图集坐标区按 ≤emojiCellMaxSide 均值缩小为独立
 // Bitmap，原图随后可被 GC 回收。
 func compactEmojiSources(img image.Image, coords map[string]emojiSpriteCoord) map[string]ui.ImageSource {
 	sources := make(map[string]ui.ImageSource, len(coords))

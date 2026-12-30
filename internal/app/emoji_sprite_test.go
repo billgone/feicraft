@@ -2,8 +2,6 @@ package app
 
 import (
 	"image"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -32,40 +30,6 @@ func TestEmojiSpriteKeyMap(t *testing.T) {
 	}
 	if _, ok := keys["不存在的表情xyz"]; ok {
 		t.Fatal("未收录占位不应产生 EMOTION key")
-	}
-}
-
-// TestFindEmojiResourceDir 覆盖官方资源目录的版本筛选（仅测试临时目录，
-// 不读取真实官方客户端）；嵌入资源仍是运行时的唯一数据源。
-func TestFindEmojiResourceDir(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("LOCALAPPDATA", root)
-	if got := findEmojiResourceDir(); got != "" {
-		t.Fatalf("资源根目录不存在时应返回空，实际 %q", got)
-	}
-	base := filepath.Join(root, "Feishu")
-	for _, version := range []string{"8.12.7", "9.0.0"} {
-		dir := filepath.Join(base, version, "assets", "emoji")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "sprite-min.png"), []byte("probe"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// 非版本目录、缺雪碧图版本、同名普通文件均不得参与选择。
-	if err := os.MkdirAll(filepath.Join(base, "app"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(base, "9.1.0"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(base, "9.2.0"), []byte("file"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(base, "9.0.0", "assets", "emoji")
-	if got := findEmojiResourceDir(); got != want {
-		t.Fatalf("最新有效资源目录 = %q，期望 %q", got, want)
 	}
 }
 
@@ -157,10 +121,10 @@ func TestEmojiSpriteSourceCached(t *testing.T) {
 	}
 }
 
-// TestEmojiAtlasCompactNoFullSheetRetained 钉住表情图集内存上限：生产加载
-// 后不再常驻整张 1785×1728 原图（RGBA 12.3MB），而是启动时按显示所需
-// （24 DIP，2.5x DPI≈60px）预裁剪为 ≤64px 的子图，全部 266 个表情常驻
-// 解码内存由 ~22MB 降到 ~4MB。
+// TestEmojiAtlasCompactNoFullSheetRetained 钉住紧凑表情图集：生产加载后
+// 不再常驻整张原图，而是从内嵌 compact-sprite.png（96×96 单元格，官方
+// 原生长边，保证 zoom 2x + 2x DPI 下不额外变糊）预裁剪出子图；子图尺寸
+// ≤96px，全部表情常驻解码内存约 9.5MB（原整张原图 + 96px 子图约 22MB）。
 func TestEmojiAtlasCompactNoFullSheetRetained(t *testing.T) {
 	if emojiAtlas == nil {
 		t.Fatal("内嵌表情图集应已加载")
@@ -174,8 +138,8 @@ func TestEmojiAtlasCompactNoFullSheetRetained(t *testing.T) {
 			t.Fatalf("占位 %q 缺少预裁剪子图", name)
 		}
 		w, h := ui.ImageSize(src)
-		if w <= 0 || h <= 0 || w > 64 || h > 64 {
-			t.Fatalf("占位 %q 子图尺寸 %vx%v 应 ≤64px", name, w, h)
+		if w <= 0 || h <= 0 || w > 96 || h > 96 {
+			t.Fatalf("占位 %q 子图尺寸 %vx%v 应 ≤96px", name, w, h)
 		}
 	}
 }
