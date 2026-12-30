@@ -473,6 +473,36 @@ func TestCardButtonEmptyLabelAndHostNotRendered(t *testing.T) {
 	}
 }
 
+// TestCardNarrowActionsStackFillWidth 详情页 351 DIP 面板内卡片按钮纵向
+// 铺满；宽消息列表仍保持原有横向布局，避免 narrow 泄漏到主会话。
+func TestCardNarrowActionsStackFillWidth(t *testing.T) {
+	card := cardBlueView()
+	card.Actions = append(card.Actions, coremodel.CardAction{Method: "OPEN_URL", URL: "https://example.test/2", Label: "第二按钮", Mode: "default"})
+	for _, narrow := range []bool{false, true} {
+		state := messageListState{threadPlain: narrow}
+		tester := ui.NewTesterWith(func(c *ui.Context) {
+			ui.Column(c).Width(310).Children(func() { state.cardBodyWithLayout(c, cardMessage("om_narrow", card), false, narrow) })
+		}, 351, 640, ui.TesterOptions{Now: cardTestNow, Preferences: ui.Preferences{ReduceMotion: true}})
+		tester.SetDark(true)
+		tester.Frame()
+		first, ok := tester.Find("Clock out")
+		if !ok {
+			t.Fatalf("narrow=%v 缺少首按钮: %v", narrow, tester.Texts())
+		}
+		second, ok := tester.Find("第二按钮")
+		if !ok {
+			t.Fatalf("narrow=%v 缺少次按钮: %v", narrow, tester.Texts())
+		}
+		if narrow {
+			if first.W != second.W || first.W < 280 || second.Y < first.Y+first.H {
+				t.Fatalf("窄面板按钮应等宽纵向铺满: first=%+v second=%+v", first, second)
+			}
+		} else if first.Y != second.Y || second.X < first.X+first.W {
+			t.Fatalf("宽列表按钮应保持横向: first=%+v second=%+v", first, second)
+		}
+	}
+}
+
 // TestCardViewFallsBackToPlaceholderWhenCardMissing Card 投影缺失（解码失败
 // 回退/旧数据）保持 "[卡片]" 文本气泡既有行为，不渲染三段卡片。
 func TestCardViewFallsBackToPlaceholderWhenCardMissing(t *testing.T) {

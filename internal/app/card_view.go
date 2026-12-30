@@ -262,6 +262,12 @@ func cardURLHost(raw string) string {
 // 引用覆盖层锚定（与文本气泡同机制）。宽度遵循气泡宽度规则：外层内容列
 // MaxWidthPercent(84) 约束下 FillWidth。
 func (s *messageListState) cardBody(c *ui.Context, message coremodel.Message, self bool) ui.Element {
+	return s.cardBodyWithLayout(c, message, self, false)
+}
+
+// cardBodyWithLayout 按宿主布局渲染卡片；narrow 用于 351 DIP 回复详情页，
+// 按钮改为纵向 FillWidth，主消息列表始终传 false 保持官方横向样式。
+func (s *messageListState) cardBodyWithLayout(c *ui.Context, message coremodel.Message, self bool, narrow bool) ui.Element {
 	card := message.Card
 	dark := cardThemeDark(c)
 	startColor, endColor, hasBanner := cardBannerColors(card, dark)
@@ -302,10 +308,16 @@ func (s *messageListState) cardBody(c *ui.Context, message coremodel.Message, se
 			})
 		}
 		if len(card.Actions) > 0 {
-			ui.Row(c).FillWidth().Padding(float32(cardBodyToActions), cardPaddingX, float32(cardActionsToBottom), cardPaddingX).
+			var actions ui.Element
+			if narrow {
+				actions = ui.Column(c)
+			} else {
+				actions = ui.Row(c)
+			}
+			actions.FillWidth().Padding(float32(cardBodyToActions), cardPaddingX, float32(cardActionsToBottom), cardPaddingX).
 				Gap(cardButtonGap).Children(func() {
 				for _, action := range card.Actions {
-					s.cardActionButton(c, action)
+					s.cardActionButtonWithLayout(c, action, narrow)
 				}
 			})
 		}
@@ -323,6 +335,10 @@ func (s *messageListState) cardBody(c *ui.Context, message coremodel.Message, se
 // http/https 时呈禁用态（灰字），点击不开并 Error 上报（不渲染崩溃式
 // 禁用，保持可命中以便日志可见）。
 func (s *messageListState) cardActionButton(c *ui.Context, action coremodel.CardAction) {
+	s.cardActionButtonWithLayout(c, action, false)
+}
+
+func (s *messageListState) cardActionButtonWithLayout(c *ui.Context, action coremodel.CardAction, narrow bool) {
 	label := strings.TrimSpace(action.Label)
 	if label == "" {
 		// label 不在卡片数据：按 open_url 主机名显示（缺失已在解码侧经
@@ -353,6 +369,9 @@ func (s *messageListState) cardActionButton(c *ui.Context, action coremodel.Card
 	}
 	button := ui.ButtonBase(c).Height(cardButtonHeight).Shrink(0).Radius(cardButtonRadius).
 		Border(cardButtonBorder, stroke).PaddingX(cardButtonPaddingX).AlignItems(ui.Center).Label(label)
+	if narrow {
+		button.FillWidth()
+	}
 	button.Children(func() {
 		ui.Text(c, label).FontSize(FontBody).FontWeight(700).TextColor(textColor)
 	})
