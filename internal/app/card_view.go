@@ -276,6 +276,10 @@ func (s *messageListState) cardBody(c *ui.Context, message coremodel.Message, se
 				}
 			})
 		}
+		// 卡片回应 pill（2026-12-29 热修）：官方客户端将回应显示在卡片
+		// 内部底部（按钮下方、与正文同左内边距）；无回应时不渲染，卡片
+		// 高度不变。按钮行自带 12 底距，pill 顶部 8 形成官方实测间距。
+		s.reactionPillRow(c, message.ID, 8, cardPaddingX, cardActionsToBottom, cardPaddingX)
 	})
 }
 

@@ -205,6 +205,41 @@ func TestCardViewGreenCardNeutralButton(t *testing.T) {
 	}
 }
 
+// TestCardMessageRendersReactionPillsInsideCard 缺陷复现（2026-12-29 用户
+// 真机反馈）：卡片消息（假勤打卡卡）收到/发出回应后，官方客户端在卡片
+// 内部底部显示回应 pill，FeiCraft 此前仅文本气泡内嵌与图片/文件卡外部
+// 槽位渲染回应，卡片消息整类缺失。断言 pill 位于卡片容器内、按钮下方、
+// 与卡片正文同左内边距。
+func TestCardMessageRendersReactionPillsInsideCard(t *testing.T) {
+	messages := []coremodel.Message{cardMessage("om_card_reaction", cardBlueView())}
+	state := messageListState{chatID: "oc_chat", selfID: "ou_me", Now: func() time.Time { return cardTestNow },
+		reactions: map[string][]messageReaction{
+			"om_card_reaction": {{emoji: "赞", reactionType: "THUMBSUP", count: 1, names: "李四"}},
+		}}
+	tester := ui.NewTesterWith(func(c *ui.Context) { state.view(c, messages, "暂无消息") }, 660, 480,
+		ui.TesterOptions{Now: cardTestNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester.SetDark(true)
+	tester.Frame()
+	pill, ok := tester.Find("赞 李四")
+	if !ok {
+		t.Fatalf("卡片回应 pill 未渲染: %v", tester.Texts())
+	}
+	button, ok := tester.Find("Clock out")
+	if !ok {
+		t.Fatalf("卡片按钮未渲染: %v", tester.Texts())
+	}
+	banner, ok := tester.Find("卡片横幅")
+	if !ok {
+		t.Fatalf("卡片横幅未渲染: %v", tester.Texts())
+	}
+	if pill.Y < button.Y+button.H {
+		t.Fatalf("卡片回应 pill 应在按钮下方: pill=%+v button=%+v", pill, button)
+	}
+	if pill.X < banner.X || pill.X+pill.W > banner.X+banner.W {
+		t.Fatalf("卡片回应 pill 应位于卡片宽度内: pill=%+v banner=%+v", pill, banner)
+	}
+}
+
 // TestCardButtonOpensHTTPURL 点击蓝卡按钮经系统默认浏览器打开（假 URL
 // handler：headless tester 记录 OpenedURLs）。
 func TestCardButtonOpensHTTPURL(t *testing.T) {

@@ -1189,11 +1189,23 @@ func reactionPillEmojiColor(c *ui.Context, reaction messageReaction) ui.Color {
 // 气泡背景之上、自身浅色底（BgDetail，相对气泡底的浅档；官方取样待校准）、
 // 圆角。无回应时不渲染（气泡高度自然增长，虚拟列表按实测行高）。
 func (s *messageListState) reactionPillInline(c *ui.Context, messageID string) {
+	s.reactionPillRow(c, messageID, 6, 0, 0, 0)
+}
+
+// reactionPillRow 渲染消息回应 pill 行；padding 顺序同 ui.Padding
+// （top, right, bottom, left）。无回应时不渲染任何元素（不占行高）。
+// 文本气泡与卡片消息共用同一 pill 样式与雪碧图渲染；卡片在卡体内部底部
+// 调用（官方卡片截图：按钮下方、与卡片正文同左内边距，2026-12-29 热修）。
+func (s *messageListState) reactionPillRow(c *ui.Context, messageID string, padding ...float32) {
 	reactions := s.reactions[messageID]
 	if len(reactions) == 0 {
 		return
 	}
-	ui.Row(c).Gap(4).PaddingTop(6).AlignItems(ui.Center).Children(func() {
+	row := ui.Row(c).Gap(4).AlignItems(ui.Center)
+	if len(padding) > 0 {
+		row = row.Padding(padding...)
+	}
+	row.Children(func() {
 		for _, reaction := range reactions {
 			summary := reactionSummary(reaction)
 			pill := ui.Row(c).Gap(4).Padding(2, 8).Radius(12).Background(pal(c).BgDetail).AlignItems(ui.Center).

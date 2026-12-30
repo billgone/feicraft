@@ -215,6 +215,64 @@ func TestReactionPickerSelectedEmojiRendersOnCard(t *testing.T) {
 	}
 }
 
+// TestReactionPickerSelectedEmojiRendersInsideCardMessage 卡片消息全链路
+// 回归（2026-12-29 用户真机截图）：假网关推送机器人卡片，悬停卡片工具条
+// → hover 点赞 → 选择 THUMBSUP，断言本地卡片内部底部渲染回应 pill（非仅
+// 文本气泡/图片卡路径），且 pill 位于卡片横幅宽度内、按钮下方。
+func TestReactionPickerSelectedEmojiRendersInsideCardMessage(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	client.messages <- coremodel.Message{
+		ID: "om_card_pick", ChatID: "oc_a", SenderID: "ou_a", SenderName: "假勤",
+		Text: "[卡片]", CardSummary: "Clock-out Reminder", Card: cardBlueView(),
+		Position: 1, ChatType: coremodel.ChatTypeP2P, Kind: coremodel.MessageKindCard, CreatedAt: bubbleNow,
+	}
+	waitMessageListState(t, tester, a.Controller(), func(_ uimodel.State) bool {
+		for _, message := range a.Controller().ChatMessages("oc_a") {
+			if message.ID == "om_card_pick" {
+				return true
+			}
+		}
+		return false
+	})
+	bannerAnchor, ok := tester.Find("卡片横幅")
+	if !ok {
+		t.Fatalf("卡片未渲染: %v", tester.Texts())
+	}
+	tester.Move(bannerAnchor.X+bannerAnchor.W/2, bannerAnchor.Y+bannerAnchor.H/2)
+	tester.Frame()
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatalf("卡片悬停工具条未弹出: %v", tester.Texts())
+	}
+	waitReactionRefreshSettled(t, tester, a)
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	tester.Frame()
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("hover 点赞应弹出回应选择器: %v", tester.Texts())
+	}
+	name := reactionPickerTestName(t, "THUMBSUP")
+	if err := tester.Click(name); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "已添加回应 THUMBSUP")
+	})
+	tester.Frame()
+	pill, ok := tester.Find("赞 ou_me")
+	if !ok {
+		t.Fatalf("卡片回应 pill 未渲染: %v", tester.Texts())
+	}
+	banner, _ := tester.Find("卡片横幅")
+	button, _ := tester.Find("Clock out")
+	if pill.Y < button.Y+button.H {
+		t.Fatalf("卡片回应 pill 应在按钮下方: pill=%+v button=%+v", pill, button)
+	}
+	if pill.X < banner.X || pill.X+pill.W > banner.X+banner.W {
+		t.Fatalf("卡片回应 pill 应位于卡片宽度内: pill=%+v banner=%+v", pill, banner)
+	}
+}
+
 // TestReactionPickerEscapeAndOutsideClickClose 选择器 Esc/外部点击关闭
 // （复用表情面板透明背景关闭模式）。
 func TestReactionPickerEscapeAndOutsideClickClose(t *testing.T) {
