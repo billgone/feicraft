@@ -6,17 +6,18 @@ import (
 	"strings"
 	"testing"
 
-	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbim "github.com/qiangyt/FeiCraft/internal/pb/im/v1/messages"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbreactions "github.com/qiangyt/FeiCraft/internal/pb/replies"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	goproto "google.golang.org/protobuf/proto"
 )
 
-func replyMessageFixture(id, root string, position int32) *pbbasicentities.Message {
-	return &pbbasicentities.Message{Id: goproto.String(id), ChatId: goproto.String("oc_group"), Type: pbbasicentities.Message_TEXT.Enum(),
-		Content: &pbbasicentities.Content{Text: goproto.String(id)}, CreateTime: goproto.Int64(1), UpdateTime: goproto.Int64(1), UnreadCount: goproto.Int32(0), RootId: goproto.String(root), ParentId: goproto.String(root), Position: goproto.Int32(position)}
+func replyMessageFixture(id, root string, position int32) *pbentities.Message {
+	content, _ := goproto.Marshal(&pbentities.TextContent{Text: goproto.String(id)})
+	return &pbentities.Message{Id: goproto.String(id), ChatId: goproto.String("oc_group"), ChatType: pbentities.Message_GROUP.Enum(),
+		Type: pbentities.Message_TEXT.Enum(), Content: content, CreateTime: goproto.Int64(1), UpdateTime: goproto.Int64(1),
+		RootId: goproto.String(root), ParentId: goproto.String(root), Position: goproto.Int32(position)}
 }
 
 func pushMessageFixture(id, root string, position int32) *pbentities.Message {
@@ -26,38 +27,145 @@ func pushMessageFixture(id, root string, position int32) *pbentities.Message {
 }
 
 func TestGetRepliesRequestFieldsAndProjection(t *testing.T) {
+	var commands []string
 	client := reactionHTTPClient(t, func(r *http.Request, payload []byte) []byte {
-		if r.Header.Get("X-Command") != "2016" {
-			t.Fatalf("命令 = %s", r.Header.Get("X-Command"))
+		command := r.Header.Get("X-Command")
+		commands = append(commands, command)
+		switch command {
+		case "23":
+			var request pbreactions.PullRepliesReqeust
+			if err := goproto.Unmarshal(payload, &request); err != nil || request.GetRootId() != "om_root" {
+				t.Fatalf("cmd23 请求字段 = %v, %v", &request, err)
+			}
+			response, _ := goproto.Marshal(&pbreactions.PullRepliesResponse{
+				RootId: goproto.String("om_root"), ChildIds: []string{"om_reply_2", "om_reply_1"},
+			})
+			// 真机网关成功响应可不回显请求命令，status 缺席即 0。
+			return proto.MarshalPacket(proto.Packet{Command: 1, Payload: response})
+		case "8":
+			var request pbmessages.PullMessagesByIdsRequest
+			if err := goproto.Unmarshal(payload, &request); err != nil {
+				t.Fatalf("cmd8 请求解析失败: %v", err)
+			}
+			wantIDs := []string{"om_root", "om_reply_2", "om_reply_1"}
+			if len(request.GetMessageIds()) != len(wantIDs) {
+				t.Fatalf("cmd8 IDs = %v，期望 %v", request.GetMessageIds(), wantIDs)
+			}
+			for i, want := range wantIDs {
+				if request.GetMessageIds()[i] != want {
+					t.Fatalf("cmd8 IDs = %v，期望 %v", request.GetMessageIds(), wantIDs)
+				}
+			}
+			response, _ := goproto.Marshal(&pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{
+				"om_root":    replyMessageFixture("om_root", "om_root", 10),
+				"om_reply_2": replyMessageFixture("om_reply_2", "om_root", 12),
+				"om_reply_1": replyMessageFixture("om_reply_1", "om_root", 11),
+			}})
+			return proto.MarshalPacket(proto.Packet{Command: 1, Payload: response})
+		default:
+			t.Fatalf("生产 GetReplies 禁止发送命令 %s（2016 不是 HTTP 网关命令）", command)
+			return nil
 		}
-		var request pbim.GetRepliesRequest
-		if err := goproto.Unmarshal(payload, &request); err != nil || request.GetRootId() != "om_root" {
-			t.Fatalf("请求字段 = %v, %v", &request, err)
-		}
-		response, _ := goproto.Marshal(&pbim.GetRepliesResponse{
-			RootId: goproto.String("om_root"), ChildIds: []string{"om_reply"},
-			Entity: &pbbasicentities.Entity{Messages: map[string]*pbbasicentities.Message{
-				"om_root": replyMessageFixture("om_root", "om_root", 1), "om_reply": replyMessageFixture("om_reply", "om_root", 2),
-			}},
-		})
-		// 真机网关成功响应可不回显请求命令，status 缺席即 0。
-		return proto.MarshalPacket(proto.Packet{Payload: response})
 	})
 	replies, err := client.GetReplies(context.Background(), " om_root ")
-	if err != nil || len(replies) != 2 || replies[0].ID != "om_root" || replies[1].ID != "om_reply" || replies[1].RootID != "om_root" {
+	if err != nil || len(replies) != 3 || replies[0].ID != "om_root" || replies[1].ID != "om_reply_1" || replies[2].ID != "om_reply_2" || replies[1].RootID != "om_root" {
 		t.Fatalf("GetReplies = %+v, %v", replies, err)
+	}
+	if len(commands) != 2 || commands[0] != "23" || commands[1] != "8" {
+		t.Fatalf("网关命令序列 = %v，期望 [23 8]", commands)
 	}
 	if _, err := client.GetReplies(context.Background(), " "); err == nil {
 		t.Fatal("空 root 未报错")
 	}
+	if len(commands) != 2 {
+		t.Fatalf("空 root 不应发送请求: %v", commands)
+	}
 }
 
 func TestGetRepliesRejectsErrorStatus(t *testing.T) {
-	client := reactionHTTPClient(t, func(r *http.Request, payload []byte) []byte {
-		return proto.MarshalPacket(proto.Packet{Command: 2016, Status: 503, Payload: []byte("secret-response")})
-	})
-	if _, err := client.GetReplies(context.Background(), "om_root"); err == nil || strings.Contains(err.Error(), "secret-response") {
-		t.Fatalf("错误状态未安全拒绝: %v", err)
+	for _, failedCommand := range []string{"23", "8"} {
+		t.Run(failedCommand, func(t *testing.T) {
+			var commands []string
+			client := reactionHTTPClient(t, func(r *http.Request, payload []byte) []byte {
+				command := r.Header.Get("X-Command")
+				commands = append(commands, command)
+				if command == "23" && failedCommand == "23" {
+					return proto.MarshalPacket(proto.Packet{Command: 1, Status: 503, Payload: []byte("secret-response")})
+				}
+				if command == "23" {
+					response, _ := goproto.Marshal(&pbreactions.PullRepliesResponse{RootId: goproto.String("om_root")})
+					return proto.MarshalPacket(proto.Packet{Command: 1, Payload: response})
+				}
+				return proto.MarshalPacket(proto.Packet{Command: 1, Status: 503, Payload: []byte("secret-response")})
+			})
+			if _, err := client.GetReplies(context.Background(), "om_root"); err == nil || strings.Contains(err.Error(), "secret-response") {
+				t.Fatalf("错误状态未安全拒绝: %v", err)
+			}
+			want := []string{"23"}
+			if failedCommand == "8" {
+				want = append(want, "8")
+			}
+			if len(commands) != len(want) {
+				t.Fatalf("失败后继续请求/回退: %v", commands)
+			}
+		})
+	}
+}
+
+func TestGetRepliesFailsClosedOnBadResponses(t *testing.T) {
+	validRoot := func() *pbentities.Message { return replyMessageFixture("om_root", "om_root", 10) }
+	validChild := func() *pbentities.Message { return replyMessageFixture("om_reply", "om_root", 11) }
+	tests := []struct {
+		name      string
+		cmd23     *pbreactions.PullRepliesResponse
+		cmd8      *pbmessages.PullMessagesByIdsResponse
+		badPacket bool
+	}{
+		{name: "cmd23 wrong root", cmd23: &pbreactions.PullRepliesResponse{RootId: goproto.String("om_other")}},
+		{name: "cmd23 empty child", cmd23: &pbreactions.PullRepliesResponse{RootId: goproto.String("om_root"), ChildIds: []string{""}}},
+		{name: "cmd23 duplicate child", cmd23: &pbreactions.PullRepliesResponse{RootId: goproto.String("om_root"), ChildIds: []string{"om_reply", "om_reply"}}},
+		{name: "cmd23 malformed", badPacket: true},
+		{name: "cmd8 missing root", cmd8: &pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{"om_reply": validChild()}}},
+		{name: "cmd8 root entity wrong ID", cmd8: &pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{"om_root": replyMessageFixture("om_other", "om_root", 10), "om_reply": validChild()}}},
+		{name: "cmd8 root explicit wrong root", cmd8: &pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{"om_root": replyMessageFixture("om_root", "om_other", 10), "om_reply": validChild()}}},
+		{name: "cmd8 missing child", cmd8: &pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{"om_root": validRoot()}}},
+		{name: "cmd8 child entity wrong ID", cmd8: &pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{"om_root": validRoot(), "om_reply": replyMessageFixture("om_other", "om_root", 11)}}},
+		{name: "cmd8 child wrong root", cmd8: &pbmessages.PullMessagesByIdsResponse{Messages: map[string]*pbentities.Message{"om_root": validRoot(), "om_reply": replyMessageFixture("om_reply", "om_other", 11)}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var commands []string
+			client := reactionHTTPClient(t, func(r *http.Request, payload []byte) []byte {
+				command := r.Header.Get("X-Command")
+				commands = append(commands, command)
+				if command == "23" {
+					if tt.badPacket {
+						return proto.MarshalPacket(proto.Packet{Command: 1, Payload: []byte{0xff}})
+					}
+					cmd23 := tt.cmd23
+					if cmd23 == nil {
+						cmd23 = &pbreactions.PullRepliesResponse{RootId: goproto.String("om_root"), ChildIds: []string{"om_reply"}}
+					}
+					response, _ := goproto.Marshal(cmd23)
+					return proto.MarshalPacket(proto.Packet{Command: 1, Payload: response})
+				}
+				if command != "8" {
+					t.Fatalf("非法命令 %s", command)
+				}
+				response, _ := goproto.Marshal(tt.cmd8)
+				return proto.MarshalPacket(proto.Packet{Command: 1, Payload: response})
+			})
+			if _, err := client.GetReplies(context.Background(), "om_root"); err == nil {
+				t.Fatal("坏响应未 fail closed")
+			}
+			wantCommands := 2
+			if tt.badPacket || tt.cmd23 != nil {
+				wantCommands = 1
+			}
+			if len(commands) != wantCommands {
+				t.Fatalf("坏响应后的命令序列 = %v，期望 %d 个请求且无回退", commands, wantCommands)
+			}
+		})
 	}
 }
 

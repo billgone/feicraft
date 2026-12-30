@@ -10,10 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/qiangyt/FeiCraft/internal/app"
 	"github.com/qiangyt/FeiCraft/internal/model"
-	pbbasicentities "github.com/qiangyt/FeiCraft/internal/pb/basic/v1/entities"
 	pbentities "github.com/qiangyt/FeiCraft/internal/pb/entities/entities"
-	pbim "github.com/qiangyt/FeiCraft/internal/pb/im/v1/messages"
 	pbmessages "github.com/qiangyt/FeiCraft/internal/pb/messages"
+	pbreplies "github.com/qiangyt/FeiCraft/internal/pb/replies"
 	"github.com/qiangyt/FeiCraft/internal/proto"
 	uimodel "github.com/qiangyt/FeiCraft/internal/ui/model"
 	goproto "google.golang.org/protobuf/proto"
@@ -37,27 +36,19 @@ type replyThreadPutRequest struct {
 	isReplyThread bool
 }
 
-// replyThreadV1Entity 构造 cmd 2016 的 basic.v1 文本实体；根消息没有 root/parent，
-// 回复实体显式指向根消息，避免把旧 entities.Message 的字段号误套到新 schema。
-func replyThreadV1Entity(t *testing.T, id, text, rootID, parentID string, position int32) *pbbasicentities.Message {
+// replyThreadLegacyEntity 构造 cmd 8 的旧 entities.Message 文本实体。
+// 根/回复均携带 thread_id；回复显式携带 root_id/parent_id，根计数按旧 schema
+// 使用字符串 reply_count，避免把 basic.v1 的字段号与类型误套到旧实体。
+func replyThreadLegacyEntity(t *testing.T, id, text, rootID, parentID string, position int32) *pbentities.Message {
 	t.Helper()
-	message := &pbbasicentities.Message{
-		Id:          goproto.String(id),
-		ChatId:      goproto.String("oc_chat"),
-		FromId:      goproto.String("ou_peer"),
-		Type:        pbbasicentities.Message_TEXT.Enum(),
-		Content:     &pbbasicentities.Content{Text: goproto.String(text)},
-		CreateTime:  goproto.Int64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix()),
-		UpdateTime:  goproto.Int64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix()),
-		UnreadCount: goproto.Int32(0),
-		Position:    goproto.Int32(position),
-		RootId:      goproto.String(rootID),
-	}
+	message := scenarioMessageFixture(t, id, text, position)
+	message.CreateTime = goproto.Int64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix())
+	message.UpdateTime = goproto.Int64(time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC).Unix())
+	message.RootId = goproto.String(rootID)
+	message.ParentId = goproto.String(parentID)
+	message.ThreadId = goproto.String("omt_iter025_root")
 	if id == replyThreadMainID || id == replyThreadPanelID {
 		message.FromId = goproto.String("ou_self")
-	}
-	if parentID != "" {
-		message.ParentId = goproto.String(parentID)
 	}
 	return message
 }
@@ -90,13 +81,14 @@ func replyThreadAccessBounds(tester *ui.Tester, label string) (ui.Rect, bool) {
 }
 
 // TestReplyThreadFakeGatewayE2E 走真实 feishu.Client + 本地 feishumock + 生产原生视图：
-// 根消息引用发送、乐观计数、cmd2016 详情、面板独立发送、cmd6 threads 校正、
+// 根消息引用发送、乐观计数、cmd23+cmd8 详情、面板独立发送、cmd6 threads 校正、
 // 主草稿隔离，以及详情头部根+回复合并转发。全部网络与消息均止于本地假网关。
 func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	var putMu sync.Mutex
 	var puts []replyThreadPutRequest
 	var repliesRootIDs []string
+	var pulledMessageIDs [][]string
 	var mergeIDs []string
 	var mergeChatIDs []string
 	var mergeLocale string
@@ -156,28 +148,42 @@ func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 		getReplies: func(body []byte) []byte {
 			packet, err := proto.ParsePacket(body)
 			if err != nil {
-				t.Errorf("cmd 2016 请求信封解析失败: %v", err)
-				return actionTestResponse(proto.CommandGetReplies, &pbim.GetRepliesResponse{})
+				t.Errorf("cmd 23 请求信封解析失败: %v", err)
+				return actionTestResponse(proto.CommandPullThreadReplies, &pbreplies.PullRepliesResponse{})
 			}
-			var request pbim.GetRepliesRequest
+			var request pbreplies.PullRepliesReqeust
 			if err := goproto.Unmarshal(packet.Payload, &request); err != nil {
-				t.Errorf("cmd 2016 请求解析失败: %v", err)
-				return actionTestResponse(proto.CommandGetReplies, &pbim.GetRepliesResponse{})
+				t.Errorf("cmd 23 请求解析失败: %v", err)
+				return actionTestResponse(proto.CommandPullThreadReplies, &pbreplies.PullRepliesResponse{})
 			}
 			putMu.Lock()
 			repliesRootIDs = append(repliesRootIDs, request.GetRootId())
 			putMu.Unlock()
-			root := replyThreadV1Entity(t, replyThreadRootID, replyThreadRootText, "", "", 1)
-			root.ReplyCount = goproto.Int32(1)
-			response := &pbim.GetRepliesResponse{
+			return actionTestResponse(proto.CommandPullThreadReplies, &pbreplies.PullRepliesResponse{
 				RootId:   goproto.String(replyThreadRootID),
 				ChildIds: []string{replyThreadMainID},
-				Entity: &pbbasicentities.Entity{Messages: map[string]*pbbasicentities.Message{
-					replyThreadRootID: root,
-					replyThreadMainID: replyThreadV1Entity(t, replyThreadMainID, replyThreadMainText, replyThreadRootID, replyThreadRootID, 2),
-				}},
+			})
+		},
+		pullByIds: func(body []byte) []byte {
+			packet, err := proto.ParsePacket(body)
+			if err != nil {
+				t.Errorf("cmd 8 请求信封解析失败: %v", err)
+				return pullMessagesResponse(t, nil)
 			}
-			return actionTestResponse(proto.CommandGetReplies, response)
+			var request pbmessages.PullMessagesByIdsRequest
+			if err := goproto.Unmarshal(packet.Payload, &request); err != nil {
+				t.Errorf("cmd 8 请求解析失败: %v", err)
+				return pullMessagesResponse(t, nil)
+			}
+			putMu.Lock()
+			pulledMessageIDs = append(pulledMessageIDs, append([]string(nil), request.GetMessageIds()...))
+			putMu.Unlock()
+			root := replyThreadLegacyEntity(t, replyThreadRootID, replyThreadRootText, replyThreadRootID, "", 1)
+			root.ReplyCount = goproto.String("1")
+			return pullMessagesResponse(t, map[string]*pbentities.Message{
+				replyThreadRootID: root,
+				replyThreadMainID: replyThreadLegacyEntity(t, replyThreadMainID, replyThreadMainText, replyThreadRootID, replyThreadRootID, 2),
+			})
 		},
 		mergeForward: func(body []byte) []byte {
 			packet, err := proto.ParsePacket(body)
@@ -297,15 +303,23 @@ func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 		return s.ActiveThread != nil && !s.ActiveThread.Loading && s.ActiveThread.Error == "" &&
 			s.ActiveThread.RootID == replyThreadRootID && len(s.ActiveThread.Replies) == 1
 	})
-	commands := waitGatewayCommand(t, g, "2016")
-	if commands["2016"] != 1 {
-		t.Fatalf("cmd 2016 请求次数 = %d", commands["2016"])
+	commands := waitGatewayCommand(t, g, "23")
+	if commands["23"] != 1 || commands["8"] != 1 {
+		t.Fatalf("cmd 23/cmd 8 请求次数 = %d/%d", commands["23"], commands["8"])
 	}
 	putMu.Lock()
 	if !reflect.DeepEqual(repliesRootIDs, []string{replyThreadRootID}) {
 		captured := append([]string(nil), repliesRootIDs...)
 		putMu.Unlock()
-		t.Fatalf("cmd 2016 root_id = %v", captured)
+		t.Fatalf("cmd 23 root_id = %v", captured)
+	}
+	if !reflect.DeepEqual(pulledMessageIDs, [][]string{{replyThreadRootID, replyThreadMainID}}) {
+		captured := make([][]string, len(pulledMessageIDs))
+		for i := range pulledMessageIDs {
+			captured[i] = append([]string(nil), pulledMessageIDs[i]...)
+		}
+		putMu.Unlock()
+		t.Fatalf("cmd 8 message_ids = %v", captured)
 	}
 	putMu.Unlock()
 
@@ -322,7 +336,7 @@ func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 		t.Fatalf("详情页独立 composer 错误: ok=%v input=%+v", ok, input)
 	}
 	if !tester.HasText("详情页") || !tester.HasText(replyThreadMainText) {
-		t.Fatalf("详情页未显示标题与 cmd2016 回复: %v", tester.Texts())
+		t.Fatalf("详情页未显示标题与 cmd23/cmd8 回复: %v", tester.Texts())
 	}
 	if got := controller.State().Draft; got != replyThreadMainDraft {
 		t.Fatalf("打开详情破坏主草稿: %q", got)
@@ -425,7 +439,7 @@ func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 
 	// 最终网关计数只断言本场景关键命令，避免会话名/回应自动刷新等异步请求耦合。
 	commands = waitGatewayCommand(t, g, "1201")
-	if commands["5"] != 2 || commands["2016"] != 1 || commands["1201"] != 1 {
+	if commands["5"] != 2 || commands["23"] != 1 || commands["8"] != 1 || commands["1201"] != 1 {
 		t.Fatalf("回复线程关键网关命令次数错误: %v", commands)
 	}
 }

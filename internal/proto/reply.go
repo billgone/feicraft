@@ -65,8 +65,10 @@ func ParseThreadCountUpdates(payload []byte) ([]ThreadCountUpdate, error) {
 	return updates, nil
 }
 
-// ParseGetRepliesResponse 解 cmd 2016 响应，按 child_ids 取实体并稳定排序。
-// 根/子实体缺失、ID 不匹配、根不匹配或坏 Packet 均 fail closed；不回退 cmd 23。
+// ParseGetRepliesResponse 仅解渲染层 cmd 2016 静态证据，按 child_ids 取实体并稳定排序。
+// 2016 不是生产 HTTP 网关命令（真机 400 command not found）；生产回复链路使用
+// cmd 23 + cmd 8，不调用本解析器。根/子实体缺失、ID 不匹配、根不匹配或坏 Packet
+// 均 fail closed。
 func ParseGetRepliesResponse(packetBytes []byte, rootID string) ([]model.Message, error) {
 	if rootID == "" {
 		return nil, fmt.Errorf("GetReplies: root ID is required")
@@ -75,7 +77,7 @@ func ParseGetRepliesResponse(packetBytes []byte, rootID string) ([]model.Message
 	if err != nil {
 		return nil, fmt.Errorf("GetReplies: %w", err)
 	}
-	// 官方网关成功响应可不回显请求命令；状态由 gatewayProto 统一校验。
+	// 渲染层成功响应可不回显编号；状态由渲染层调用方校验，本解析器不强制命令回显。
 	var response pbim.GetRepliesResponse
 	if err := goproto.Unmarshal(packet.Payload, &response); err != nil {
 		return nil, fmt.Errorf("GetReplies: %w: %v", errWire, err)
@@ -83,7 +85,8 @@ func ParseGetRepliesResponse(packetBytes []byte, rootID string) ([]model.Message
 	return ParseGetRepliesPayload(&response, rootID)
 }
 
-// ParseGetRepliesPayload 校验已由 gatewayProto 解码的响应并投影回复。
+// ParseGetRepliesPayload 校验渲染层 cmd 2016 已解码响应并投影回复，仅供静态证据使用。
+// 生产 GetReplies 不调用本函数。
 func ParseGetRepliesPayload(response *pbim.GetRepliesResponse, rootID string) ([]model.Message, error) {
 	if rootID == "" {
 		return nil, fmt.Errorf("GetReplies: root ID is required")

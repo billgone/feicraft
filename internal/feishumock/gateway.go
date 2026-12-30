@@ -169,7 +169,7 @@ var gatewayCommands = map[int32]commandHandler{
 	cmdDeleteMessage:               (*Server).cmdDeleteMessage,
 	cmdPutChat:                     (*Server).cmdPutChat,
 	proto.CommandPullReactions:     (*Server).cmdPullReactions,
-	proto.CommandGetReplies:        (*Server).cmdGetReplies,
+	proto.CommandPullThreadReplies: (*Server).cmdPullReplies,
 	proto.CommandPutReaction:       (*Server).cmdPutReaction,
 	proto.CommandDeleteReaction:    (*Server).cmdDeleteReaction,
 	cmdPutReadMessages:             (*Server).cmdMarkRead,

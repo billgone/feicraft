@@ -182,7 +182,7 @@ func newFakeGatewayWith(t *testing.T, cfg gatewayConfig) *fakeGateway {
 		64:                          hookBytes(cfg.pullChats),
 		46:                          hookBytes(cfg.pullChatters),
 		proto.CommandPullReactions:  hookBytes(cfg.pullReactions),
-		proto.CommandGetReplies:     hookBytes(cfg.getReplies),
+		proto.CommandPullThreadReplies: hookBytes(cfg.getReplies),
 		proto.CommandPutReaction:    hookBytes(cfg.putReaction),
 		proto.CommandDeleteReaction: hookBytes(cfg.deleteReaction),
 		51:                          hookBytes(cfg.transmitMessage),

@@ -37,7 +37,11 @@ const (
 	CommandPush              = 6
 	CommandPutMessage        = 5
 	CommandPullMessagesByIds = 8
-	// CommandGetReplies 是官方 im.v1.messages.GetReplies 命令（iter-025）。
+	// CommandPullThreadReplies 是 HTTP 网关拉取线程回复 ID 的命令。
+	CommandPullThreadReplies = 23
+	// CommandGetReplies 是官方渲染层 im.v1.messages.GetReplies RPC 编号。
+	// 仅保留用于静态解析渲染层证据；生产 HTTP 网关不使用（真机返回 400
+	// command not found），生产回复链路必须使用 cmd 23 + cmd 8。
 	CommandGetReplies     = 2016
 	CommandPullChatsByIds = 64
 	// CommandPushMessageReadCount 是对端已读回执推送（iter-010，研究 §4：
