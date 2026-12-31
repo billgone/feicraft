@@ -105,6 +105,15 @@ class PushCiWorkflowTests(unittest.TestCase):
         self.assertIn("python -I -m unittest discover -s scripts -p 'test_*.py'", job)
         self.assertIn("python -I scripts/build.py --target all", job)
 
+    def test_build_installs_cjk_fonts_before_go_ui_tests(self):
+        job = self.job("build")
+        self.assertIn("apt-get install -y fonts-noto-cjk", job)
+        self.assertIn("fc-match 'Noto Sans CJK SC'", job)
+        self.assertLess(
+            job.index("apt-get install -y fonts-noto-cjk"),
+            job.index("go test -mod=vendor ./... -count=1"),
+        )
+
     def test_build_runs_python_go_checks_in_order_without_artifacts(self):
         job = self.job("build")
         steps = (

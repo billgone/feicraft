@@ -71,7 +71,15 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: 安装 headless UI 测试字体
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk
+          fc-cache -f
+          fc-match 'Noto Sans CJK SC'
       - name: 运行 Python 脚本测试
+
         run: python -I -m unittest discover -s scripts -p 'test_*.py'
       - name: 运行 Go 测试
         run: go test -mod=vendor ./... -count=1

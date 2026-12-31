@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -236,12 +237,19 @@ func TestContactApplicationsRejectInvalidCursorAndID(t *testing.T) {
 }
 
 func TestEnterpriseInvitationCommandAndPartialResults(t *testing.T) {
+	wantPlatform := pbcontactv1.InvitationPlatformType_PlatformWebOther
+	switch runtime.GOOS {
+	case "windows":
+		wantPlatform = pbcontactv1.InvitationPlatformType_PlatformWindows
+	case "darwin":
+		wantPlatform = pbcontactv1.InvitationPlatformType_PlatformMac
+	}
 	client := actionGateway(t, []actionExchange{{command: 2962, validate: func(t *testing.T, payload []byte) {
 		var request pbcontactv1.SetAdminInvitationRequest
 		if err := goproto.Unmarshal(payload, &request); err != nil {
 			t.Fatal(err)
 		}
-		if request.GetType() != pbcontactv1.SetAdminInvitationRequest_MOBILE || request.GetInvitationPlatform() != pbcontactv1.InvitationPlatformType_PlatformWindows || !reflect.DeepEqual(request.GetMobiles(), []string{"+8613800000000"}) || !reflect.DeepEqual(request.GetNames(), []string{"张三"}) {
+		if request.GetType() != pbcontactv1.SetAdminInvitationRequest_MOBILE || request.GetInvitationPlatform() != wantPlatform || !reflect.DeepEqual(request.GetMobiles(), []string{"+8613800000000"}) || !reflect.DeepEqual(request.GetNames(), []string{"张三"}) {
 			t.Fatalf("cmd 2962 请求不符: %+v", &request)
 		}
 	}}}, []actionReply{{command: 2962, message: &pbcontactv1.SetAdminInvitationResponse{Success: goproto.Bool(true), NeedApproval: goproto.Bool(true), Mobile: map[string]*pbcontactv1.InviteInfo{"+8613800000000": {StatusCode: goproto.Int32(1), StatusMessage: goproto.String("待审批")}}}}})
