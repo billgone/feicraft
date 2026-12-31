@@ -788,7 +788,7 @@ func hoverPickerGapBridge(c *ui.Context, lb, pb ui.Rect) ui.Element {
 	if lb.W <= 0 || lb.H <= 0 || pb.W <= 0 || pb.H <= 0 {
 		return ui.Element{}
 	}
-	x0, x1 := maxFloat(lb.X, pb.X), minFloat(lb.X+lb.W, pb.X+pb.W)
+	x0, x1 := minFloat(lb.X, pb.X), maxFloat(lb.X+lb.W, pb.X+pb.W)
 	if x1 <= x0 {
 		return ui.Element{}
 	}

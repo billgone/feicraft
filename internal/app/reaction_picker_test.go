@@ -369,7 +369,7 @@ func TestReactionPickerStaysOpenCrossingGap(t *testing.T) {
 	if !ok {
 		t.Fatal("表情选择器未渲染")
 	}
-	x := (maxFloat(like.Bounds.X, picker.X) + minFloat(like.Bounds.X+like.Bounds.W, picker.X+picker.W)) / 2
+	overlapX := (maxFloat(like.Bounds.X, picker.X) + minFloat(like.Bounds.X+like.Bounds.W, picker.X+picker.W)) / 2
 	var y float32
 	switch {
 	case like.Bounds.Y+like.Bounds.H <= picker.Y:
@@ -379,15 +379,27 @@ func TestReactionPickerStaysOpenCrossingGap(t *testing.T) {
 	default:
 		t.Fatalf("点赞按钮与面板没有可跨越间隙: like=%+v picker=%+v", like.Bounds, picker)
 	}
-	tester.Move(x, y)
-	tester.Frame()
-	if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
-		t.Fatalf("指针跨越点赞与面板间隙时选择器应保持: like=%+v picker=%+v", like.Bounds, picker)
+	// 分别覆盖快速直移的重叠区路径与慢速斜移的面板侧路径；间隙桥必须覆盖
+	// 二者完整横向通道，而不能只覆盖按钮与面板的矩形交集。
+	for _, x := range []float32{overlapX, picker.X + picker.W/2} {
+		tester.Move(like.Bounds.X+like.Bounds.W/2, like.Bounds.Y+like.Bounds.H/2)
+		tester.Frame()
+		tester.Move(x, y)
+		tester.Frame()
+		if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
+			t.Fatalf("指针跨越点赞与面板间隙时选择器应保持: x=%v like=%+v picker=%+v", x, like.Bounds, picker)
+		}
 	}
-	tester.Move(picker.X+picker.W/2, picker.Y+picker.H/2)
-	tester.Frame()
-	if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
-		t.Fatal("指针进入面板本体后选择器应保持")
+	startX, startY := like.Bounds.X+like.Bounds.W/2, like.Bounds.Y+like.Bounds.H/2
+	endX, endY := picker.X+picker.W/2, picker.Y+picker.H/2
+	// 慢速分帧移动：每一步都经过完整通道，任何一帧关闭都会红灯。
+	for i := 1; i <= 5; i++ {
+		ratio := float32(i) / 5
+		tester.Move(startX+(endX-startX)*ratio, startY+(endY-startY)*ratio)
+		tester.Frame()
+		if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
+			t.Fatalf("慢速移向面板时选择器应保持: step=%d like=%+v picker=%+v", i, like.Bounds, picker)
+		}
 	}
 }
 
