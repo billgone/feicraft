@@ -154,7 +154,7 @@ func (a *App) threadReplyMeta(c *ui.Context, message coremodel.Message) {
 	}
 	ui.Row(c).MarginTop(ReplyMetaTopGap).Height(16).Gap(3).Label("根消息回复计数").Children(func() {
 		ui.Icon(c, IconNavMessage).FontSize(12).TextColor(color)
-		ui.Text(c, fmt.Sprintf("%d 条回复", message.ReplyCount)).FontSize(12).FixedLineHeight(16).TextColor(color).SingleLine()
+		ui.Text(c, fmt.Sprintf("%d 条回复", message.ReplyCount)).FontSize(12).FixedLineHeight(16).Height(16).TextColor(color).SingleLine()
 	})
 }
 
@@ -166,8 +166,8 @@ func (a *App) threadMetadata(c *ui.Context, state nativeState, message coremodel
 		avatarBoxWithURL(c, a.threadList.avatars, a.threadList.selfID, sender, message.SenderAvatar, threadPanelAvatarSize, true)
 		meta := ui.Row(c).FillWidth().Height(threadPanelMetaHeight).Gap(6).AlignItems(ui.Center).Shrink(0)
 		meta.Children(func() {
-			ui.Text(c, sender).FontSize(12).FixedLineHeight(20).TextColor(pal(c).TextMuted).SingleLine().Shrink(1)
-			ui.Text(c, message.CreatedAt.Format("15:04")).FontSize(12).FixedLineHeight(20).TextColor(pal(c).TextMuted).SingleLine()
+			ui.Text(c, sender).FontSize(12).FixedLineHeight(20).Height(20).TextColor(pal(c).TextMuted).SingleLine().Shrink(1)
+			ui.Text(c, message.CreatedAt.Format("15:04")).FontSize(12).FixedLineHeight(20).Height(20).TextColor(pal(c).TextMuted).SingleLine()
 		})
 	})
 	if a.messageActions.threadHovered[message.ID] || (a.messageActions.moreOpen && a.messageActions.moreMessageID == message.ID) {

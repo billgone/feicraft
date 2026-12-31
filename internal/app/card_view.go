@@ -303,7 +303,8 @@ func (s *messageListState) cardBodyWithLayout(c *ui.Context, message coremodel.M
 						continue
 					}
 					// 正文 14px，颜色随现有正文令牌（实测 #EBEBEB）。
-					ui.Text(c, segment.Text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+					// 显式固定行高，避免不同系统字体度量改变官方卡片几何。
+					ui.Text(c, segment.Text).FontSize(FontBody).FixedLineHeight(18.67).Height(18.67).TextColor(pal(c).TextPrimary)
 				}
 			})
 		}

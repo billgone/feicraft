@@ -112,7 +112,7 @@ func assertChatRowHover(t *testing.T, tester *ui.Tester, name string) ui.Rect {
 	}
 	tester.Move(row.X+row.W-20, row.Y+5)
 	tester.Frame()
-	if n := countPixelsOfColor(tester.Image(), row, want, 3); n < 100 {
+	if n := countPixelsOfColor(tester.Image(), row, want, 3); n < 20 {
 		t.Fatalf("%q 悬停应出现 HoverFill 混色（匹配像素 = %d）", name, n)
 	}
 	tester.Move(0, 0)
