@@ -1,4 +1,4 @@
-"""push 构建与 gitleaks CI 工作流的静态契约测试。"""
+"""构建、Go 测试与 gitleaks CI 工作流的静态契约测试。"""
 
 from pathlib import Path
 import re
@@ -23,10 +23,30 @@ class PushCiWorkflowTests(unittest.TestCase):
         next_job = re.search(r"(?m)^  [A-Za-z0-9_-]+:\s*$", remainder)
         return remainder[: next_job.start()] if next_job else remainder
 
-    def test_push_and_manual_dispatch_are_enabled(self):
+    def test_push_manual_dispatch_and_reusable_call_are_enabled(self):
         text = self.text()
-        self.assertRegex(text, r"(?m)^on:\n  push:\n  workflow_dispatch:")
+        self.assertRegex(text, r"(?m)^on:\n  push:\n  workflow_dispatch:\n  workflow_call:")
         self.assertNotIn("pull_request_target:", text)
+
+    def test_reusable_call_accepts_optional_release_commit(self):
+        text = self.text()
+        self.assertRegex(
+            text,
+            r"(?ms)^  workflow_call:\n    inputs:\n      release_sha:\n        required: false\n        default: ''\n        type: string",
+        )
+
+    def test_every_checkout_pins_release_commit_without_credentials(self):
+        text = self.text()
+        checkouts = re.findall(
+            r"(?m)^      - name: 检出[^\n]+\n"
+            r"        uses: actions/checkout@[^\n]+\n"
+            r"        with:\n"
+            r"(?:          fetch-depth: 0\n)?"
+            r"          ref: \$\{\{ inputs\.release_sha \|\| github\.sha \}\}\n"
+            r"          persist-credentials: false",
+            text,
+        )
+        self.assertEqual(len(checkouts), 2)
 
     def test_top_level_permissions_are_read_only(self):
         self.assertRegex(self.text(), r"(?m)^permissions:\n  contents: read")
@@ -85,20 +105,17 @@ class PushCiWorkflowTests(unittest.TestCase):
         self.assertIn("python -I -m unittest discover -s scripts -p 'test_*.py'", job)
         self.assertIn("python -I scripts/build.py --target all", job)
 
-    def test_build_uploads_all_three_binaries_and_build_info(self):
+    def test_build_runs_python_go_checks_in_order_without_artifacts(self):
         job = self.job("build")
-        self.assertIn("actions/upload-artifact@", job)
-        self.assertIn("name: build-${{ github.sha }}", job)
-        self.assertIn("if-no-files-found: error", job)
-        self.assertIn("retention-days: 14", job)
-        for target, binary in (
-            ("windows-amd64", "feicraft.exe"),
-            ("darwin-arm64", "feicraft"),
-            ("linux-amd64", "feicraft"),
-        ):
-            with self.subTest(target=target):
-                self.assertIn(f"bin/{target}/{binary}", job)
-                self.assertIn(f"bin/{target}/build-info.json", job)
+        steps = (
+            "python -I -m unittest discover -s scripts -p 'test_*.py'",
+            "go test -mod=vendor ./... -count=1",
+            "go vet -mod=vendor ./...",
+            "python -I scripts/build.py --target all",
+        )
+        positions = [job.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("actions/upload-artifact@", job)
 
     def test_all_actions_are_pinned_to_full_commit_hashes(self):
         uses = re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", self.text())

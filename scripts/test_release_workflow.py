@@ -29,41 +29,51 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_validate_job_has_no_checkout_secret_or_third_party_action(self):
         text = self.text()
-        validate = text.split("\n  validate:\n", 1)[1].split("\n  verify:\n", 1)[0]
+        validate = text.split("\n  validate:\n", 1)[1].split("\n  build-ci:\n", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", validate)
         self.assertNotIn("actions/checkout@", validate)
         self.assertNotIn("secrets", validate)
         self.assertNotRegex(validate, r"(?m)^\s*uses:")
 
     def test_validate_requires_event_default_branch_and_strict_tag_shape(self):
-        validate = self.text().split("\n  validate:\n", 1)[1].split("\n  verify:\n", 1)[0]
+        validate = self.text().split("\n  validate:\n", 1)[1].split("\n  build-ci:\n", 1)[0]
         self.assertIn('"$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH"', validate)
         self.assertIn("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}", validate)
         self.assertIn('^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$', validate)
 
     def test_validate_resolves_annotated_then_lightweight_remote_tag(self):
-        validate = self.text().split("\n  validate:\n", 1)[1].split("\n  verify:\n", 1)[0]
+        validate = self.text().split("\n  validate:\n", 1)[1].split("\n  build-ci:\n", 1)[0]
         self.assertIn('git ls-remote "$repo" "${tag_ref}^{}"', validate)
         self.assertIn('git ls-remote "$repo" "$tag_ref"', validate)
         self.assertIn('[[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]', validate)
         self.assertIn("release_sha=", validate)
         self.assertIn("release_tag=", validate)
 
-    def test_verify_calls_reusable_workflow_without_checkout(self):
+    def test_build_ci_calls_reusable_workflow_with_locked_commit(self):
         text = self.text()
-        verify = text.split("\n  verify:\n", 1)[1].split("\n  publish:\n", 1)[0]
-        self.assertIn("needs: validate", verify)
-        self.assertIn("permissions:\n      contents: read", verify)
-        self.assertIn("uses: ./.github/workflows/native-installers.yml", verify)
-        self.assertIn("release_sha: ${{ needs.validate.outputs.release_sha }}", verify)
-        self.assertIn("release_tag: ${{ needs.validate.outputs.release_tag }}", verify)
-        self.assertNotIn("secrets: inherit", verify)
-        self.assertNotIn("actions/checkout@", verify)
+        build_ci = text.split("\n  build-ci:\n", 1)[1].split("\n  installers:\n", 1)[0]
+        self.assertIn("needs: validate", build_ci)
+        self.assertIn("permissions:\n      contents: read", build_ci)
+        self.assertIn("uses: ./.github/workflows/ci.yml", build_ci)
+        self.assertIn("release_sha: ${{ needs.validate.outputs.release_sha }}", build_ci)
+        self.assertNotIn("secrets: inherit", build_ci)
+        self.assertNotIn("actions/checkout@", build_ci)
+
+    def test_installers_wait_for_ci_and_call_reusable_workflow(self):
+        text = self.text()
+        installers = text.split("\n  installers:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("needs: build-ci", installers)
+        self.assertIn("permissions:\n      contents: read", installers)
+        self.assertIn("uses: ./.github/workflows/native-installers.yml", installers)
+        self.assertIn("release_sha: ${{ needs.validate.outputs.release_sha }}", installers)
+        self.assertIn("release_tag: ${{ needs.validate.outputs.release_tag }}", installers)
+        self.assertNotIn("secrets: inherit", installers)
+        self.assertNotIn("actions/checkout@", installers)
 
     def test_publish_is_gated_by_dry_run_environment_and_write_permission(self):
         text = self.text()
         publish = text.split("\n  publish:\n", 1)[1]
-        self.assertIn("needs: [validate, verify]", publish)
+        self.assertIn("needs: [validate, build-ci, installers]", publish)
         self.assertIn("if: ${{ inputs.dry_run == false }}", publish)
         self.assertIn("environment: release", publish)
         self.assertIn("permissions:\n      contents: write", publish)

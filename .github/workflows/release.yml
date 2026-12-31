@@ -78,8 +78,16 @@ jobs:
           printf 'release_sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
           printf 'release_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
-  verify:
+  build-ci:
     needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_sha: ${{ needs.validate.outputs.release_sha }}
+
+  installers:
+    needs: build-ci
     permissions:
       contents: read
     uses: ./.github/workflows/native-installers.yml
@@ -88,7 +96,7 @@ jobs:
       release_tag: ${{ needs.validate.outputs.release_tag }}
 
   publish:
-    needs: [validate, verify]
+    needs: [validate, build-ci, installers]
     if: ${{ inputs.dry_run == false }}
     runs-on: ubuntu-24.04
     environment: release

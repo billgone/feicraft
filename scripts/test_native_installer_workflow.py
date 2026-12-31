@@ -46,7 +46,7 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(len(checkouts), 4)
 
-    def test_build_checks_head_tag_and_version_before_tests(self):
+    def test_build_checks_head_tag_and_version_before_packaging(self):
         text = self.text()
         self.assertIn('test "$(git rev-parse HEAD)" = "$RELEASE_SHA"', text)
         self.assertIn(
@@ -55,15 +55,18 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         )
         self.assertLess(
             text.index('validate-tag --tag "$RELEASE_TAG"'),
-            text.index("go test -mod=vendor ./... -count=1"),
+            text.index("python -I scripts/installers.py --target all"),
         )
 
-    def test_go_test_and_vet_use_vendor_and_bounded_parallelism(self):
+    def test_installer_workflow_leaves_unit_checks_to_ci(self):
         text = self.text()
-        self.assertIn("GOMAXPROCS: 2", text)
-        self.assertIn("GOFLAGS: -p=1", text)
-        self.assertIn("go test -mod=vendor ./... -count=1", text)
-        self.assertIn("go vet -mod=vendor ./...", text)
+        for command in (
+            "go test -mod=vendor ./... -count=1",
+            "go vet -mod=vendor ./...",
+            "python -I -m unittest discover -s scripts -p 'test_*.py'",
+        ):
+            with self.subTest(command=command):
+                self.assertNotIn(command, text)
 
     def test_artifact_is_version_isolated_and_contains_only_four_explicit_files(self):
         text = self.text()
