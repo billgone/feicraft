@@ -111,15 +111,15 @@ func assertHoverSurface(t *testing.T, tester *ui.Tester, p palette, name string,
 	return info
 }
 
-// hoverChatRowRect 从标题文本定位固定 64px 会话行；行内右侧留白用于采样，
-// 避开头像、标题与预览文字。行几何本身也是回归断言的一部分。
+// hoverChatRowRect 从按钮无障碍边界定位固定 64px 会话行；不能从文字坐标
+// 反推行框，因为不同系统字体高度会改变文字在行内的垂直居中位置。
 func hoverChatRowRect(t *testing.T, tester *ui.Tester, name string) ui.Rect {
 	t.Helper()
-	text, ok := tester.Find(name)
+	info, ok := tester.AccessByRole(ui.RoleButton, name)
 	if !ok {
-		t.Fatalf("会话标题 %q 未渲染: %v", name, tester.Texts())
+		t.Fatalf("会话按钮 %q 未渲染: %v", name, tester.Texts())
 	}
-	return ui.Rect{X: 12, Y: text.Y - 16, W: 396, H: 64}
+	return info.Bounds
 }
 
 func assertChatRowHover(t *testing.T, tester *ui.Tester, name string) ui.Rect {

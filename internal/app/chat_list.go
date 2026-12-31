@@ -531,16 +531,14 @@ func (a *App) viewGroupRow(c *ui.Context, entry groupEntry, count int) {
 
 // viewChatRow 渲染一行会话：头像 40 + 标题/徽标/预览 + 时间/未读（需求 R4）。
 func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect func(chatID string)) {
-	row := ui.ButtonBase(c).Height(64).FillWidth().MarginY(2).Radius(RadiusRow).Shrink(0)
+	row := ui.ButtonBase(c).Height(64).FillWidth().MarginY(2).Radius(RadiusRow).Shrink(0).Label(chat.Name)
 	base := ui.Transparent
 	if chat.Active {
 		base = pal(c).BgSelected
 	}
+	applyHoverBackground(c, row, base, true)
 	row.Children(func() {
-		// hover 绑定覆盖整行的内容容器：指针落在文字/头像等子元素上时
-		// 也能命中，不能依赖外层按钮与子元素之间的空白间隙。
 		content := ui.Row(c).FillWidth().Height(64).Radius(RadiusRow)
-		applyHoverBackground(c, content, base, true)
 		content.Children(func() {
 			ui.Row(c).FillWidth().PaddingX(12).Gap(10).AlignItems(ui.Center).Children(func() {
 				avatarBox(c, chat.Name, ChatAvatarSize, true)
