@@ -1,0 +1,172 @@
+name: FeiCraft 手动发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+      dry_run:
+        required: true
+        default: true
+        type: boolean
+      prerelease:
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feicraft-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      release_sha: ${{ steps.resolve.outputs.release_sha }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+    steps:
+      - name: 要求从默认分支触发
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            printf '错误：发布必须从默认分支 %s 手动触发，当前引用为 %s\n' "$DEFAULT_BRANCH" "$GITHUB_REF" >&2
+            exit 1
+          fi
+      - name: 解析远端标签对应提交
+        id: resolve
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            printf '错误：release_tag 必须匹配 vX.Y.Z，实际为 %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          repo="https://github.com/$REPOSITORY.git"
+          tag_ref="refs/tags/$RELEASE_TAG"
+          result=$(git ls-remote "$repo" "${tag_ref}^{}")
+          expected_ref="${tag_ref}^{}"
+          if [[ -z "$result" ]]; then
+            result=$(git ls-remote "$repo" "$tag_ref")
+            expected_ref="$tag_ref"
+          fi
+          if [[ -z "$result" ]]; then
+            printf '错误：远端不存在标签 %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          mapfile -t matches <<< "$result"
+          if [[ ${#matches[@]} -ne 1 ]]; then
+            printf '错误：远端标签 %s 返回多个提交，拒绝发布\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          read -r sha resolved_ref extra <<< "${matches[0]}"
+          if [[ "$resolved_ref" != "$expected_ref" || -n "$extra" ]]; then
+            printf '错误：远端标签 %s 的返回格式非法\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '错误：远端标签 %s 未解析为完整小写提交号\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          printf 'release_sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          printf 'release_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: validate
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-installers.yml
+    with:
+      release_sha: ${{ needs.validate.outputs.release_sha }}
+      release_tag: ${{ needs.validate.outputs.release_tag }}
+
+  publish:
+    needs: [validate, verify]
+    if: ${{ inputs.dry_run == false }}
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+      RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+      PRERELEASE: ${{ inputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 检出发布提交
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.validate.outputs.release_sha }}
+          persist-credentials: false
+      - name: 复核标签版本与提交
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(python -I scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA")
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+      - name: 确认发布目录为空
+        run: |
+          set -euo pipefail
+          test ! -e release-assets
+      - name: 下载已验收产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: native-installers-${{ inputs.release_tag }}
+          path: release-assets
+      - name: 复验发布文件集合与哈希
+        run: |
+          set -euo pipefail
+          python -I scripts/github_release.py verify-assets --directory release-assets
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+      - name: 生成发布说明
+        run: |
+          set -euo pipefail
+          python -I scripts/github_release.py notes --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --output release-notes.md
+      - name: 创建或上传 Release 资产
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          ASSETS: |-
+            release-assets/feicraft-${{ steps.version.outputs.version }}-windows-amd64.msi
+            release-assets/feicraft_${{ steps.version.outputs.version }}_amd64.deb
+            release-assets/feicraft-${{ steps.version.outputs.version }}-macos-arm64.dmg
+            release-assets/SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mapfile -t assets <<< "$ASSETS"
+          error_file="$RUNNER_TEMP/release-view.err"
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>"$error_file"; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
+          else
+            status=$?
+            if ! grep -Fqi 'release not found' "$error_file"; then
+              cat "$error_file" >&2
+              printf '错误：无法确认 Release 是否存在，拒绝创建或上传\n' >&2
+              exit "$status"
+            fi
+            args=(gh release create "$RELEASE_TAG" --verify-tag --title "FeiCraft v$VERSION" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY")
+            if [[ "$PRERELEASE" == "true" ]]; then
+              args+=(--prerelease)
+            fi
+            "${args[@]}" "${assets[@]}"
+          fi
+      - name: 下载远端资产并再次复验
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          test ! -e release-assets-readback
+          mkdir release-assets-readback
+          gh release download "$RELEASE_TAG" --dir release-assets-readback --repo "$GITHUB_REPOSITORY" \
+            --pattern "feicraft-${VERSION}-windows-amd64.msi" \
+            --pattern "feicraft_${VERSION}_amd64.deb" \
+            --pattern "feicraft-${VERSION}-macos-arm64.dmg" \
+            --pattern "SHA256SUMS.txt"
+          python -I scripts/github_release.py verify-assets --directory release-assets-readback
+          (cd release-assets-readback && sha256sum --check SHA256SUMS.txt)

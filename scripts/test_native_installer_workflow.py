@@ -13,10 +13,20 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         self.assertTrue(WORKFLOW.is_file(), f"缺少工作流：{WORKFLOW}")
         return WORKFLOW.read_text(encoding="utf-8")
 
-    def test_only_manual_dispatch_is_enabled(self):
+    def test_only_manual_dispatch_and_reusable_call_are_enabled(self):
         text = self.text()
         self.assertIn("workflow_dispatch:", text)
+        self.assertIn("workflow_call:", text)
         self.assertIsNone(re.search(r"(?m)^  (push|pull_request|pull_request_target|release|schedule):", text))
+
+    def test_reusable_inputs_are_required_strings(self):
+        text = self.text()
+        for name in ("release_sha", "release_tag"):
+            with self.subTest(input=name):
+                self.assertRegex(
+                    text,
+                    rf"(?ms)^      {name}:\n        required: true\n        type: string",
+                )
 
     def test_build_and_three_native_verification_jobs_exist(self):
         text = self.text()
@@ -24,11 +34,68 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn(f"\n  {job}", text)
 
+    def test_every_checkout_pins_release_commit_and_disables_credentials(self):
+        text = self.text()
+        checkouts = re.findall(
+            r"(?m)^      - name: 检出源码\n"
+            r"        uses: actions/checkout@[^\n]+\n"
+            r"        with:\n"
+            r"          ref: \$\{\{ inputs\.release_sha \|\| github\.sha \}\}\n"
+            r"          persist-credentials: false",
+            text,
+        )
+        self.assertEqual(len(checkouts), 4)
+
+    def test_build_checks_head_tag_and_version_before_tests(self):
+        text = self.text()
+        self.assertIn('test "$(git rev-parse HEAD)" = "$RELEASE_SHA"', text)
+        self.assertIn(
+            'python -I scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA"',
+            text,
+        )
+        self.assertLess(
+            text.index('validate-tag --tag "$RELEASE_TAG"'),
+            text.index("go test -mod=vendor ./... -count=1"),
+        )
+
+    def test_go_test_and_vet_use_vendor_and_bounded_parallelism(self):
+        text = self.text()
+        self.assertIn("GOMAXPROCS: 2", text)
+        self.assertIn("GOFLAGS: -p=1", text)
+        self.assertIn("go test -mod=vendor ./... -count=1", text)
+        self.assertIn("go vet -mod=vendor ./...", text)
+
+    def test_artifact_is_version_isolated_and_contains_only_four_explicit_files(self):
+        text = self.text()
+        self.assertIn("name: native-installers-${{ inputs.release_tag || 'candidate' }}", text)
+        self.assertIn("if-no-files-found: error", text)
+        for suffix in (
+            "feicraft-${{ steps.version.outputs.version }}-windows-amd64.msi",
+            "feicraft_${{ steps.version.outputs.version }}_amd64.deb",
+            "feicraft-${{ steps.version.outputs.version }}-macos-arm64.dmg",
+            "SHA256SUMS.txt",
+        ):
+            with self.subTest(path=suffix):
+                self.assertIn(f"dist/installers/{suffix}", text)
+        self.assertNotRegex(text, r"dist/installers/[^\n]*(?:\*|\?)")
+
+    def test_native_verify_jobs_download_same_versioned_artifact(self):
+        text = self.text()
+        self.assertEqual(text.count("name: ${{ env.ARTIFACT_NAME }}"), 3)
+
+    def test_complete_build_verifies_assets_and_checksums(self):
+        text = self.text()
+        self.assertIn("python -I scripts/installers.py --target all", text)
+        self.assertIn(
+            "python -I scripts/github_release.py verify-assets --directory dist/installers", text
+        )
+        self.assertIn("sha256sum --check SHA256SUMS.txt", text)
+        self.assertLess(text.index("verify-assets --directory"), text.index("actions/upload-artifact@"))
+
     def test_artifact_round_trip_is_present(self):
         text = self.text()
         self.assertIn("actions/upload-artifact@", text)
         self.assertIn("actions/download-artifact@", text)
-        self.assertIn("if-no-files-found: error", text)
 
     def test_actions_are_pinned_to_full_commit_hashes(self):
         uses = re.findall(r"(?m)^\s*uses:\s*([^\s#]+)", self.text())
@@ -49,11 +116,6 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         self.assertNotIn("Start-Process -FilePath $exe", text)
         self.assertNotIn("feicraft login", text)
         self.assertIn("升级与卸载在应用关闭状态验收", text)
-
-    def test_complete_build_verifies_checksums(self):
-        text = self.text()
-        self.assertIn("python -I scripts/installers.py --target all", text)
-        self.assertIn("sha256sum --check SHA256SUMS.txt", text)
 
 
 if __name__ == "__main__":
