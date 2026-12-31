@@ -8,7 +8,11 @@
 
 - [迭代 001 需求](../docs/requirements/iter-001-engineering-standardization.md)
 - [迭代 001 设计](../docs/design/iter-001-engineering-standardization.md)
+- [迭代 002 需求](../docs/requirements/iter-002-client-completion.md)
+- [迭代 002 设计](../docs/design/iter-002-client-completion.md)
 - [工程规范](../docs/spec/engineering.md)
+- [存储规范](../docs/spec/storage.md)
+- [通知规范](../docs/spec/notifications.md)
 - [测试规范](../docs/spec/testing.md)
 - [飞书 Mock 专项规范](../docs/spec/feishu-mock.md)
 - [迭代 001 实施计划](../docs/plan/iter-001-engineering-standardization.md)
