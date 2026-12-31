@@ -10,6 +10,12 @@
 
 > 当前状态：首版正在准备发布。
 
+## 运行截图
+
+![FeiCraft 原生桌面运行截图（公司、人名、头像和聊天内容已脱敏）](assets/readme/feicraft-desktop-redacted.png)
+
+> 实际运行截图；公司、人名、头像、聊天正文及网络地址等敏感信息已模糊处理。
+
 ## 原生，而不是套壳浏览器
 
 - **没有 JavaScript / WebView**：不是 Electron 或 Tauri 应用，不内嵌 Chromium，也不承担浏览器运行时的额外开销。
