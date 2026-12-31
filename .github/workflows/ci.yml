@@ -65,18 +65,9 @@ jobs:
           python-version: '3.12'
       - name: 运行 Python 脚本测试
         run: python -I -m unittest discover -s scripts -p 'test_*.py'
+      - name: 运行 Go 测试
+        run: go test -mod=vendor ./... -count=1
+      - name: 运行 Go vet
+        run: go vet -mod=vendor ./...
       - name: 构建三平台二进制
         run: python -I scripts/build.py --target all
-      - name: 上传三平台二进制
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: build-${{ github.sha }}
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            bin/windows-amd64/feicraft.exe
-            bin/windows-amd64/build-info.json
-            bin/darwin-arm64/feicraft
-            bin/darwin-arm64/build-info.json
-            bin/linux-amd64/feicraft
-            bin/linux-amd64/build-info.json
