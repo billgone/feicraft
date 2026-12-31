@@ -2,7 +2,7 @@ FeiCraft 第三方组件许可通知
 
 本文件汇总随 FeiCraft 构建的第三方 Go 组件。各组件的完整许可证文本保留在仓库
 vendor/<模块路径>/ 目录下的 LICENSE 等文件中；安装器与发行包随附本通知及
-项目 LICENSE（AGPL-3.0）文件。
+项目 LICENSE（MITNC-1.0）文件。
 
 模块                                           版本                                          许可证
 github.com/dustin/go-humanize                  v1.1.0                                        MIT

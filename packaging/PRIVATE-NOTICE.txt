@@ -1,7 +1,7 @@
 FeiCraft 软件声明
 
-FeiCraft 源代码采用 GNU Affero General Public License v3.0（AGPL-3.0），
+FeiCraft 源代码采用 MIT + No Claude License（MITNC-1.0），
 完整条款见随附 LICENSE 文件及公开仓库 https://github.com/billgone/feicraft 。
 第三方组件遵循各自许可证，清单见随附 THIRD-PARTY-NOTICES.txt；完整许可证
 文本保存于仓库 vendor 目录对应位置。
-本候选构建未经代码签名或公证；使用与分发须遵守 AGPL-3.0 及第三方许可证条款。
+本候选构建未经代码签名或公证；使用与分发须遵守 MITNC-1.0 及第三方许可证条款。

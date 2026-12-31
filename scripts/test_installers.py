@@ -56,6 +56,38 @@ def deb_member(name, payload):
     return output.getvalue()
 
 
+class ProjectLicenseTests(unittest.TestCase):
+    def test_project_license_is_mit_no_claude(self):
+        text = (installers.PROJECT_ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("MIT + NO CLAUDE License (MITNC-1.0)\n"))
+        self.assertIn("SPDX-License-Identifier: LicenseRef-MITNC-1.0", text)
+        self.assertIn("2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.", text)
+        self.assertNotIn("GNU AFFERO GENERAL PUBLIC LICENSE", text)
+
+    def test_public_and_packaged_license_notices_match_mit_no_claude(self):
+        for name in ("README.md", "THIRD-PARTY-NOTICES.txt", "packaging/PRIVATE-NOTICE.txt"):
+            with self.subTest(name=name):
+                text = (installers.PROJECT_ROOT / name).read_text(encoding="utf-8")
+                self.assertIn("MITNC-1.0", text)
+                self.assertNotIn("AGPL-3.0", text)
+                self.assertNotIn("GNU Affero General Public License", text)
+
+    def test_darwin_bundle_carries_current_mit_no_claude_license(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "binary"
+            binary.write_bytes(b"binary")
+            icon = root / "icon.icns"
+            icon.write_bytes(b"icns")
+            notice = root / "notice.txt"
+            notice.write_text("PRIVATE", encoding="utf-8")
+            app = installers.assemble_macos_app(root / "app", binary, icon, notice, "1.2.3")
+            payload = (app / "Contents" / "Resources" / "LICENSE").read_bytes()
+            self.assertEqual(payload, (installers.PROJECT_ROOT / "LICENSE").read_bytes())
+            self.assertIn(b"MITNC-1.0", payload)
+            self.assertNotIn(b"GNU AFFERO GENERAL PUBLIC LICENSE", payload)
+
+
 class InstallerFlowTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
