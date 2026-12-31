@@ -16,6 +16,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 import github_release
+from test_msi_fixture import make_msi
 
 
 VERSION = "1.2.3"
@@ -35,7 +36,7 @@ class ReleaseScriptTestCase(unittest.TestCase):
         directory = self.root / "assets"
         directory.mkdir(exist_ok=True)
         payloads = {
-            f"feicraft-{VERSION}-windows-amd64.msi": b"windows\n",
+            f"feicraft-{VERSION}-windows-amd64.msi": make_msi(version=VERSION),
             f"feicraft_{VERSION}_amd64.deb": b"linux\n",
             f"feicraft-{VERSION}-macos-arm64.dmg": b"macos\n",
         }
@@ -135,6 +136,24 @@ class VerifyAssetsTests(ReleaseScriptTestCase):
         for row in rows:
             self.assertGreater(row["bytes"], 0)
             self.assertRegex(row["sha256"], r"^[0-9a-f]{64}$")
+        windows = next(row for row in rows if row["name"].endswith(".msi"))
+        self.assertEqual(windows["identity"], {
+            "ProductCode": "{35D0458E-B714-54C8-A265-3674F676B1FB}",
+            "PackageCode": "{637814E4-3600-5917-9B00-D305BFD0B19C}",
+            "UpgradeCode": "{1891434A-FD40-59FD-9447-163A1C418DA4}",
+            "ProductVersion": VERSION,
+        })
+
+    def test_invalid_msi_identity_fails_even_with_valid_checksum(self):
+        directory, _ = self.write_assets()
+        name = f"feicraft-{VERSION}-windows-amd64.msi"
+        (directory / name).write_bytes(make_msi(version=VERSION, package_code="not-a-guid"))
+        lines = []
+        for installer in github_release._asset_names(VERSION):
+            lines.append(f"{hashlib.sha256((directory / installer).read_bytes()).hexdigest()}  {installer}")
+        (directory / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        with self.assertRaisesRegex(github_release.ReleaseError, "PackageCode|MSI"):
+            github_release.verify_assets(directory, self.root)
 
     def test_missing_installer_fails(self):
         directory, _ = self.write_assets()
@@ -255,6 +274,20 @@ class NotesTests(ReleaseScriptTestCase):
         for forbidden in (str(self.root), "token=", "cookie", "2026-", "已公证"):
             self.assertNotIn(forbidden, first)
 
+    def test_notes_include_identity_audit_from_assets_directory(self):
+        directory, _ = self.write_assets()
+        notes = github_release.render_notes(f"v{VERSION}", COMMIT, self.root, directory)
+        self.assertIn("### Windows MSI 身份审计", notes)
+        self.assertIn("- ProductCode：`{35D0458E-B714-54C8-A265-3674F676B1FB}`", notes)
+        self.assertIn("- PackageCode：`{637814E4-3600-5917-9B00-D305BFD0B19C}`", notes)
+        self.assertIn("- UpgradeCode：`{1891434A-FD40-59FD-9447-163A1C418DA4}`", notes)
+        self.assertIn(f"- ProductVersion：`{VERSION}`", notes)
+        self.assertIn(f"- SHA-256：`{hashlib.sha256((directory / f'feicraft-{VERSION}-windows-amd64.msi').read_bytes()).hexdigest()}`", notes)
+        self.assertIn("### 发布产物审计", notes)
+        self.assertIn(f"feicraft_{VERSION}_amd64.deb", notes)
+        self.assertIn(f"feicraft-{VERSION}-macos-arm64.dmg", notes)
+        self.assertEqual(notes, github_release.render_notes(f"v{VERSION}", COMMIT, self.root, directory))
+
     def test_notes_reject_bad_tag_or_commit(self):
         for tag, commit in (("v9.9.9", COMMIT), (f"v{VERSION}", "A" * 40), (f"v{VERSION}", "a" * 39)):
             with self.subTest(tag=tag, commit=commit), self.assertRaises(github_release.ReleaseError):
@@ -269,6 +302,13 @@ class NotesTests(ReleaseScriptTestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(stdout, "")
         self.assertEqual(output.read_text(encoding="utf-8"), github_release.render_notes(f"v{VERSION}", COMMIT, self.root))
+        directory, _ = self.write_assets()
+        code, stdout, stderr = self.run_main(
+            "notes", "--tag", f"v{VERSION}", "--commit", COMMIT,
+            "--assets-dir", str(directory), "--output", str(output), "--repo-root", str(self.root),
+        )
+        self.assertEqual(code, 0, stderr)
+        self.assertIn("### Windows MSI 身份审计", output.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -108,6 +108,11 @@ jobs:
           $version = $Matches[1]
           $msi = Join-Path $env:CANDIDATE_DIR "feicraft-$version-windows-amd64.msi"
           if (-not (Test-Path $msi)) { throw "缺少安装器：$msi" }
+          function Read-MsiIdentity([string]$Path) {
+            $json = python -I -c "import json,sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import msi_reader; print(json.dumps(msi_reader.msi_identity(msi_reader.MsiPackage(Path(sys.argv[1])))))" $Path
+            if ($LASTEXITCODE -ne 0) { throw "无法读取 MSI 身份：$Path" }
+            return ($json | ConvertFrom-Json)
+          }
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs\FeiCraft'
           $localData = Join-Path $env:LOCALAPPDATA 'FeiCraft'
           $roamingData = Join-Path $env:APPDATA 'FeiCraft'
@@ -119,6 +124,13 @@ jobs:
           try {
             $process = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', 'install.log') -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "首次安装失败：$($process.ExitCode)" }
+            $identity = Read-MsiIdentity $msi
+            $stateJson = python -I scripts/windows_msi_state.py query --product-code $identity.ProductCode
+            if ($LASTEXITCODE -ne 0) { throw '无法查询首次安装后的产品身份' }
+            $state = $stateJson | ConvertFrom-Json
+            if ($state.status -ne 'installed' -or $state.package_code -ine $identity.PackageCode) {
+              throw '首次安装后的 PackageCode 与 MSI 不一致'
+            }
             $exe = Join-Path $installDir 'feicraft.exe'
             if (-not (Test-Path $exe)) { throw '安装后缺少 feicraft.exe' }
             $actual = & $exe --version
@@ -128,6 +140,21 @@ jobs:
             $shortcutScript = Join-Path $installDir 'SetShortcutAumid.ps1'
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
             if ($LASTEXITCODE -ne 0) { throw '快捷方式 AUMID 验收失败' }
+
+            $output = Join-Path (Get-Location) 'dist\installers'
+            New-Item -ItemType Directory -Force -Path $output | Out-Null
+            Copy-Item -Path (Join-Path $env:CANDIDATE_DIR '*') -Destination $output -Force
+            $hashBefore = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
+            python -I scripts/installers.py --target windows --output-dir $output
+            if ($LASTEXITCODE -eq 0) { throw '同版本重建未被拒绝' }
+            $hashAfter = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
+            if ($hashAfter -ne $hashBefore) { throw '同版本重建修改了已验收的 MSI A' }
+            $stateJson = python -I scripts/windows_msi_state.py query --product-code $identity.ProductCode
+            if ($LASTEXITCODE -ne 0) { throw '无法查询同版本重建拒绝后的产品身份' }
+            $state = $stateJson | ConvertFrom-Json
+            if ($state.status -ne 'installed' -or $state.package_code -ine $identity.PackageCode) {
+              throw '同版本重建拒绝后登记 PackageCode 发生变化'
+            }
 
             $repair = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log') -Wait -PassThru
             if ($repair.ExitCode -ne 0) { throw "修复/重装失败：$($repair.ExitCode)" }
@@ -140,6 +167,7 @@ jobs:
             python -I scripts/installers.py --target windows --output-dir upgrade
             if ($LASTEXITCODE -ne 0) { throw '升级包构建失败' }
             $upgradeMsi = Join-Path (Get-Location) "upgrade\feicraft-$nextText-windows-amd64.msi"
+            $upgradeIdentity = Read-MsiIdentity $upgradeMsi
             $upgrade = Start-Process msiexec.exe -ArgumentList @('/i', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'upgrade.log') -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) { throw "升级失败：$($upgrade.ExitCode)" }
             $upgraded = & $exe --version
@@ -147,8 +175,12 @@ jobs:
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
             if ($LASTEXITCODE -ne 0) { throw '升级后快捷方式 AUMID 验收失败' }
 
-            $remove = Start-Process msiexec.exe -ArgumentList @('/x', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'uninstall.log') -Wait -PassThru
+            $remove = Start-Process msiexec.exe -ArgumentList @('/x', "`"$($upgradeIdentity.ProductCode)`"", '/qn', '/norestart', '/L*v', 'uninstall.log') -Wait -PassThru
             if ($remove.ExitCode -ne 0) { throw "卸载失败：$($remove.ExitCode)" }
+            $stateJson = python -I scripts/windows_msi_state.py query --product-code $upgradeIdentity.ProductCode
+            if ($LASTEXITCODE -ne 0) { throw '无法查询卸载后的产品状态' }
+            $state = $stateJson | ConvertFrom-Json
+            if ($state.status -ne 'not-installed') { throw '卸载后产品仍处于登记状态' }
             if (Test-Path $exe) { throw '卸载后仍保留已安装程序文件' }
             if ((Get-Content -LiteralPath $localSentinel) -ne 'local-data') { throw '卸载删除了 LOCALAPPDATA 用户数据' }
             if ((Get-Content -LiteralPath $roamingSentinel) -ne 'roaming-data') { throw '卸载删除了 APPDATA 用户数据' }

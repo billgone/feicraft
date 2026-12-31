@@ -15,6 +15,7 @@ SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
 import build
+import msi_reader
 
 
 PROJECT_ROOT = SCRIPTS.parent
@@ -132,15 +133,26 @@ def verify_assets(directory: Path, repo_root: Path = PROJECT_ROOT) -> List[Dict[
             raise ReleaseError(
                 f"安装器 {name} 的 SHA-256 不匹配：清单={checksums[name]}，实测={actual_digest}"
             )
-        rows.append({"name": name, "bytes": size, "sha256": actual_digest})
+        row: Dict[str, object] = {"name": name, "bytes": size, "sha256": actual_digest}
+        if name.endswith(".msi"):
+            try:
+                identity = msi_reader.msi_identity(msi_reader.MsiPackage(path))
+            except (OSError, ValueError) as error:
+                raise ReleaseError(f"无法校验 Windows MSI 身份：{name}：{error}") from error
+            if identity["ProductVersion"] != version:
+                raise ReleaseError(f"Windows MSI ProductVersion {identity['ProductVersion']} 与版本 {version} 不一致")
+            if identity["UpgradeCode"] != "{1891434A-FD40-59FD-9447-163A1C418DA4}":
+                raise ReleaseError("Windows MSI UpgradeCode 不是固定升级码")
+            row["identity"] = identity
+        rows.append(row)
     return rows
 
 
-def render_notes(tag: str, commit: str, repo_root: Path = PROJECT_ROOT) -> str:
+def render_notes(tag: str, commit: str, repo_root: Path = PROJECT_ROOT, assets_dir: Optional[Path] = None) -> str:
     """生成固定、可重复且不含本机信息的简体中文 Release Notes。"""
     version = validate_tag(tag, repo_root)
     commit = _validate_commit(commit)
-    return f"""## FeiCraft v{version}
+    notes = f"""## FeiCraft v{version}
 
 - 版本：v{version}
 - 提交：{commit}
@@ -154,13 +166,39 @@ def render_notes(tag: str, commit: str, repo_root: Path = PROJECT_ROOT) -> str:
 ### 校验
 
 下载四个文件到同一目录后运行 `sha256sum --check SHA256SUMS.txt`，并确认三个安装器全部通过。
+"""
+    if assets_dir is not None:
+        rows = verify_assets(Path(assets_dir), repo_root)
+        windows = next(row for row in rows if row["name"].endswith(".msi"))
+        identity = windows["identity"]
+        artifact_rows = "\n".join(
+            f"| `{row['name']}` | {row['bytes']} | `{row['sha256']}` |" for row in rows
+        )
+        notes += f"""
+### Windows MSI 身份审计
 
+- ProductCode：`{identity['ProductCode']}`
+- PackageCode：`{identity['PackageCode']}`
+- UpgradeCode：`{identity['UpgradeCode']}`
+- ProductVersion：`{identity['ProductVersion']}`
+- SHA-256：`{windows['sha256']}`
+
+### 发布产物审计
+
+| 文件 | 字节数 | SHA-256 |
+|---|---:|---|
+{artifact_rows}
+
+同版本重新构建会生成新的 PackageCode；已交付或已安装的 MSI 不得被同版本换包替换。维护与卸载优先按 ProductCode 执行。
+"""
+    notes += """
 ### 重要警告
 
 - Windows 与 macOS 安装器当前未签名、未公证。
 - Windows 可能显示 SmartScreen 警告；macOS 可能被 Gatekeeper 阻止。
 - 本版本不宣称已完成签名、公证或三平台真机验收。
 """
+    return notes
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -179,6 +217,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     notes_parser.add_argument("--tag", required=True)
     notes_parser.add_argument("--commit", required=True)
     notes_parser.add_argument("--output", required=True, type=Path)
+    notes_parser.add_argument("--assets-dir", type=Path, help="从待发布 MSI 生成身份审计段")
 
     for subparser in (tag_parser, assets_parser, notes_parser):
         subparser.add_argument("--repo-root", type=Path, default=PROJECT_ROOT, help="app 仓库根目录")
@@ -195,9 +234,16 @@ def main(argv=None) -> int:
         elif args.command == "verify-assets":
             rows = verify_assets(args.directory, args.repo_root)
             for row in rows:
-                print(f"{row['name']}  bytes={row['bytes']}  sha256={row['sha256']}")
+                identity = row.get("identity")
+                suffix = ""
+                if identity:
+                    suffix = (
+                        f"  product={identity['ProductCode']}  package={identity['PackageCode']}"
+                        f"  upgrade={identity['UpgradeCode']}"
+                    )
+                print(f"{row['name']}  bytes={row['bytes']}  sha256={row['sha256']}{suffix}")
         else:
-            notes = render_notes(args.tag, args.commit, args.repo_root)
+            notes = render_notes(args.tag, args.commit, args.repo_root, args.assets_dir)
             with open(args.output, "w", encoding="utf-8", newline="\n") as stream:
                 stream.write(notes)
     except (ReleaseError, OSError) as error:

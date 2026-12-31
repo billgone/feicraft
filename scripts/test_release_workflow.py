@@ -62,7 +62,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_installers_wait_for_ci_and_call_reusable_workflow(self):
         text = self.text()
         installers = text.split("\n  installers:\n", 1)[1].split("\n  publish:\n", 1)[0]
-        self.assertIn("needs: build-ci", installers)
+        self.assertIn("needs: [validate, build-ci]", installers)
         self.assertIn("permissions:\n      contents: read", installers)
         self.assertIn("uses: ./.github/workflows/native-installers.yml", installers)
         self.assertIn("release_sha: ${{ needs.validate.outputs.release_sha }}", installers)
@@ -90,6 +90,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertIn("verify-assets --directory release-assets", publish)
         self.assertIn("sha256sum --check SHA256SUMS.txt", publish)
+        self.assertIn('notes --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --assets-dir release-assets', publish)
         asset_block = re.search(r"(?m)^          ASSETS: \|-\n((?:            [^\n]+\n){4})", publish)
         self.assertIsNotNone(asset_block)
         assets = [line.strip() for line in asset_block.group(1).strip().splitlines()]

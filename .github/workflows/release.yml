@@ -87,7 +87,7 @@ jobs:
       release_sha: ${{ needs.validate.outputs.release_sha }}
 
   installers:
-    needs: build-ci
+    needs: [validate, build-ci]
     permissions:
       contents: read
     uses: ./.github/workflows/native-installers.yml
@@ -136,7 +136,7 @@ jobs:
       - name: 生成发布说明
         run: |
           set -euo pipefail
-          python -I scripts/github_release.py notes --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --output release-notes.md
+          python -I scripts/github_release.py notes --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --assets-dir release-assets --output release-notes.md
       - name: 创建或上传 Release 资产
         env:
           VERSION: ${{ steps.version.outputs.version }}

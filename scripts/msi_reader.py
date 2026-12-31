@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import struct
 from pathlib import Path
 
@@ -14,6 +15,7 @@ DIFSECT = 0xFFFFFFFC
 MAX_REGULAR = 0xFFFFFFFA
 NAME_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
 TABLE_NAME_PREFIX = 0x4840
+GUID_PATTERN = re.compile(r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
 
 
 def decode_stream_name(encoded: str) -> str:
@@ -335,12 +337,18 @@ class MsiPackage:
         values = {}
         for index in range(count):
             property_id, value_offset = struct.unpack_from("<II", section, 8 + 8 * index)
-            if value_offset + 8 > declared_size:
+            if value_offset + 4 > declared_size:
                 raise MsiError("SummaryInformation 属性偏移越界")
             kind = _u32(section, value_offset)
-            if kind == 3:
+            if kind == 2:
+                values[property_id] = struct.unpack_from("<h", section, value_offset + 4)[0]
+            elif kind == 3:
+                if value_offset + 8 > declared_size:
+                    raise MsiError("SummaryInformation 整数属性被截断")
                 values[property_id] = _u32(section, value_offset + 4)
             elif kind == 30:
+                if value_offset + 8 > declared_size:
+                    raise MsiError("SummaryInformation 字符串头被截断")
                 length = _u32(section, value_offset + 4)
                 start = value_offset + 8
                 if start + length > declared_size:
@@ -354,9 +362,37 @@ class MsiPackage:
         codepage = values.get(1, 1200)
         codec = "ascii" if codepage == 0 else "utf-8" if codepage == 65001 else "utf-16-le" if codepage == 1200 else f"cp{codepage}"
         try:
-            return value.decode(codec).rstrip("\0")
+            if codec == "utf-16-le":
+                end = next((index for index in range(0, len(value) - 1, 2) if value[index:index + 2] == b"\x00\x00"), len(value))
+                value = value[:end]
+            else:
+                value = value.split(b"\x00", 1)[0]
+            return value.decode(codec)
         except (UnicodeDecodeError, LookupError) as error:
             raise MsiError(f"SummaryInformation 代码页 {codepage} 解码失败") from error
+
+    def msi_identity(self):
+        """返回规范化 MSI 身份；GUID 必须保留花括号并统一大写。"""
+        properties = self.properties()
+        package_code = self.summary_property("RevisionNumber")
+        summary_version = self.summary_property("ProductVersion")
+        identity = {
+            "ProductCode": properties.get("ProductCode"),
+            "PackageCode": package_code,
+            "UpgradeCode": properties.get("UpgradeCode"),
+            "ProductVersion": properties.get("ProductVersion"),
+        }
+        for name in ("ProductCode", "PackageCode", "UpgradeCode"):
+            value = identity[name]
+            if not isinstance(value, str) or GUID_PATTERN.fullmatch(value) is None:
+                raise MsiError(f"MSI {name} 缺失或 GUID 格式非法：{value!r}")
+            identity[name] = value.upper()
+        version = identity["ProductVersion"]
+        if not isinstance(version, str) or re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) is None:
+            raise MsiError(f"MSI ProductVersion 缺失或格式非法：{version!r}")
+        if isinstance(summary_version, str) and summary_version != version:
+            raise MsiError("MSI Property 与 SummaryInformation 的 ProductVersion 不一致")
+        return identity
 
     def properties(self):
         return {row["Property"]: row["Value"] for row in self.table("Property")}
@@ -412,6 +448,11 @@ class MsiPackage:
             self._tables = None
 
 
+def msi_identity(package: MsiPackage) -> dict:
+    """读取并校验一个 MSI 的包身份。"""
+    return package.msi_identity()
+
+
 def patch_windows_user_context(path: Path) -> None:
     """原位修补 MSI 维护动作权限上下文，不改变表流长度。"""
     package = MsiPackage(path)
@@ -421,11 +462,12 @@ def patch_windows_user_context(path: Path) -> None:
 
 def verify_windows_package(package: MsiPackage, version: str) -> None:
     """核对 per-user、升级码、版本、文件、快捷方式和维护动作。"""
-    properties = package.properties()
-    if properties.get("ProductVersion") != version:
+    identity = msi_identity(package)
+    if identity["ProductVersion"] != version:
         raise MsiError("MSI ProductVersion 与版本真源不符")
-    if properties.get("UpgradeCode", "").strip("{}") != "1891434A-FD40-59FD-9447-163A1C418DA4":
+    if identity["UpgradeCode"] != "{1891434A-FD40-59FD-9447-163A1C418DA4}":
         raise MsiError("MSI UpgradeCode 不是固定升级码")
+    properties = package.properties()
     if "ALLUSERS" in properties:
         raise MsiError("MSI 不得声明 ALLUSERS，必须保持 per-user")
     directories = {row.get("Directory"): row for row in package.table("Directory")}

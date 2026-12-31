@@ -113,6 +113,16 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, text)
 
+    def test_windows_e2e_rejects_same_version_rebuild_and_checks_identity(self):
+        text = self.text()
+        windows = text.split("\n  windows-verify:\n", 1)[1].split("\n  linux-verify:\n", 1)[0]
+        self.assertIn("windows_msi_state.py query --product-code", windows)
+        self.assertIn("Get-FileHash", windows)
+        self.assertIn("同版本重建", windows)
+        self.assertIn("if ($LASTEXITCODE -eq 0)", windows)
+        self.assertIn("$upgradeIdentity.ProductCode", windows)
+        self.assertIn("'not-installed'", windows)
+
     def test_native_checks_do_not_launch_real_gui_or_login(self):
         text = self.text()
         self.assertNotIn("[SuspendedProcess]::Start", text)

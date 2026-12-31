@@ -23,11 +23,57 @@ class MsiReaderTests(unittest.TestCase):
     def test_reads_summary_properties_and_string_tables(self):
         package = self.read(make_msi())
         self.assertEqual(package.summary_property("ProductVersion"), "1.2.3")
+        self.assertEqual(package.summary_property("RevisionNumber"), "{637814E4-3600-5917-9B00-D305BFD0B19C}")
         self.assertEqual(package.summary_property("ProductName"), None)
         self.assertEqual([row["FileName"] for row in package.table("File")], ["feicraft.exe", "SETSHO~1.PS1|SetShortcutAumid.ps1", "STOPFE~1.PS1|StopFeiCraft.ps1", "PRIVAT~1.TXT|PRIVATE-NOTICE.txt", "POSTIN~1.BAT|postinstall.bat", "LICENSE.txt", "THIRD-~1.TXT|THIRD-PARTY-NOTICES.txt"])
         self.assertEqual(package.table("File")[1]["FileSize"], 200)
         self.assertEqual(len(package.table("Shortcut")), 0)
         self.assertIn("CustomAction", package.table_names)
+
+    def test_summary_string_stops_at_first_nul_with_odd_declared_length(self):
+        package = self.read(make_msi(odd_version_nul=True))
+        self.assertEqual(package.summary_property("ProductVersion"), "1.2.3")
+        self.assertEqual(
+            package.summary_property("RevisionNumber"),
+            "{637814E4-3600-5917-9B00-D305BFD0B19C}",
+        )
+
+    def test_msi_identity_normalizes_guids_and_version(self):
+        identity = msi_reader.msi_identity(self.read(make_msi()))
+        self.assertEqual(identity, {
+            "ProductCode": "{35D0458E-B714-54C8-A265-3674F676B1FB}",
+            "PackageCode": "{637814E4-3600-5917-9B00-D305BFD0B19C}",
+            "UpgradeCode": "{1891434A-FD40-59FD-9447-163A1C418DA4}",
+            "ProductVersion": "1.2.3",
+        })
+
+    def test_msi_identity_uses_property_table_version_when_summary_is_integer(self):
+        package = self.read(make_msi(summary_version_int=True))
+        self.assertEqual(package.summary_property("ProductVersion"), 400)
+        self.assertEqual(msi_reader.msi_identity(package)["ProductVersion"], "1.2.3")
+        msi_reader.verify_windows_package(package, "1.2.3")
+
+    def test_msi_identity_rejects_missing_or_invalid_guids(self):
+        cases = (
+            {"product_code": "not-a-guid"},
+            {"product_code": ""},
+            {"package_code": None},
+            {"package_code": "not-a-guid"},
+            {"upgrade": "not-a-guid"},
+        )
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs), self.assertRaises(msi_reader.MsiError):
+                msi_reader.msi_identity(self.read(make_msi(**kwargs)))
+
+    def test_windows_contract_rejects_missing_or_invalid_identity(self):
+        cases = (
+            {"product_code": "not-a-guid"},
+            {"package_code": None},
+            {"package_code": "not-a-guid"},
+        )
+        for kwargs in cases:
+            with self.subTest(kwargs=kwargs), self.assertRaises(msi_reader.MsiError):
+                msi_reader.verify_windows_package(self.read(make_msi(**kwargs)), "1.2.3")
 
     def test_windows_contract_verification(self):
         msi_reader.verify_windows_package(self.read(make_msi()), "1.2.3")

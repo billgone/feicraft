@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build
 import msi_reader
 import package_tools
+import windows_msi_state
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -175,6 +176,59 @@ def validate_output_dir(output_dir: Path) -> None:
         raise InstallerError(f"拒绝使用文件系统或 app 仓库根目录作为产物输出目录：{resolved}")
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _guard_windows_msi_identity(staging: Path, output_dir: Path) -> None:
+    """拒绝同版本换包与跨版本身份违约；Windows 宿主同时核对已安装产品。"""
+    old_packages = []
+    if output_dir.exists():
+        for old in sorted(output_dir.glob("*.msi")):
+            if old.is_symlink() or not old.is_file():
+                raise InstallerError(f"旧输出中的 MSI 不是普通文件：{old.name}")
+            try:
+                old_packages.append((old, msi_reader.msi_identity(msi_reader.MsiPackage(old)), build.sha256_file(old)))
+            except (OSError, ValueError) as error:
+                raise InstallerError(f"无法核对旧 MSI 身份：{old.name}：{error}") from error
+    for path in sorted(staging.glob("*.msi")):
+        try:
+            identity = msi_reader.msi_identity(msi_reader.MsiPackage(path))
+            new_hash = build.sha256_file(path)
+        except (OSError, ValueError) as error:
+            raise InstallerError(f"无法读取新 MSI 身份：{path.name}：{error}") from error
+        if identity["UpgradeCode"] != "{1891434A-FD40-59FD-9447-163A1C418DA4}":
+            raise InstallerError(f"拒绝发布 {path.name}：UpgradeCode 不是固定升级码")
+        for old, old_identity, old_hash in old_packages:
+            if old_identity["ProductVersion"] != identity["ProductVersion"]:
+                if old_identity["ProductCode"] == identity["ProductCode"]:
+                    raise InstallerError(
+                        f"拒绝发布 {path.name}：跨版本 ProductCode 未改变；旧={old.name}"
+                    )
+                if old_identity["UpgradeCode"] != identity["UpgradeCode"]:
+                    raise InstallerError(
+                        f"拒绝发布 {path.name}：跨版本 UpgradeCode 改变；旧={old.name}"
+                    )
+            elif old.name == path.name and (old_identity != identity or old_hash != new_hash):
+                changed = [name for name in identity if old_identity.get(name) != identity[name]]
+                raise InstallerError(
+                    f"拒绝替换同版本 MSI {path.name}：身份或内容发生变化（{', '.join(changed) or 'SHA-256'}）；"
+                    "请升级版本，或先用原包完成维护/卸载"
+                )
+        if not _is_windows():
+            continue
+        try:
+            state = windows_msi_state.query(identity["ProductCode"])
+        except windows_msi_state.MsiStateError as error:
+            raise InstallerError(f"无法查询已安装 MSI 状态，拒绝发布：{error}") from error
+        if state["status"] == "installed" and state["package_code"] != identity["PackageCode"]:
+            raise InstallerError(
+                f"拒绝发布 {path.name}：已安装产品 {identity['ProductCode']} 的 PackageCode "
+                f"{state['package_code']} 与新 MSI {identity['PackageCode']} 不一致；"
+                "请升级版本，或用原安装包完成维护/卸载"
+            )
+
+
 def publish(staging: Path, output_dir: Path, all_targets: bool) -> None:
     """整批发布；新产物核对成功后替换旧目录，发布失败则恢复旧目录。"""
     validate_output_dir(output_dir)
@@ -187,6 +241,7 @@ def publish(staging: Path, output_dir: Path, all_targets: bool) -> None:
             raise InstallerError(f"staging 包含非安装器文件：{path.name}")
     if not all_targets and (staging / "SHA256SUMS.txt").exists():
         raise InstallerError("部分构建不得包含完整校验和")
+    _guard_windows_msi_identity(staging, output_dir)
     write_checksums(staging, all_targets)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     backup = None

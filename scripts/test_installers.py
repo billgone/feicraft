@@ -13,6 +13,7 @@ from unittest import mock
 
 import build
 import installers
+from test_msi_fixture import make_msi
 
 
 def deb_bytes(version="1.2.3"):
@@ -160,6 +161,114 @@ class InstallerFlowTests(unittest.TestCase):
         self.assertFalse((output / "stale.txt").exists())
         self.assertFalse(staging.exists())
 
+    def test_same_version_msi_identity_drift_is_rejected_and_old_output_survives(self):
+        name = installers.artifact_name("windows", "1.2.3")
+        output = self.root / "out"
+        output.mkdir()
+        old = output / name
+        old.write_bytes(make_msi(package_code="11111111-1111-1111-1111-111111111111"))
+        old_hash = installers.build.sha256_file(old)
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / name).write_bytes(make_msi(package_code="22222222-2222-2222-2222-222222222222"))
+        with self.assertRaisesRegex(installers.InstallerError, "PackageCode|身份"):
+            installers.publish(staging, output, False)
+        self.assertEqual(installers.build.sha256_file(old), old_hash)
+        self.assertTrue(staging.is_dir())
+
+    def test_identical_msi_publish_is_idempotent(self):
+        name = installers.artifact_name("windows", "1.2.3")
+        payload = make_msi()
+        output = self.root / "out"
+        output.mkdir()
+        (output / name).write_bytes(payload)
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / name).write_bytes(payload)
+        with mock.patch("installers._is_windows", return_value=False):
+            installers.publish(staging, output, False)
+        self.assertEqual((output / name).read_bytes(), payload)
+
+    def test_cross_version_product_code_and_upgrade_code_contract_is_enforced(self):
+        old_name = installers.artifact_name("windows", "1.2.3")
+        output = self.root / "out"
+        output.mkdir()
+        (output / old_name).write_bytes(make_msi(version="1.2.3"))
+        cases = (
+            ("1.2.4", "35D0458E-B714-54C8-A265-3674F676B1FB", "1891434A-FD40-59FD-9447-163A1C418DA4"),
+            ("1.2.4", "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"),
+        )
+        for version, product_code, upgrade in cases:
+            with self.subTest(version=version, product_code=product_code, upgrade=upgrade):
+                staging = self.root / f"staging-{version}-{product_code}"
+                staging.mkdir()
+                (staging / installers.artifact_name("windows", version)).write_bytes(
+                    make_msi(version=version, product_code=product_code, upgrade=upgrade)
+                )
+                with mock.patch("installers._is_windows", return_value=False):
+                    with self.assertRaises(installers.InstallerError):
+                        installers.publish(staging, output, False)
+                self.assertTrue((output / old_name).is_file())
+
+    def test_cross_version_with_new_product_code_and_fixed_upgrade_is_allowed(self):
+        old_name = installers.artifact_name("windows", "1.2.3")
+        output = self.root / "out"
+        output.mkdir()
+        (output / old_name).write_bytes(make_msi(version="1.2.3"))
+        staging = self.root / "staging"
+        staging.mkdir()
+        new_name = installers.artifact_name("windows", "1.2.4")
+        (staging / new_name).write_bytes(
+            make_msi(version="1.2.4", product_code="11111111-1111-1111-1111-111111111111")
+        )
+        with mock.patch("installers._is_windows", return_value=False):
+            installers.publish(staging, output, False)
+        self.assertTrue((output / new_name).is_file())
+
+    def test_installed_msi_package_drift_is_rejected_before_publish(self):
+        name = installers.artifact_name("windows", "1.2.3")
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / name).write_bytes(make_msi())
+        output = self.root / "out"
+        state = {
+            "status": "installed",
+            "product_code": "{35D0458E-B714-54C8-A265-3674F676B1FB}",
+            "package_code": "{11111111-1111-1111-1111-111111111111}",
+        }
+        with mock.patch("installers._is_windows", return_value=True), mock.patch(
+            "installers.windows_msi_state.query", return_value=state
+        ) as query:
+            with self.assertRaisesRegex(installers.InstallerError, "已安装|PackageCode"):
+                installers.publish(staging, output, False)
+        query.assert_called_once_with("{35D0458E-B714-54C8-A265-3674F676B1FB}")
+        self.assertFalse(output.exists())
+        self.assertTrue(staging.is_dir())
+
+    def test_installed_state_query_failure_fails_closed(self):
+        name = installers.artifact_name("windows", "1.2.3")
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / name).write_bytes(make_msi())
+        with mock.patch("installers._is_windows", return_value=True), mock.patch(
+            "installers.windows_msi_state.query",
+            side_effect=installers.windows_msi_state.MsiStateError("denied"),
+        ):
+            with self.assertRaisesRegex(installers.InstallerError, "查询|状态"):
+                installers.publish(staging, self.root / "out", False)
+
+    def test_not_installed_msi_can_be_published(self):
+        name = installers.artifact_name("windows", "1.2.3")
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / name).write_bytes(make_msi())
+        state = {"status": "not-installed", "product_code": "{35D0458E-B714-54C8-A265-3674F676B1FB}"}
+        with mock.patch("installers._is_windows", return_value=True), mock.patch(
+            "installers.windows_msi_state.query", return_value=state
+        ):
+            installers.publish(staging, self.root / "out", False)
+        self.assertTrue((self.root / "out" / name).is_file())
+
     def test_failed_build_preserves_existing_output(self):
         output = self.root / "out"
         output.mkdir(parents=True)
@@ -241,9 +350,10 @@ class InstallerFlowTests(unittest.TestCase):
     def test_only_all_writes_complete_checksums(self):
         staging = self.root / "staging"
         staging.mkdir()
-        for target, data in (("windows", b"msi"), ("linux", b"deb"), ("darwin", b"dmg")):
+        for target, data in (("windows", make_msi()), ("linux", b"deb"), ("darwin", b"dmg")):
             (staging / installers.artifact_name(target, "1.2.3")).write_bytes(data)
-        installers.publish(staging, self.root / "out", all_targets=True)
+        with mock.patch("installers._is_windows", return_value=False):
+            installers.publish(staging, self.root / "out", all_targets=True)
         checksums = (self.root / "out" / "SHA256SUMS.txt").read_text(encoding="utf-8")
         self.assertNotIn(b"\r", (self.root / "out" / "SHA256SUMS.txt").read_bytes())
         self.assertEqual(len(checksums.splitlines()), 3)
