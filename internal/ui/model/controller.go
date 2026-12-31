@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/billgone/feicraft/internal/auth"
 	"github.com/billgone/feicraft/internal/feishu"
 	"github.com/billgone/feicraft/internal/logging"
 	coremodel "github.com/billgone/feicraft/internal/model"
@@ -546,38 +545,6 @@ func NewController(cfg ControllerConfig) *Controller {
 		c.logger.Error("系统消息模板变量缺失", "template", template, "missing_vars", strings.Join(missing, ","))
 	}
 	return c
-}
-
-// NewServiceController constructs the completed auth and Feishu clients. HTTP,
-// Dial, and other options are injection points for deterministic local gateways.
-func NewServiceController(authOptions auth.Options, clientOptions feishu.Options) (*Controller, error) {
-	service, err := auth.New(authOptions)
-	if err != nil {
-		return nil, err
-	}
-	if clientOptions.Tickets == nil {
-		clientOptions.Tickets = service
-	}
-	if clientOptions.HTTP == nil {
-		clientOptions.HTTP = authOptions.HTTP
-	}
-	var controller *Controller
-	controller = NewController(ControllerConfig{
-		Authenticator: service,
-		NewClient: func(session coremodel.SessionData) (Client, error) {
-			options := clientOptions
-			options.Session = session
-			var client *feishu.Client
-			var err error
-			options.OnConnected = func() { controller.ConnectionReady(client) }
-			client, err = feishu.New(options)
-			if err != nil {
-				return nil, err
-			}
-			return client, nil
-		},
-	})
-	return controller, nil
 }
 
 // State returns the current presentation snapshot.

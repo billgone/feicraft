@@ -40,6 +40,31 @@ type nativeWindow interface {
 	IsDestroyed() bool
 }
 
+// nativeRuntimeHooks 将 MyGo 全局运行时与原生工厂注入 App；生产使用真实
+// 实现，headless 测试可验证完整装配而不创建窗口或托盘。
+type nativeRuntimeHooks struct {
+	whenReady       func(func())
+	run             func() error
+	newWindow       func(mygo.WindowOptions) (*mygo.Window, nativeWindow)
+	newTray         func(tray.MyGoOptions) (tray.TrayController, error)
+	applyAppearance func(appearanceSetting)
+}
+
+func defaultNativeRuntimeHooks() nativeRuntimeHooks {
+	return nativeRuntimeHooks{
+		whenReady: mygo.App.WhenReady,
+		run:       mygo.App.Run,
+		newWindow: func(options mygo.WindowOptions) (*mygo.Window, nativeWindow) {
+			window := mygo.NewWindow(options)
+			return window, window
+		},
+		newTray: func(options tray.MyGoOptions) (tray.TrayController, error) {
+			return tray.NewMyGo(options)
+		},
+		applyAppearance: applyNativeAppearance,
+	}
+}
+
 // NativeWindow 返回已创建的生产窗口；无窗口环境中为 nil。
 func (a *App) NativeWindow() *mygo.Window {
 	a.windowMu.RLock()
@@ -104,7 +129,7 @@ func (a *App) Quit() {
 }
 
 func (a *App) startTray() {
-	controller, err := tray.NewMyGo(tray.MyGoOptions{TrayOptions: tray.TrayOptions{ID: AppName, Icon: trayIcon, UnreadIcon: trayUnreadIcon}})
+	controller, err := a.runtime.newTray(tray.MyGoOptions{TrayOptions: tray.TrayOptions{ID: AppName, Icon: trayIcon, UnreadIcon: trayUnreadIcon}})
 	if err != nil {
 		return
 	}
@@ -130,29 +155,29 @@ func (a *App) Run() error {
 		a.loadAppearanceState(dir)
 		a.loadZoomState(dir)
 	}
-	applyNativeAppearance(a.Appearance())
+	a.runtime.applyAppearance(a.Appearance())
 	mygo.App.SetVersion(Version)
-	mygo.App.WhenReady(func() {
-		window := mygo.NewWindow(mygo.WindowOptions{
+	a.runtime.whenReady(func() {
+		window, windowOps := a.runtime.newWindow(mygo.WindowOptions{
 			Title: a.config.Title, Width: a.config.Width, Height: a.config.Height,
 			MinWidth: a.config.MinWidth, MinHeight: a.config.MinHeight,
 			Content: ui.View(a.NativeView()), StateKey: a.config.StateKey,
 		})
 		// 主窗口图标：失败不阻塞启动（vendor Window.SetIcon 返回 error）。
-		applyWindowIcon(window, windowIcon)
+		applyWindowIcon(windowOps, windowIcon)
 		a.windowMu.Lock()
 		a.window = window
-		a.windowOps = window
+		a.windowOps = windowOps
 		a.windowMu.Unlock()
-		window.OnClose(func(event *mygo.CloseEvent) {
+		windowOps.OnClose(func(event *mygo.CloseEvent) {
 			if a.ShouldHideOnClose() {
 				event.PreventDefault()
 				a.hideWindow()
 			}
 		})
-		window.OnClosed(a.shutdown)
+		windowOps.OnClosed(a.shutdown)
 		a.startTray()
 		a.restore()
 	})
-	return mygo.App.Run()
+	return a.runtime.run()
 }

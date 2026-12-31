@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -106,6 +107,26 @@ func (f *stateRefreshChat) refreshCallCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.refreshCalls
+}
+
+// TestRefreshChatMessageStatesFailureAllowsRetry 覆盖窗口状态刷新失败路径：
+// 失败不得把本代标记为已完成；空位置不得调用协议客户端。
+func TestRefreshChatMessageStatesFailureAllowsRetry(t *testing.T) {
+	chat := &stateRefreshChat{backfillChat: newBackfillChat(), refreshErr: errors.New("本地假刷新失败")}
+	controller := NewController(ControllerConfig{})
+	defer controller.Close()
+	controller.stateRefreshGen["oc_group"] = controller.generation
+	controller.refreshChatMessageStates(chat, "ou_self", controller.generation, "oc_group", []int32{144})
+	if got := chat.refreshCallCount(); got != 1 {
+		t.Fatalf("状态刷新调用次数 = %d, want 1", got)
+	}
+	if _, ok := controller.stateRefreshGen["oc_group"]; ok {
+		t.Fatal("刷新失败仍登记本代完成，后续打开将无法重试")
+	}
+	controller.refreshChatMessageStates(chat, "ou_self", controller.generation, "oc_group", nil)
+	if got := chat.refreshCallCount(); got != 1 {
+		t.Fatalf("空位置不应调用协议客户端，calls = %d", got)
+	}
 }
 
 // TestSelectChatRefreshesRecalledMessageStatus 钉住真机样本：本地库中

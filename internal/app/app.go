@@ -67,6 +67,7 @@ func (c Config) normalized() (Config, error) {
 type App struct {
 	config         Config
 	controller     *uimodel.Controller
+	runtime        nativeRuntimeHooks
 	login          func(context.Context) error
 	messageList    messageListState
 	messageActions messageActionsUIState
@@ -158,7 +159,7 @@ type App struct {
 	windowMu         sync.RWMutex
 	window           *mygo.Window
 	windowOps        nativeWindow
-	tray             *tray.MyGoController
+	tray             tray.TrayController
 	quitting         bool
 	closeOnce        sync.Once
 }
@@ -178,7 +179,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 		return nil, fmt.Errorf("application controller is required")
 	}
 	a := &App{
-		config: normalized, controller: controller, zoom: 1, now: time.Now,
+		config: normalized, controller: controller, runtime: defaultNativeRuntimeHooks(), zoom: 1, now: time.Now,
 		navWidth: NavWidth, chatColumnWidth: ChatListWidth,
 	}
 	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))

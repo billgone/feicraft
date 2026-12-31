@@ -15,6 +15,38 @@ import (
 	"github.com/billgone/feicraft/internal/store"
 )
 
+// NewServiceController constructs the completed auth and Feishu clients. HTTP,
+// Dial, and other options are injection points for deterministic local gateways.
+func NewServiceController(authOptions auth.Options, clientOptions feishu.Options) (*Controller, error) {
+	service, err := auth.New(authOptions)
+	if err != nil {
+		return nil, err
+	}
+	if clientOptions.Tickets == nil {
+		clientOptions.Tickets = service
+	}
+	if clientOptions.HTTP == nil {
+		clientOptions.HTTP = authOptions.HTTP
+	}
+	var controller *Controller
+	controller = NewController(ControllerConfig{
+		Authenticator: service,
+		NewClient: func(session coremodel.SessionData) (Client, error) {
+			options := clientOptions
+			options.Session = session
+			var client *feishu.Client
+			var err error
+			options.OnConnected = func() { controller.ConnectionReady(client) }
+			client, err = feishu.New(options)
+			if err != nil {
+				return nil, err
+			}
+			return client, nil
+		},
+	})
+	return controller, nil
+}
+
 // Restore loads and validates persisted credentials without starting a session.
 func (c *Controller) Restore(ctx context.Context) error {
 	if c.auth == nil {
