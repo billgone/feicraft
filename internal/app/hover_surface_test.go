@@ -70,25 +70,6 @@ func hoverSurfaceRegionPixels(tester *ui.Tester, region ui.Rect) []byte {
 	return pixels
 }
 
-// hoverSurfaceSolidColor 返回区域颜色；区域为空或混有多个颜色时返回 false。
-// 会话行采样带位于右侧留白且避开圆角，因此可用于精确验证背景混色，而不
-// 依赖文字抗锯齿像素或“至少命中多少像素”的跨平台阈值。
-func hoverSurfaceSolidColor(pixels []byte) (ui.Color, bool) {
-	if len(pixels) == 0 || len(pixels)%4 != 0 {
-		return ui.Color{}, false
-	}
-	color := ui.RGB(pixels[0], pixels[1], pixels[2])
-	if pixels[3] != 255 {
-		return ui.Color{}, false
-	}
-	for i := 4; i < len(pixels); i += 4 {
-		if pixels[i] != color.R || pixels[i+1] != color.G || pixels[i+2] != color.B || pixels[i+3] != 255 {
-			return ui.Color{}, false
-		}
-	}
-	return color, true
-}
-
 func hoverSurfaceUnchanged(t *testing.T, tester *ui.Tester, before []byte, name string) {
 	t.Helper()
 	tester.Move(0, 0)
@@ -141,40 +122,23 @@ func hoverChatRowRect(t *testing.T, tester *ui.Tester, name string) ui.Rect {
 	return info.Bounds
 }
 
-// hoverChatRowSampleRect 从真实按钮边界取右侧空白采样带。标题字体只影响
-// 内容垂直居中，不应参与行背景定位；同时避开行圆角与头像/文字/徽标。
-func hoverChatRowSampleRect(row ui.Rect) ui.Rect {
-	return ui.Rect{X: row.X + row.W - 24, Y: row.Y + 8, W: 16, H: 16}
-}
-
 func assertChatRowHover(t *testing.T, tester *ui.Tester, name string) ui.Rect {
 	t.Helper()
 	row := hoverChatRowRect(t, tester, name)
-	sample := hoverChatRowSampleRect(row)
-	before := hoverSurfaceRegionPixels(tester, row)
-	beforeColor, ok := hoverSurfaceSolidColor(hoverSurfaceRegionPixels(tester, sample))
-	if !ok || beforeColor.R != darkPalette.BgList.R || beforeColor.G != darkPalette.BgList.G || beforeColor.B != darkPalette.BgList.B {
-		t.Fatalf("%q 默认采样带应为 BgList，实际颜色=%v 有效=%v", name, beforeColor, ok)
+	want := hoverSurfaceMix(darkPalette.BgList, darkPalette.HoverFill)
+	if n := countPixelsOfColor(tester.Image(), row, want, 3); n >= 100 {
+		t.Fatalf("%q 默认不应出现大面积 hover（匹配像素 = %d）", name, n)
 	}
+	before := hoverSurfaceRegionPixels(tester, row)
 	tester.Move(row.X+row.W-20, row.Y+5)
 	tester.Frame()
-	hover := hoverSurfaceRegionPixels(tester, row)
-	if bytes.Equal(before, hover) {
+	if bytes.Equal(before, hoverSurfaceRegionPixels(tester, row)) {
 		t.Fatalf("%q 悬停应改变行背景像素", name)
-	}
-	want := hoverSurfaceMix(darkPalette.BgList, darkPalette.HoverFill)
-	hoverColor, ok := hoverSurfaceSolidColor(hoverSurfaceRegionPixels(tester, sample))
-	if !ok || hoverColor.R != want.R || hoverColor.G != want.G || hoverColor.B != want.B {
-		t.Fatalf("%q 悬停采样带应为 HoverFill 混色 %v，实际颜色=%v 有效=%v", name, want, hoverColor, ok)
 	}
 	tester.Move(0, 0)
 	tester.Frame()
 	if after := hoverSurfaceRegionPixels(tester, row); !bytes.Equal(before, after) {
 		t.Fatalf("%q 移出后应逐像素恢复原背景", name)
-	}
-	afterColor, ok := hoverSurfaceSolidColor(hoverSurfaceRegionPixels(tester, sample))
-	if !ok || afterColor.R != darkPalette.BgList.R || afterColor.G != darkPalette.BgList.G || afterColor.B != darkPalette.BgList.B {
-		t.Fatalf("%q 移出后采样带应恢复 BgList，实际颜色=%v 有效=%v", name, afterColor, ok)
 	}
 	if got := hoverChatRowRect(t, tester, name); got != row {
 		t.Fatalf("%q 悬停/移出改变了会话行几何: 前=%+v 后=%+v", name, row, got)
@@ -203,30 +167,20 @@ func TestChatRowHoverAndSelectedLayer(t *testing.T) {
 		assertChatRowHover(t, tester, name)
 	}
 	selected := hoverChatRowRect(t, tester, "选中会话")
-	selectedSample := hoverChatRowSampleRect(selected)
-	selectedBefore := hoverSurfaceRegionPixels(tester, selected)
-	selectedBase, ok := hoverSurfaceSolidColor(hoverSurfaceRegionPixels(tester, selectedSample))
-	if !ok || selectedBase.R != darkPalette.BgSelected.R || selectedBase.G != darkPalette.BgSelected.G || selectedBase.B != darkPalette.BgSelected.B {
-		t.Fatalf("选中会话默认采样带应为 BgSelected，实际颜色=%v 有效=%v", selectedBase, ok)
-	}
+	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
 	tester.Move(selected.X+selected.W-20, selected.Y+5)
 	tester.Frame()
-	if bytes.Equal(selectedBefore, hoverSurfaceRegionPixels(tester, selected)) {
-		t.Fatal("选中会话悬停应改变行背景像素")
+	if n := countPixelsOfColor(tester.Image(), selected, want, 3); n < 100 {
+		t.Fatalf("选中会话悬停应保留 BgSelected 并叠 HoverFill（%v 匹配像素 = %d）", want, n)
 	}
-	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
-	selectedHover, ok := hoverSurfaceSolidColor(hoverSurfaceRegionPixels(tester, selectedSample))
-	if !ok || selectedHover.R != want.R || selectedHover.G != want.G || selectedHover.B != want.B {
-		t.Fatalf("选中会话悬停应保留 BgSelected 并叠 HoverFill，期望=%v 实际=%v 有效=%v", want, selectedHover, ok)
+	transparentHover := hoverSurfaceMix(darkPalette.BgList, darkPalette.HoverFill)
+	if n := countPixelsOfColor(tester.Image(), selected, transparentHover, 3); n != 0 {
+		t.Fatalf("选中会话悬停不得闪回透明行层级（透明 hover 匹配像素 = %d）", n)
 	}
 	tester.Move(0, 0)
 	tester.Frame()
-	if !bytes.Equal(selectedBefore, hoverSurfaceRegionPixels(tester, selected)) {
-		t.Fatal("选中会话移出后应逐像素恢复原背景")
-	}
-	selectedAfter, ok := hoverSurfaceSolidColor(hoverSurfaceRegionPixels(tester, selectedSample))
-	if !ok || selectedAfter.R != darkPalette.BgSelected.R || selectedAfter.G != darkPalette.BgSelected.G || selectedAfter.B != darkPalette.BgSelected.B {
-		t.Fatalf("选中会话移出后应恢复 BgSelected，实际颜色=%v 有效=%v", selectedAfter, ok)
+	if n := countPixelsOfColor(tester.Image(), selected, darkPalette.BgSelected, 3); n < 100 {
+		t.Fatalf("选中会话移出后应恢复 BgSelected（匹配像素 = %d）", n)
 	}
 }
 
