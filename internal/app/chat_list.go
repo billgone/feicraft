@@ -536,52 +536,57 @@ func viewChatRow(c *ui.Context, now time.Time, chat uimodel.ChatEntry, onSelect 
 	if chat.Active {
 		base = pal(c).BgSelected
 	}
-	applyHoverBackground(c, row, base, true)
 	row.Children(func() {
-		ui.Row(c).FillWidth().PaddingX(12).Gap(10).AlignItems(ui.Center).Children(func() {
-			avatarBox(c, chat.Name, ChatAvatarSize, true)
-			ui.Column(c).Grow(1).Gap(3).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					size, weight := chatRowTitleStyle(chat.Unread)
-					ui.Text(c, chat.Name).FontSize(size).FontWeight(weight).TextColor(pal(c).TextPrimary).SingleLine()
-					if chat.AllMembers {
-						allMembersBadge(c)
+		// hover 绑定覆盖整行的内容容器：指针落在文字/头像等子元素上时
+		// 也能命中，不能依赖外层按钮与子元素之间的空白间隙。
+		content := ui.Row(c).FillWidth().Height(64).Radius(RadiusRow)
+		applyHoverBackground(c, content, base, true)
+		content.Children(func() {
+			ui.Row(c).FillWidth().PaddingX(12).Gap(10).AlignItems(ui.Center).Children(func() {
+				avatarBox(c, chat.Name, ChatAvatarSize, true)
+				ui.Column(c).Grow(1).Gap(3).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						size, weight := chatRowTitleStyle(chat.Unread)
+						ui.Text(c, chat.Name).FontSize(size).FontWeight(weight).TextColor(pal(c).TextPrimary).SingleLine()
+						if chat.AllMembers {
+							allMembersBadge(c)
+						}
+						if chat.Bot {
+							botBadge(c)
+						}
+					})
+					// 预览行（iter-009 #3/#4，iter-010 三态）：行首勾按控制器
+					// 派生槽位选择——PreviewRead 真 → 已读绿圈勾（ReadCheck）；
+					// 仅 PreviewSelfSent 真（自己尾条未读，P2P 对端已读水位判据）
+					// → 灰单勾占位（IconSentCheck + ReadCheckUnread，官方形态待
+					// 真机校准）；两者皆假（他人尾条）→ 不渲染。非 P2P 恒已读
+					// （M1 判据保证群聊 self 尾条 read==true），灰勾只出现在 P2P。
+					ui.Row(c).Grow(1).Gap(4).AlignItems(ui.Center).Children(func() {
+						switch {
+						case chat.PreviewRead:
+							ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
+						case chat.PreviewSelfSent:
+							ui.Icon(c, IconSentCheck).FontSize(14).TextColor(pal(c).ReadCheckUnread)
+						}
+						chatPreviewContent(c, chatPreviewText(chat))
+					})
+				})
+				ui.Column(c).Gap(4).AlignItems(ui.End).Shrink(0).Children(func() {
+					if text := chatListTimeText(now, chat.LastActive); text != "" {
+						ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
 					}
-					if chat.Bot {
-						botBadge(c)
+					// 静音铃（iter-009 #5 位置部分）：时间列的时间文字下方，
+					// 灰色半透明、无文字标签；标题行内不再渲染。
+					if chat.Muted {
+						ui.Icon(c, IconBellOff).FontSize(14).TextColor(pal(c).TextMuted).Opacity(0.6)
+					}
+					if chat.AtMe {
+						atMeBadge(c)
+					}
+					if badge := unreadBadgeText(chat.Unread); badge != "" {
+						unreadBadgePill(c, badge)
 					}
 				})
-				// 预览行（iter-009 #3/#4，iter-010 三态）：行首勾按控制器
-				// 派生槽位选择——PreviewRead 真 → 已读绿圈勾（ReadCheck）；
-				// 仅 PreviewSelfSent 真（自己尾条未读，P2P 对端已读水位判据）
-				// → 灰单勾占位（IconSentCheck + ReadCheckUnread，官方形态待
-				// 真机校准）；两者皆假（他人尾条）→ 不渲染。非 P2P 恒已读
-				// （M1 判据保证群聊 self 尾条 read==true），灰勾只出现在 P2P。
-				ui.Row(c).Grow(1).Gap(4).AlignItems(ui.Center).Children(func() {
-					switch {
-					case chat.PreviewRead:
-						ui.Icon(c, IconReadCheck).FontSize(14).TextColor(pal(c).ReadCheck)
-					case chat.PreviewSelfSent:
-						ui.Icon(c, IconSentCheck).FontSize(14).TextColor(pal(c).ReadCheckUnread)
-					}
-					chatPreviewContent(c, chatPreviewText(chat))
-				})
-			})
-			ui.Column(c).Gap(4).AlignItems(ui.End).Shrink(0).Children(func() {
-				if text := chatListTimeText(now, chat.LastActive); text != "" {
-					ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
-				}
-				// 静音铃（iter-009 #5 位置部分）：时间列的时间文字下方，
-				// 灰色半透明、无文字标签；标题行内不再渲染。
-				if chat.Muted {
-					ui.Icon(c, IconBellOff).FontSize(14).TextColor(pal(c).TextMuted).Opacity(0.6)
-				}
-				if chat.AtMe {
-					atMeBadge(c)
-				}
-				if badge := unreadBadgeText(chat.Unread); badge != "" {
-					unreadBadgePill(c, badge)
-				}
 			})
 		})
 	})
