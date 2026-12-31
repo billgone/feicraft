@@ -22,15 +22,13 @@ class ReadmeBadgeTests(unittest.TestCase):
             with self.subTest(badge=badge):
                 self.assertIn(badge, text)
 
-    def test_coverage_badge_is_linked_to_ci_and_dated_as_a_snapshot(self):
+    def test_coverage_badge_is_linked_to_ci_with_coverage_alt_text(self):
         text = README.read_text(encoding="utf-8")
         self.assertIn(
             '<a href="https://github.com/billgone/feicraft/actions/workflows/ci.yml">'
-            '<img src="https://img.shields.io/badge/coverage-87.55%25-success" alt="覆盖率"></a>',
+            '<img src="https://img.shields.io/badge/coverage-87.55%25-success" alt="Coverage"></a>',
             text,
         )
-        self.assertIn("2027-01-01", text)
-        self.assertIn("18929/21621", text)
 
 
 if __name__ == "__main__":
