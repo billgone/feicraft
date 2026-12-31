@@ -121,10 +121,9 @@ func TestEmojiSpriteSourceCached(t *testing.T) {
 	}
 }
 
-// TestEmojiAtlasCompactNoFullSheetRetained 钉住紧凑表情图集：生产加载后
-// 不再常驻整张原图，而是从内嵌 compact-sprite.png（96×96 单元格，官方
-// 原生长边，保证 zoom 2x + 2x DPI 下不额外变糊）预裁剪出子图；子图尺寸
-// ≤96px，全部表情常驻解码内存约 9.5MB（原整张原图 + 96px 子图约 22MB）。
+// TestEmojiAtlasCompactNoFullSheetRetained 钉住最终审核方案：普通表情使用
+// Noto 开源 PNG，12 个文字类与 CheckMark/DONE 使用自绘 PNG，FACEPALM 使用
+// Noto 原图；生产加载后不保留整张雪碧图，全部占位都有独立预解码位图（≤96px）。
 func TestEmojiAtlasCompactNoFullSheetRetained(t *testing.T) {
 	if emojiAtlas == nil {
 		t.Fatal("内嵌表情图集应已加载")
@@ -140,6 +139,29 @@ func TestEmojiAtlasCompactNoFullSheetRetained(t *testing.T) {
 		w, h := ui.ImageSize(src)
 		if w <= 0 || h <= 0 || w > 96 || h > 96 {
 			t.Fatalf("占位 %q 子图尺寸 %vx%v 应 ≤96px", name, w, h)
+		}
+	}
+}
+
+// TestEmojiAtlasUsesApprovedAssets 钉住最终审核通过的素材分配：
+// 普通表情用 Noto，文字类/CheckMark/DONE 用自绘，FACEPALM 回 Noto 原图。
+func TestEmojiAtlasUsesApprovedAssets(t *testing.T) {
+	if emojiAtlas == nil {
+		t.Fatal("内嵌表情资源应已加载")
+	}
+	checks := map[string]string{
+		"笑哭": "noto/1f602.png",
+		"OK": "custom/OK.png",
+		"勾号": "custom/CheckMark.png",
+		"完成": "custom/DONE.png",
+		"捂脸": "noto/1f926.png",
+	}
+	for name, want := range checks {
+		if got := emojiAtlas.assets[name]; got != want {
+			t.Fatalf("占位 %q 素材 = %q，want %q", name, got, want)
+		}
+		if emojiSpriteSource(name) == nil {
+			t.Fatalf("占位 %q 缺少预解码位图", name)
 		}
 	}
 }

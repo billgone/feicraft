@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FF7A2E"/><stop offset="1" stop-color="#F14315"/></linearGradient></defs>
+<text x="48" y="48" text-anchor="middle" dominant-baseline="central" font-family="Arial Black,Segoe UI,Arial,sans-serif" font-size="46" font-weight="900" letter-spacing="-2" fill="url(#g)" stroke="#F14315" stroke-width="1.2" paint-order="stroke fill">666</text>
+</svg>
