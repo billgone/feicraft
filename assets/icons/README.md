@@ -26,13 +26,6 @@ python -I scripts/gen_icons.py --output-dir <dir>
 `--output-dir` 会在目标目录下镜像生成 `assets/icons/` 与 `internal/app/assets/`，
 不改动仓库产物；`--check` 逐字节比对现有产物，任何缺失或差异以非零退出。
 
-候选 Logo 渲染与对照图：
-
-```bash
-python -I scripts/render_logo_candidates.py
-python -I scripts/render_logo_candidates.py --check
-```
-
 ## 平台矩阵摘要
 
 - 通用：`png/feicraft-<N>.png`（不透明全幅圆角方形）与 `png/rounded/feicraft-<N>.png`

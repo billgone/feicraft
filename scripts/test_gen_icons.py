@@ -22,6 +22,7 @@ from pathlib import Path
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = APP_ROOT / "scripts" / "gen_icons.py"
+TOOL_DIR = APP_ROOT / "tools" / "iconrender"
 BRANDING = APP_ROOT / "branding"
 
 COMMON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512, 1024)
@@ -397,6 +398,25 @@ def tree_digest(root):
     return result
 
 
+def run_tool(arguments, check=True):
+    if not TOOL_DIR.is_dir():
+        raise AssertionError("缺少渲染工具目录: %s" % TOOL_DIR)
+    result = subprocess.run(
+        ["go", "run", "-mod=vendor", "./tools/iconrender", *arguments],
+        cwd=str(APP_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if check and result.returncode != 0:
+        raise AssertionError(
+            "iconrender 失败（返回码 %d）\nstdout:\n%s\nstderr:\n%s"
+            % (result.returncode, result.stdout, result.stderr)
+        )
+    return result
+
+
 def run_generator(arguments, check=True):
     if not SCRIPT.is_file():
         raise AssertionError("缺少图标生成脚本: %s" % SCRIPT)
@@ -468,6 +488,8 @@ class GenIconsTest(unittest.TestCase):
                         "iconrender"):
             self.assertIn(keyword, readme, "README 缺少关键字: %s" % keyword)
         self.assertGreater(len(readme), 150)
+        self.assertNotIn("render_logo_candidates", readme,
+                         "正式图标 README 不应宣传已退役的候选渲染流程")
 
     def test_text_files_are_utf8_lf_and_deterministic(self):
         text_files = (
@@ -932,6 +954,42 @@ class GenIconsTest(unittest.TestCase):
         self.assertTrue(has_pixel(window, is_grass_green, step=2))
         self.assertTrue(has_pixel(window, is_bird_dark, step=2))
         self.assertTrue(has_pixel(window, is_white, step=2))
+
+    def test_single_file_cli_renders_product_logo_and_current_color(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rounded = root / "icon.png"
+            run_tool([
+                "-svg", str(BRANDING / "feicraft-icon.svg"),
+                "-out", str(rounded),
+                "-size", "64",
+                "-mode", "rounded",
+            ])
+            image = parse_png(rounded.read_bytes(), "单文件 rounded")
+            self.assertEqual((image.width, image.height), (64, 64))
+            self.assertEqual(image.pixel(0, 0)[3], 0)
+            self.assertEqual(image.pixel(32, 32)[3], 255)
+            self.assertTrue(has_pixel(image, is_white))
+            self.assertTrue(has_pixel(image, is_sky_blue))
+            self.assertTrue(has_pixel(image, is_grass_green))
+            self.assertTrue(has_pixel(image, is_bird_dark))
+
+            mono = root / "mono.png"
+            run_tool([
+                "-svg", str(BRANDING / "feicraft-mark-mono.svg"),
+                "-out", str(mono),
+                "-size", "64",
+                "-mode", "plain",
+                "-current", "#FF0000",
+            ])
+            image = parse_png(mono.read_bytes(), "单文件 currentColor")
+            self.assertEqual((image.width, image.height), (64, 64))
+            self.assertEqual(image.pixel(0, 0)[3], 0)
+            self.assertTrue(has_pixel(
+                image,
+                lambda r, g, b, a: r >= 200 and g <= 80 and b <= 80 and a >= 200,
+            ), "currentColor 红色未生效")
+            self.assertLess(min(image.rgba[3::4]), 10)
 
     def test_output_dir_is_deterministic_and_leaves_repo_untouched(self):
         protected = [
