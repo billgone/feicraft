@@ -346,6 +346,27 @@ func TestProjectMessageReactionsSkipsClearedReactions(t *testing.T) {
 	}
 }
 
+// TestReactionPickerGapBridgeIsInteractive 真机回归（2026-12-31）：面板向上
+// 翻转时，透明 Box 间隙在 Windows 命中树中不可用，指针进入间隙仍关闭面板。
+// 间隙桥必须显式注册为可交互按钮，而不能依赖无样式 Box 的默认命中。
+func TestReactionPickerGapBridgeIsInteractive(t *testing.T) {
+	clicked := false
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		hoverPickerGapBridge(c,
+			ui.Rect{X: 20, Y: 20, W: 30, H: 32},
+			ui.Rect{X: 20, Y: 60, W: 320, H: 278},
+			func() { clicked = true },
+		)
+	}, 400, 400, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	if _, ok := tester.AccessByRole(ui.RoleButton, "表情面板间隙"); !ok {
+		t.Fatalf("表情面板间隙桥应注册为可交互按钮: %v", tester.Texts())
+	}
+	tester.ClickAt(30, 56)
+	if !clicked {
+		t.Fatal("点击表情面板间隙应触发显式关闭回调")
+	}
+}
+
 // TestReactionPickerStaysOpenCrossingGap 缺陷复现：指针从点赞按钮移向表情
 // 面板时必须经过二者之间的透明间隙；间隙命中应保持面板，直到指针进入
 // 面板本体，不能刚离开工具条就关闭。

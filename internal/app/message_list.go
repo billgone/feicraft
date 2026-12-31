@@ -727,12 +727,6 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		} else {
 			bar.AttachTo(bubble, ui.AnchorTopRight, ui.AnchorTopStart).MarginStart(hoverGap)
 		}
-		// 表情面板间隙桥必须位于工具条保持区之上、PopoverBase 之下，才能
-		// 在指针跨越 4px MarginTop 间隙时命中；使用上一帧矩形避免 Element 跨 pass。
-		var pickerGap ui.Element
-		if pickerOpen && s.app.messageActions.reactionLikeRect.W > 0 && s.app.messageActions.reactionPickerRect.W > 0 {
-			pickerGap = hoverPickerGapBridge(c, s.app.messageActions.reactionLikeRect, s.app.messageActions.reactionPickerRect)
-		}
 		// 回应选择器（复用表情面板骨架，iter-024 R4）：vendor PopoverBase
 		// 承载——Esc/锚点与面板外按压关闭（按压落在点赞按钮不算外部），
 		// 空间不足自动翻转（设计 §4.3），无 ButtonBase 背景不夺焦点（自建
@@ -753,6 +747,19 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 				s.app.messageActions.reactionPickerRect = ui.Rect{}
 				c.Invalidate()
 			}
+		}
+		// 间隙桥在 PopoverBase 之后构建，稳定 Key 与显式交互标志保证 Windows
+		// 真机命中；矩形只覆盖按钮与面板之间的空白，不遮挡面板表情点击。
+		// 使用上一帧矩形避免 Element 跨 pass。
+		var pickerGap ui.Element
+		if pickerShown && s.app.messageActions.reactionLikeRect.W > 0 && s.app.messageActions.reactionPickerRect.W > 0 {
+			pickerGap = hoverPickerGapBridge(c, s.app.messageActions.reactionLikeRect, s.app.messageActions.reactionPickerRect, func() {
+				s.app.messageActions.reactionPickerOpen = false
+				s.app.messageActions.reactionPickerRect = ui.Rect{}
+				c.Invalidate()
+			})
+		}
+		if pickerShown {
 			// 2026-12-30 用户反馈：面板弹出后指针未 hover 表情按钮（即使仍在
 			// hover 保持区域内，如移到其他工具条按钮/消息气泡）时面板应消失。
 			// 指针在点赞按钮、面板本体或其上方间隙时保持；其余位置关闭面板
@@ -782,9 +789,10 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 	})
 }
 
-// hoverPickerGapBridge 在弹层之前构建点赞按钮与上一帧面板之间的透明
-// 间隙桥。稳定 Key 使桥进入下一帧命中树，指针跨越间隙时保持选择器。
-func hoverPickerGapBridge(c *ui.Context, lb, pb ui.Rect) ui.Element {
+// hoverPickerGapBridge 在弹层之后构建点赞按钮与上一帧面板之间的透明
+// 间隙桥。稳定 Key 使桥进入下一帧命中树；显式 RoleButton/OnClick 让无样式
+// 盒在 Windows 真机也参与交互命中，而不是只在 headless 中可悬停。
+func hoverPickerGapBridge(c *ui.Context, lb, pb ui.Rect, onClick func()) ui.Element {
 	if lb.W <= 0 || lb.H <= 0 || pb.W <= 0 || pb.H <= 0 {
 		return ui.Element{}
 	}
@@ -804,7 +812,9 @@ func hoverPickerGapBridge(c *ui.Context, lb, pb ui.Rect) ui.Element {
 	if bottom <= top || bottom-top > 16 {
 		return ui.Element{}
 	}
-	return ui.Box(c).Absolute().Left(x0).Top(top).Width(x1 - x0).Height(bottom - top).Key("reaction-picker-gap")
+	bridge := ui.Box(c).Absolute().Left(x0).Top(top).Width(x1 - x0).Height(bottom - top).
+		Key("reaction-picker-gap").Role(ui.RoleButton).Label("表情面板间隙")
+	return bridge.OnClick(onClick)
 }
 
 // otherMessageRow 渲染他人消息：头像 32 + 名字（组首）+ 左对齐气泡。
