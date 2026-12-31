@@ -171,6 +171,7 @@ func TestRunFailsWhenPrimaryLogCannotBeWritten(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", localFile)
 	t.Setenv("TEMP", tempDir)
 	t.Setenv("TMP", tempDir)
+	t.Setenv("TMPDIR", tempDir)
 	payload := []byte("exit 0\n")
 	outer := "nfpm_NfpmPostInstall_.ps1 [Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(payload) + "')"
 	oldArgs := os.Args
