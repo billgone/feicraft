@@ -111,14 +111,25 @@ class PushCiWorkflowTests(unittest.TestCase):
         self.assertIn("fc-match 'Noto Sans CJK SC'", job)
         self.assertLess(
             job.index("apt-get install -y fonts-noto-cjk"),
-            job.index("go test -mod=vendor ./... -count=1"),
+            job.index('mapfile -t packages < <(go list -mod=vendor ./... | grep -v \'/internal/pb\')'),
         )
+
+    def test_go_tests_exclude_generated_pb_packages(self):
+        job = self.job("build")
+        self.assertIn(
+            'mapfile -t packages < <(go list -mod=vendor ./... | grep -v \'/internal/pb\')',
+            job,
+        )
+        self.assertIn('test "${#packages[@]}" -gt 0', job)
+        self.assertIn('go test -mod=vendor -count=1 "${packages[@]}"', job)
+        self.assertNotIn("go test -mod=vendor ./... -count=1", job)
 
     def test_build_runs_python_go_checks_in_order_without_artifacts(self):
         job = self.job("build")
         steps = (
             "python -I -m unittest discover -s scripts -p 'test_*.py'",
-            "go test -mod=vendor ./... -count=1",
+            'mapfile -t packages < <(go list -mod=vendor ./... | grep -v \'/internal/pb\')',
+            'go test -mod=vendor -count=1 "${packages[@]}"',
             "go vet -mod=vendor ./...",
             "python -I scripts/build.py --target all",
         )

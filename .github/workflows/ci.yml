@@ -81,8 +81,12 @@ jobs:
       - name: 运行 Python 脚本测试
 
         run: python -I -m unittest discover -s scripts -p 'test_*.py'
-      - name: 运行 Go 测试
-        run: go test -mod=vendor ./... -count=1
+      - name: 运行 Go 测试（排除生成代码）
+        run: |
+          set -euo pipefail
+          mapfile -t packages < <(go list -mod=vendor ./... | grep -v '/internal/pb')
+          test "${#packages[@]}" -gt 0
+          go test -mod=vendor -count=1 "${packages[@]}"
       - name: 运行 Go vet
         run: go vet -mod=vendor ./...
       - name: 构建三平台二进制
