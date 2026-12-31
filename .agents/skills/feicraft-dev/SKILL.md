@@ -1,6 +1,6 @@
 ---
 name: feicraft-dev
-description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵盖 FeiCraft 的文档闭环、最多4个子代理并行交接、TDD 与 MyGo 无界面 E2E、vendor 依赖、Python 标准库构建、简体中文规范、净耗时记录和私有原型授权门禁。
+description: 开发、测试、重构、构建或发布 FeiCraft 时使用。涵盖 FeiCraft 的文档闭环、最多4个子代理并行交接、TDD 与 MyGo 无界面 E2E、vendor 依赖、Python 标准库构建、简体中文规范和净耗时记录。
 ---
 
 # FeiCraft 开发工作流
