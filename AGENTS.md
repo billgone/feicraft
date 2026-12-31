@@ -1,6 +1,6 @@
 # FeiCraft 项目规则
 
-本文件是 `D:\rea_feishu\app` 的工程规则摘要。完整流程见 [feicraft-dev 技能](.agents/skills/feicraft-dev/SKILL.md)。逆向工程任务还必须使用官方 `reverse-engineer-anything` 技能。
+本文件是工程规则摘要。完整流程见 [feicraft-dev 技能](.agents/skills/feicraft-dev/SKILL.md)。逆向工程任务还必须使用官方 `reverse-engineer-anything` 技能。
 
 ## 文档位置与仓库边界
 
@@ -19,7 +19,7 @@
 
 1. 模块为 `github.com/billgone/feicraft`，二进制为 `feicraft` / `feicraft.exe`。
 2. MyGo 使用 `v0.11.1`；所有依赖通过 vendor 提交，构建和测试使用 `-mod=vendor`，禁止本地 `replace`。
-3. tracked `build.ps1` 已删除；替代入口使用 Python 标准库脚本，支持 windows/amd64、darwin/arm64、linux/amd64。省略参数时构建当前主机平台；全目标构建命令为 `python -I scripts/build.py --target all`（在 app 根目录执行）。
+3. 使用 Python 标准库脚本，支持 windows/amd64、darwin/arm64、linux/amd64。省略参数时构建当前主机平台；全目标构建命令为 `python -I scripts/build.py --target all`（在 app 根目录执行）。
 4. 每个实现任务先写失败测试，再实现；每个阶段必须有确定性 E2E 或产物验收。UI 行为测试使用 MyGo `ui.Tester`，固定时钟并用 `Advance` 推进，禁止真实飞书和固定等待。
 5. **铁律：所有缺陷修复必须用测试钉住**——修复前先写一个能复现缺陷的失败测试，修复后该测试转绿并长期保留，防止回归；优先单元测试（便宜、快、稳定），无法 UT 覆盖的层才降级为确定性 E2E/冒烟，并在报告中注明。真机发现的缺陷同样必须先落失败 UT 再修（用假网关/注入复现真机条件），禁止只改代码不留测试。
 6. 同一时刻最多两个活动子代理；每个子代理只负责一个部分，文件范围不重叠；前一项验收后再交接下一项。只读调研可与一名写者并行。

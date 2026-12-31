@@ -14,8 +14,8 @@ github.com/gorilla/websocket                   v1.5.3                           
 github.com/mattn/go-isatty                     v0.0.24                                       MIT
 github.com/mozillazg/go-pinyin                 v0.21.0                                       MIT
 github.com/ncruces/go-strftime                 v1.1.0                                        MIT
-github.com/remyoudompheng/bigfft               v0.0.0-20230129092748-24d4a6f8daec             BSD-3-Clause
-github.com/skip2/go-qrcode                     v0.0.0-20200617195104-da1b6568686e             MIT
+github.com/remyoudompheng/bigfft               v0.0.0-20230129092748-24d4a6f8daec            BSD-3-Clause
+github.com/skip2/go-qrcode                     v0.0.0-20200617195104-da1b6568686e            MIT
 golang.org/x/image                             v0.46.0                                       BSD-3-Clause
 golang.org/x/net                               v0.59.0                                       BSD-3-Clause
 golang.org/x/sys                               v0.49.0                                       BSD-3-Clause
