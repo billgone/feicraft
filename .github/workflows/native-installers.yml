@@ -113,6 +113,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "无法读取 MSI 身份：$Path" }
             return ($json | ConvertFrom-Json)
           }
+          function Invoke-MsiNoConsole([string[]]$Arguments) {
+            $process = Start-Process msiexec.exe -ArgumentList $Arguments -PassThru
+            $deadline = [DateTime]::UtcNow.AddMinutes(10)
+            while (-not $process.HasExited) {
+              $visible = Get-Process -Name powershell,pwsh,cmd,conhost -ErrorAction SilentlyContinue |
+                Where-Object { $_.Id -ne $PID -and $_.MainWindowHandle -ne 0 -and $script:BaselineConsoleProcessIds -notcontains $_.Id }
+              if ($visible) {
+                throw ('安装/卸载过程中出现可见控制台：' + (($visible | ForEach-Object { $_.ProcessName + ':' + $_.Id }) -join ','))
+              }
+              if ([DateTime]::UtcNow -gt $deadline) { throw 'Windows Installer 执行超时' }
+              Start-Sleep -Milliseconds 50
+            }
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { throw "Windows Installer 失败：$($process.ExitCode)" }
+          }
           $installDir = Join-Path $env:LOCALAPPDATA 'Programs\FeiCraft'
           $localData = Join-Path $env:LOCALAPPDATA 'FeiCraft'
           $roamingData = Join-Path $env:APPDATA 'FeiCraft'
@@ -121,9 +136,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $localData, $roamingData | Out-Null
           Set-Content -LiteralPath $localSentinel -Value 'local-data'
           Set-Content -LiteralPath $roamingSentinel -Value 'roaming-data'
+          $script:BaselineConsoleProcessIds = @(Get-Process -Name powershell,pwsh,cmd,conhost -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -ExpandProperty Id)
           try {
-            $process = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', 'install.log') -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "首次安装失败：$($process.ExitCode)" }
+            Invoke-MsiNoConsole @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', 'install.log')
             $identity = Read-MsiIdentity $msi
             $stateJson = python -I scripts/windows_msi_state.py query --product-code $identity.ProductCode
             if ($LASTEXITCODE -ne 0) { throw '无法查询首次安装后的产品身份' }
@@ -137,6 +153,14 @@ jobs:
             if ($actual -ne "FeiCraft $version") { throw "版本不一致：$actual" }
             & $exe --smoke-test
             if ($LASTEXITCODE -ne 0) { throw 'Windows 冒烟失败' }
+            $helper = Join-Path $installDir 'feicraft-ca.exe'
+            if (-not (Test-Path $helper)) { throw '安装后缺少无窗口维护 helper' }
+            python -I -c "import sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import installers; [installers.verify_pe_subsystem(Path(value)) for value in sys.argv[1:]]" $exe $helper
+            if ($LASTEXITCODE -ne 0) { throw 'GUI PE Subsystem 验收失败' }
+            $postinstallLog = Join-Path $env:LOCALAPPDATA 'FeiCraft\postinstall.log'
+            if (-not (Select-String -LiteralPath $postinstallLog -SimpleMatch 'helper action=NfpmPostInstall exit=0' -Quiet)) {
+              throw 'postinstall helper 日志缺失或返回失败'
+            }
             $shortcutScript = Join-Path $installDir 'SetShortcutAumid.ps1'
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
             if ($LASTEXITCODE -ne 0) { throw '快捷方式 AUMID 验收失败' }
@@ -156,8 +180,7 @@ jobs:
               throw '同版本重建拒绝后登记 PackageCode 发生变化'
             }
 
-            $repair = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log') -Wait -PassThru
-            if ($repair.ExitCode -ne 0) { throw "修复/重装失败：$($repair.ExitCode)" }
+            Invoke-MsiNoConsole @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log')
 
             $nextVersion = [version]$version
             $nextText = '{0}.{1}.{2}' -f $nextVersion.Major, $nextVersion.Minor, ($nextVersion.Patch + 1)
@@ -168,19 +191,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '升级包构建失败' }
             $upgradeMsi = Join-Path (Get-Location) "upgrade\feicraft-$nextText-windows-amd64.msi"
             $upgradeIdentity = Read-MsiIdentity $upgradeMsi
-            $upgrade = Start-Process msiexec.exe -ArgumentList @('/i', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'upgrade.log') -Wait -PassThru
-            if ($upgrade.ExitCode -ne 0) { throw "升级失败：$($upgrade.ExitCode)" }
+            Invoke-MsiNoConsole @('/i', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'upgrade.log')
             $upgraded = & $exe --version
             if ($upgraded -ne "FeiCraft $nextText") { throw "升级后版本不一致：$upgraded" }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
             if ($LASTEXITCODE -ne 0) { throw '升级后快捷方式 AUMID 验收失败' }
 
-            $remove = Start-Process msiexec.exe -ArgumentList @('/x', "`"$($upgradeIdentity.ProductCode)`"", '/qn', '/norestart', '/L*v', 'uninstall.log') -Wait -PassThru
-            if ($remove.ExitCode -ne 0) { throw "卸载失败：$($remove.ExitCode)" }
+            Invoke-MsiNoConsole @('/x', "`"$($upgradeIdentity.ProductCode)`"", '/qn', '/norestart', '/L*v', 'uninstall.log')
             $stateJson = python -I scripts/windows_msi_state.py query --product-code $upgradeIdentity.ProductCode
             if ($LASTEXITCODE -ne 0) { throw '无法查询卸载后的产品状态' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'not-installed') { throw '卸载后产品仍处于登记状态' }
+            $installerLog = Join-Path $env:LOCALAPPDATA 'FeiCraft\installer.log'
+            if (-not (Select-String -LiteralPath $installerLog -SimpleMatch 'helper action=NfpmPreRemove exit=0' -Quiet)) {
+              throw 'preremove helper 日志缺失或返回失败'
+            }
             if (Test-Path $exe) { throw '卸载后仍保留已安装程序文件' }
             if ((Get-Content -LiteralPath $localSentinel) -ne 'local-data') { throw '卸载删除了 LOCALAPPDATA 用户数据' }
             if ((Get-Content -LiteralPath $roamingSentinel) -ne 'roaming-data') { throw '卸载删除了 APPDATA 用户数据' }

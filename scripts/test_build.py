@@ -188,12 +188,18 @@ class CommandTests(BuildCommandTestCase):
                 "-tags",
                 "mygo_noinspector",
                 "-ldflags",
-                "-s -w",
+                "-s -w -H windowsgui",
                 "-o",
                 str(output),
                 "./cmd/feicraft",
             ],
         )
+
+    def test_non_windows_build_keeps_console_linker_flags(self):
+        for target_name in ("linux", "darwin"):
+            with self.subTest(target=target_name):
+                command = build.build_command(build.targets_for(target_name)[0], Path("out") / target_name / "feicraft")
+                self.assertEqual(command[command.index("-ldflags") + 1], "-s -w")
 
     @mock.patch("build.subprocess.check_output", return_value=b"abc123\n")
     @mock.patch("build.app_version", return_value="1.2.3")

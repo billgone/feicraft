@@ -25,8 +25,8 @@ class MsiReaderTests(unittest.TestCase):
         self.assertEqual(package.summary_property("ProductVersion"), "1.2.3")
         self.assertEqual(package.summary_property("RevisionNumber"), "{637814E4-3600-5917-9B00-D305BFD0B19C}")
         self.assertEqual(package.summary_property("ProductName"), None)
-        self.assertEqual([row["FileName"] for row in package.table("File")], ["feicraft.exe", "SETSHO~1.PS1|SetShortcutAumid.ps1", "STOPFE~1.PS1|StopFeiCraft.ps1", "PRIVAT~1.TXT|PRIVATE-NOTICE.txt", "POSTIN~1.BAT|postinstall.bat", "LICENSE.txt", "THIRD-~1.TXT|THIRD-PARTY-NOTICES.txt"])
-        self.assertEqual(package.table("File")[1]["FileSize"], 200)
+        self.assertEqual([row["FileName"] for row in package.table("File")], ["feicraft.exe", "feicraft-ca.exe", "SETSHO~1.PS1|SetShortcutAumid.ps1", "STOPFE~1.PS1|StopFeiCraft.ps1", "PRIVAT~1.TXT|PRIVATE-NOTICE.txt", "LICENSE.txt", "THIRD-~1.TXT|THIRD-PARTY-NOTICES.txt"])
+        self.assertEqual(package.table("File")[1]["FileSize"], 150)
         self.assertEqual(len(package.table("Shortcut")), 0)
         self.assertIn("CustomAction", package.table_names)
 
@@ -48,10 +48,14 @@ class MsiReaderTests(unittest.TestCase):
         })
 
     def test_msi_identity_uses_property_table_version_when_summary_is_integer(self):
-        package = self.read(make_msi(summary_version_int=True))
-        self.assertEqual(package.summary_property("ProductVersion"), 400)
-        self.assertEqual(msi_reader.msi_identity(package)["ProductVersion"], "1.2.3")
-        msi_reader.verify_windows_package(package, "1.2.3")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.msi"
+            path.write_bytes(make_msi(summary_version_int=True))
+            msi_reader.patch_windows_user_context(path)
+            package = msi_reader.MsiPackage(path)
+            self.assertEqual(package.summary_property("ProductVersion"), 400)
+            self.assertEqual(msi_reader.msi_identity(package)["ProductVersion"], "1.2.3")
+            msi_reader.verify_windows_package(package, "1.2.3")
 
     def test_msi_identity_rejects_missing_or_invalid_guids(self):
         cases = (
@@ -76,7 +80,11 @@ class MsiReaderTests(unittest.TestCase):
                 msi_reader.verify_windows_package(self.read(make_msi(**kwargs)), "1.2.3")
 
     def test_windows_contract_verification(self):
-        msi_reader.verify_windows_package(self.read(make_msi()), "1.2.3")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.msi"
+            path.write_bytes(make_msi())
+            msi_reader.patch_windows_user_context(path)
+            msi_reader.verify_windows_package(msi_reader.MsiPackage(path), "1.2.3")
         with self.assertRaises(ValueError):
             msi_reader.verify_windows_package(self.read(make_msi(version="9.9.9")), "1.2.3")
         with self.assertRaises(ValueError):
@@ -86,31 +94,43 @@ class MsiReaderTests(unittest.TestCase):
             msi_reader.verify_windows_package(self.read(make_msi(extra=extra)), "1.2.3")
 
     def test_rejects_unsupported_custom_action_type(self):
-        extra = {"CustomAction": ([(STRING_KEY, "Action", 0), (STRING_NULL, "Type", 0), (STRING_NULL, "Source", 0), (STRING_NULL, "Target", 0)], [("NfpmPostInstall", "1", "TARGETDIR", "bad.exe"), ("NfpmPreInstall", "11298", "TARGETDIR", "powershell.exe -EncodedCommand AAAA"), ("NfpmPreRemove", "11298", "TARGETDIR", "powershell.exe -EncodedCommand AAAA")])}
+        target = '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand AAAA'
+        extra = {"CustomAction": ([(STRING_KEY, "Action", 0), (STRING_NULL, "Type", 0), (STRING_NULL, "Source", 0), (STRING_NULL, "Target", 0)], [("NfpmPostInstall", "1", "TARGETDIR", "bad.exe"), ("NfpmPreRemove", "11298", "TARGETDIR", target)])}
         with self.assertRaises(ValueError):
             msi_reader.verify_windows_package(self.read(make_msi(extra=extra)), "1.2.3")
 
-    def test_patch_clears_no_impersonate_for_script_actions(self):
+    def test_patch_clears_no_impersonate_and_uses_hidden_helper(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.msi"
-            extra = {"CustomAction": ([(STRING_KEY, "Action", 0), (STRING_NULL, "Type", 0), (STRING_NULL, "Source", 0), (STRING_NULL, "Target", 0)], [("NfpmPostInstall", "11298", "TARGETDIR", "powershell.exe -EncodedCommand AAAA"), ("NfpmPreInstall", "11298", "TARGETDIR", "powershell.exe -EncodedCommand AAAA"), ("NfpmPreRemove", "11298", "TARGETDIR", "powershell.exe -EncodedCommand AAAA")])}
+            target = '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand AAAA'
+            extra = {"CustomAction": ([(STRING_KEY, "Action", 0), (STRING_NULL, "Type", 0), (STRING_NULL, "Source", 0), (STRING_NULL, "Target", 0)], [("NfpmPostInstall", "11298", "TARGETDIR", target), ("NfpmPreRemove", "11298", "TARGETDIR", target)])}
             path.write_bytes(make_msi(extra=extra))
             msi_reader.patch_windows_user_context(path)
             package = msi_reader.MsiPackage(path)
             for row in package.table("CustomAction"):
-                if row["Action"].startswith("Nfpm") and row["Action"] != "NfpmRestoreInstallFolder":
-                    self.assertFalse(int(row["Type"]) & 0x800)
+                self.assertFalse(int(row["Type"]) & 0x800)
+                self.assertIn('"[#feicraft-ca.exe]"', row["Target"])
+                self.assertNotIn("powershell.exe", row["Target"].lower())
             msi_reader.verify_windows_package(package, "1.2.3")
 
     def test_patch_clears_integer_no_impersonate_bits(self):
-        extra = {"CustomAction": ([(STRING_KEY, "Action", 0), (INT16, "Type", 2), (STRING_NULL, "Source", 0), (STRING_NULL, "Target", 0)], [("NfpmPostInstall", 11298, "TARGETDIR", "powershell.exe -EncodedCommand AAAA"), ("NfpmPreInstall", 11298, "TARGETDIR", "powershell.exe -EncodedCommand AAAA"), ("NfpmPreRemove", 11298, "TARGETDIR", "powershell.exe -EncodedCommand AAAA")])}
+        target = '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand AAAA'
+        extra = {"CustomAction": ([(STRING_KEY, "Action", 0), (INT16, "Type", 2), (STRING_NULL, "Source", 0), (STRING_NULL, "Target", 0)], [("NfpmPostInstall", 11298, "TARGETDIR", target), ("NfpmPreRemove", 11298, "TARGETDIR", target)])}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.msi"
             path.write_bytes(make_msi(extra=extra))
             msi_reader.patch_windows_user_context(path)
             package = msi_reader.MsiPackage(path)
             self.assertTrue(all(int(row["Type"]) == 9250 for row in package.table("CustomAction")))
+            self.assertTrue(all('"[#feicraft-ca.exe]"' in row["Target"] for row in package.table("CustomAction")))
             msi_reader.verify_windows_package(package, "1.2.3")
+
+    def test_write_stream_accepts_table_prefixed_string_data_name(self):
+        package = self.read(make_msi())
+        package.cfb.entries["!#_StringData"] = package.cfb.entries.pop("_StringData")
+        payload = package.cfb.stream("_StringData")
+        package.cfb.write_stream("_StringData", payload)
+        self.assertEqual(package.cfb.stream("_StringData"), payload)
 
     def test_rejects_truncated_and_bad_ole(self):
         for payload in (b"bad", make_msi()[:100]):

@@ -117,6 +117,10 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         text = self.text()
         windows = text.split("\n  windows-verify:\n", 1)[1].split("\n  linux-verify:\n", 1)[0]
         self.assertIn("windows_msi_state.py query --product-code", windows)
+        self.assertIn("Invoke-MsiNoConsole", windows)
+        self.assertIn("MainWindowHandle", windows)
+        self.assertIn("feicraft-ca.exe", windows)
+        self.assertIn("GUI PE Subsystem", windows)
         self.assertIn("Get-FileHash", windows)
         self.assertIn("同版本重建", windows)
         self.assertIn("if ($LASTEXITCODE -eq 0)", windows)

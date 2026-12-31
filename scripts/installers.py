@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -28,6 +29,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = PROJECT_ROOT / "packaging"
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256, 512)
 UPGRADE_CODE = "{1891434A-FD40-59FD-9447-163A1C418DA4}"
+WINDOWS_HELPER_NAME = "feicraft-ca.exe"
 
 
 class InstallerError(RuntimeError):
@@ -58,19 +60,19 @@ def _json(value) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
-def render_config(platform: str, version: str, binary: Path, destination: Path) -> Path:
+def render_config(platform: str, version: str, binary: Path, destination: Path, helper: Path | None = None) -> Path:
     """把唯一版本、二进制和资产路径填入自有模板。"""
     template = PACKAGING / platform / "base.yaml"
     text = template.read_text(encoding="utf-8")
     replacements = {
         "@VERSION@": version,
         "@BINARY@": str(binary),
+        "@HELPER@": str(helper) if helper is not None else "",
         "@NOTICE@": str(PACKAGING / "PRIVATE-NOTICE.txt"),
         "@LICENSE@": str(PROJECT_ROOT / "LICENSE"),
         "@THIRD_PARTY@": str(PROJECT_ROOT / "THIRD-PARTY-NOTICES.txt"),
         "@SET_AUMID@": str(PACKAGING / "windows" / "SetShortcutAumid.ps1"),
         "@STOP_SCRIPT@": str(PACKAGING / "windows" / "StopFeiCraft.ps1"),
-        "@POSTINSTALL@": str(PACKAGING / "windows" / "postinstall.bat"),
         "@DESKTOP@": str(PACKAGING / "linux" / "feicraft.desktop"),
         "@ICONS@": "",
     }
@@ -93,10 +95,10 @@ def render_config(platform: str, version: str, binary: Path, destination: Path) 
     return destination
 
 
-def run_tool(command: list[str]) -> None:
+def run_tool(command: list[str], env: dict | None = None) -> None:
     """执行钉点工具；失败保留退出码并不发布产物。"""
     try:
-        result = subprocess.run(command, cwd=PROJECT_ROOT, check=False)
+        result = subprocess.run(command, cwd=PROJECT_ROOT, env=env, check=False)
     except OSError as error:
         raise InstallerError(f"无法执行打包工具：{error}") from error
     if result.returncode != 0:
@@ -191,6 +193,40 @@ def validate_output_dir(output_dir: Path) -> None:
 
 def _is_windows() -> bool:
     return os.name == "nt"
+
+
+def verify_pe_subsystem(path: Path, expected: int = 2) -> None:
+    """读取 PE Optional Header 的 Subsystem，Windows GUI 必须为 2。"""
+    data = Path(path).read_bytes()
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise InstallerError(f"不是有效的 PE 文件：{path}")
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_offset + 24 > len(data) or data[pe_offset:pe_offset + 4] != b"PE\0\0":
+        raise InstallerError(f"PE 头被截断：{path}")
+    optional_size = struct.unpack_from("<H", data, pe_offset + 20)[0]
+    optional = pe_offset + 24
+    if optional + 70 > optional + optional_size or optional + 70 > len(data):
+        raise InstallerError(f"PE Optional Header 被截断：{path}")
+    magic = struct.unpack_from("<H", data, optional)[0]
+    if magic not in (0x10B, 0x20B):
+        raise InstallerError(f"不支持的 PE Optional Header：{path}")
+    actual = struct.unpack_from("<H", data, optional + 68)[0]
+    if actual != expected:
+        raise InstallerError(f"PE Subsystem 不符：{path}；实际={actual}，预期={expected}")
+
+
+def build_windows_helper(staging: Path) -> Path:
+    """构建 GUI 子系统维护 helper，供 MSI 安装后/卸载前无窗口执行。"""
+    output = staging / WINDOWS_HELPER_NAME
+    environment = dict(os.environ)
+    environment.update({"GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0"})
+    run_tool([
+        "go", "build", "-mod=vendor", "-trimpath",
+        "-ldflags", "-s -w -H windowsgui",
+        "-o", str(output), "./cmd/feicraft-installer-helper",
+    ], env=environment)
+    verify_pe_subsystem(output)
+    return output
 
 
 def _guard_windows_msi_identity(staging: Path, output_dir: Path) -> None:
@@ -461,11 +497,14 @@ def run(args) -> int:
     try:
         for target in targets:
             config = staging / f"{target}.nfpm.yaml"
-            render_config("windows" if target == "windows" else "linux", version, binaries[target], config) if target != "darwin" else None
             if target == "windows":
+                verify_pe_subsystem(binaries[target])
+                helper = build_windows_helper(staging)
+                render_config("windows", version, binaries[target], config, helper)
                 output = package_windows(staging, version, binaries[target], nfpm, config)
                 msi_reader.verify_windows_package(msi_reader.MsiPackage(output), version)
             elif target == "linux":
+                render_config("linux", version, binaries[target], config)
                 output = package_linux(staging, version, binaries[target], nfpm, config)
                 verify_deb(DebPackage(output), version)
             else:

@@ -186,6 +186,7 @@ def executable_name(target: Target, name: str) -> str:
 
 def build_command(target: Target, output: Path) -> list[str]:
     """构造固定使用 vendor、静态编译和裁剪选项的 Go 命令。"""
+    linker_flags = "-s -w -H windowsgui" if target.goos == "windows" else "-s -w"
     return [
         "go",
         "build",
@@ -194,7 +195,7 @@ def build_command(target: Target, output: Path) -> list[str]:
         "-tags",
         "mygo_noinspector",
         "-ldflags",
-        "-s -w",
+        linker_flags,
         "-o",
         str(output),
         "./cmd/feicraft",

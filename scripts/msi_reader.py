@@ -167,6 +167,8 @@ class CompoundFile:
 
     def write_stream(self, name, payload):
         """原位写入等长流；支持普通扇区与 mini stream。"""
+        if name not in self.entries and not name.startswith("!#") and f"!#{name}" in self.entries:
+            name = f"!#{name}"
         if name not in self.entries:
             raise MsiError(f"MSI 缺少流：{name}")
         start, size = self.entries[name]
@@ -398,9 +400,9 @@ class MsiPackage:
         return {row["Property"]: row["Value"] for row in self.table("Property")}
 
     def use_user_context_actions(self):
-        """清除 nfpm 脚本动作的 NoImpersonate 位，使维护脚本按安装用户运行。"""
+        """清除维护动作 NoImpersonate 位，并把外层 PowerShell 换成无窗口 helper。"""
         rows = self.table("CustomAction")
-        targets = {"NfpmPreInstall", "NfpmPostInstall", "NfpmPreRemove"}
+        targets = {"NfpmPostInstall", "NfpmPreRemove"}
         if any(isinstance(row.get("Type"), int) for row in rows):
             schema = sorted(self._schemas["CustomAction"])
             widths = []
@@ -424,28 +426,57 @@ class MsiPackage:
                 cursor += len(rows) * width
             self.cfb.write_stream("!#CustomAction", raw)
             self._tables = None
-            return
-        data = bytearray(self.cfb.stream("_StringData"))
+        else:
+            data = bytearray(self.cfb.stream("_StringData"))
+            codec = "ascii" if self.pool_codepage == 0 else "utf-8" if self.pool_codepage == 65001 else "utf-16-le" if self.pool_codepage == 1200 else f"cp{self.pool_codepage}"
+            changed = set()
+            for row in rows:
+                if row.get("Action") not in targets:
+                    continue
+                old = str(row.get("Type"))
+                if old in changed:
+                    continue
+                new = str(int(old) & ~0x800).zfill(len(old))
+                if old == new:
+                    continue
+                old_bytes = old.encode(codec)
+                new_bytes = new.encode(codec)
+                if len(old_bytes) != len(new_bytes) or data.count(old_bytes) != 1:
+                    raise MsiError("无法安全定位 MSI 维护动作类型字符串")
+                data[data.index(old_bytes):data.index(old_bytes) + len(old_bytes)] = new_bytes
+                changed.add(old)
+            if changed:
+                self.cfb.write_stream("_StringData", data)
+                self._tables = None
+        self._patch_helper_target()
+
+    def _patch_helper_target(self):
+        """等长替换 nfpm 外层 PowerShell 路径为已安装 helper 的文件键。"""
+        helpers = [row for row in self.table("File") if row.get("FileName", "").split("|")[-1] == "feicraft-ca.exe"]
+        if len(helpers) != 1:
+            raise MsiError("MSI 必须恰好包含一个 feicraft-ca.exe helper")
+        helper_key = helpers[0]["File"]
+        old_prefix = '"[System64Folder]WindowsPowerShell\\v1.0\\powershell.exe"'
+        rows = [row for row in self.table("CustomAction") if row.get("Action") in {"NfpmPostInstall", "NfpmPreRemove"}]
+        unique_targets = {row.get("Target", "") for row in rows if old_prefix in row.get("Target", "")}
+        helper_prefix = f'"[#{helper_key}]"'
+        if not unique_targets:
+            if rows and all(helper_prefix in row.get("Target", "") for row in rows):
+                return
+            raise MsiError("MSI 维护动作缺少可替换的 PowerShell 外层路径")
+        if len(helper_prefix) > len(old_prefix):
+            raise MsiError("helper 文件键过长，无法等长修补 MSI Target")
+        new_prefix = helper_prefix + " " * (len(old_prefix) - len(helper_prefix))
         codec = "ascii" if self.pool_codepage == 0 else "utf-8" if self.pool_codepage == 65001 else "utf-16-le" if self.pool_codepage == 1200 else f"cp{self.pool_codepage}"
-        changed = set()
-        for row in rows:
-            if row.get("Action") not in ("NfpmPreInstall", "NfpmPostInstall", "NfpmPreRemove"):
-                continue
-            old = str(row.get("Type"))
-            if old in changed:
-                continue
-            new = str(int(old) & ~0x800).zfill(len(old))
-            if old == new:
-                continue
-            old_bytes = old.encode(codec)
-            new_bytes = new.encode(codec)
-            if len(old_bytes) != len(new_bytes) or data.count(old_bytes) != 1:
-                raise MsiError("无法安全定位 MSI 维护动作类型字符串")
-            data[data.index(old_bytes):data.index(old_bytes) + len(old_bytes)] = new_bytes
-            changed.add(old)
-        if changed:
-            self.cfb.write_stream("_StringData", data)
-            self._tables = None
+        old_bytes = old_prefix.encode(codec)
+        new_bytes = new_prefix.encode(codec)
+        if len(old_bytes) != len(new_bytes):
+            raise MsiError("helper Target 修补改变了字符串字节长度")
+        data = bytearray(self.cfb.stream("_StringData"))
+        if data.count(old_bytes) != len(unique_targets):
+            raise MsiError("无法安全定位 MSI 维护动作 Target 字符串")
+        self.cfb.write_stream("_StringData", bytes(data).replace(old_bytes, new_bytes))
+        self._tables = None
 
 
 def msi_identity(package: MsiPackage) -> dict:
@@ -481,13 +512,17 @@ def verify_windows_package(package: MsiPackage, version: str) -> None:
         raise MsiError("MSI 安装目录未指向 per-user FeiCraft")
     files = package.table("File")
     file_names = {row.get("File", "") for row in files} | {row.get("FileName", "").split("|")[-1] for row in files}
-    required = {"feicraft.exe", "SetShortcutAumid.ps1", "StopFeiCraft.ps1", "postinstall.bat", "PRIVATE-NOTICE.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"}
+    required = {"feicraft.exe", "feicraft-ca.exe", "SetShortcutAumid.ps1", "StopFeiCraft.ps1", "PRIVATE-NOTICE.txt", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"}
     if not required.issubset(file_names):
         raise MsiError(f"MSI 文件表缺少：{sorted(required - file_names)}")
+    helper = next((row for row in files if row.get("FileName", "").split("|")[-1] == "feicraft-ca.exe"), None)
+    if helper is None:
+        raise MsiError("MSI 缺少无窗口维护 helper")
+    helper_prefix = f'"[#{helper["File"]}]"'
     if package.table("Shortcut"):
         raise MsiError("MSI 不得声明快捷方式；必须由 postinstall 在文件安装后创建并设置 AUMID")
     actions = {row.get("Action"): row for row in package.table("CustomAction")}
-    for action in ("NfpmPostInstall", "NfpmPreInstall", "NfpmPreRemove"):
+    for action in ("NfpmPostInstall", "NfpmPreRemove"):
         row = actions.get(action)
         if row is None:
             raise MsiError(f"MSI 缺少维护动作：{action}")
@@ -495,19 +530,19 @@ def verify_windows_package(package: MsiPackage, version: str) -> None:
             int(row.get("Type", 0)) & 0x3F != 34
             or int(row.get("Type", 0)) & 0x800
             or row.get("Source") != "TARGETDIR"
-            or "powershell.exe" not in row.get("Target", "").lower()
+            or helper_prefix not in row.get("Target", "")
+            or "powershell.exe" in row.get("Target", "").lower()
         ):
-            raise MsiError(f"MSI 维护动作必须是 PowerShell EXE 包装动作：{action}")
+            raise MsiError(f"MSI 维护动作必须调用无窗口 helper：{action}")
     sequence = {row["Action"]: row for row in package.table("InstallExecuteSequence")}
     expected_conditions = {
-        "NfpmPreInstall": "NOT Installed",
         "NfpmPostInstall": "NOT Installed",
         "NfpmPreRemove": 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE',
     }
     for action, condition in expected_conditions.items():
         if sequence.get(action, {}).get("Condition") != condition:
             raise MsiError(f"MSI 维护动作条件不符：{action}")
-    if not (sequence["NfpmPreInstall"]["Sequence"] < sequence["InstallFiles"]["Sequence"] < sequence["NfpmPostInstall"]["Sequence"]):
+    if not (sequence["InstallFiles"]["Sequence"] < sequence["NfpmPostInstall"]["Sequence"]):
         raise MsiError("MSI 安装维护动作顺序不符")
     if not (sequence["NfpmPreRemove"]["Sequence"] < sequence["RemoveFiles"]["Sequence"]):
         raise MsiError("MSI 卸载停进程动作顺序不符")

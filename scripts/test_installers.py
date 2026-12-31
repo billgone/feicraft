@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import plistlib
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -396,11 +397,15 @@ class ArtifactVerificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "windows.yaml"
             binary = Path(directory) / "feicraft.exe"
-            installers.render_config("windows", "1.2.3", binary, output)
+            helper = Path(directory) / installers.WINDOWS_HELPER_NAME
+            installers.render_config("windows", "1.2.3", binary, output, helper)
             text = output.read_text(encoding="utf-8")
             self.assertNotIn('""', text)
             self.assertIn('version: "1.2.3"', text)
-            self.assertIn('preinstall: "', text)
+            self.assertNotIn("preinstall:", text)
+            self.assertIn(installers._json(helper), text)
+            self.assertIn('postinstall:', text)
+            self.assertIn('preremove:', text)
             self.assertIn('LICENSE', text)
             self.assertIn('THIRD-PARTY-NOTICES.txt', text)
 
@@ -410,16 +415,20 @@ class ArtifactVerificationTests(unittest.TestCase):
             installers.render_config("linux", "1.2.3", Path(directory) / "feicraft", output)
             self.assertNotIn("\nscripts:", output.read_text(encoding="utf-8"))
 
-    def test_postinstall_bat_captures_powershell_output(self):
-        script = (installers.PACKAGING / "windows" / "postinstall.bat").read_text(encoding="utf-8")
-        self.assertIn("SetShortcutAumid.ps1", script)
-        self.assertIn("postinstall.log", script)
-        self.assertIn("exit /b", script)
+    def test_hidden_helper_uses_create_no_window_and_decodes_nfpm_payload(self):
+        root = installers.PROJECT_ROOT / "cmd" / "feicraft-installer-helper"
+        windows = (root / "hidden_windows.go").read_text(encoding="utf-8")
+        main = (root / "main.go").read_text(encoding="utf-8")
+        self.assertIn("HideWindow:    true", windows)
+        self.assertIn("CREATE_NO_WINDOW", windows)
+        self.assertIn("CombinedOutput", windows)
+        self.assertIn("decodeEncodedScript", main)
+        self.assertIn("appendLog", main)
 
     def test_windows_shortcuts_are_created_by_postinstall_script(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "windows.yaml"
-            installers.render_config("windows", "1.2.3", Path(directory) / "feicraft.exe", output)
+            installers.render_config("windows", "1.2.3", Path(directory) / "feicraft.exe", output, Path(directory) / installers.WINDOWS_HELPER_NAME)
             self.assertNotIn("\n  shortcuts:", output.read_text(encoding="utf-8"))
         postinstall = (installers.PACKAGING / "windows" / "SetShortcutAumid.ps1").read_text(encoding="utf-8-sig")
         preremove = (installers.PACKAGING / "windows" / "StopFeiCraft.ps1").read_text(encoding="utf-8-sig")
@@ -438,6 +447,41 @@ class ArtifactVerificationTests(unittest.TestCase):
             payload = (installers.PACKAGING / "windows" / name).read_bytes()
             self.assertTrue(payload.startswith(b"\xef\xbb\xbf"), name)
             payload.decode("utf-8-sig")
+
+    def test_pe_subsystem_verification_accepts_gui_and_rejects_console(self):
+        def pe(subsystem):
+            data = bytearray(0x100)
+            data[:2] = b"MZ"
+            struct.pack_into("<I", data, 0x3C, 0x80)
+            data[0x80:0x84] = b"PE\0\0"
+            struct.pack_into("<H", data, 0x94, 0x80)
+            struct.pack_into("<H", data, 0x98, 0x20B)
+            struct.pack_into("<H", data, 0x98 + 68, subsystem)
+            return bytes(data)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.exe"
+            path.write_bytes(pe(2))
+            installers.verify_pe_subsystem(path)
+            path.write_bytes(pe(3))
+            with self.assertRaisesRegex(installers.InstallerError, "Subsystem"):
+                installers.verify_pe_subsystem(path)
+            path.write_bytes(b"bad")
+            with self.assertRaises(installers.InstallerError):
+                installers.verify_pe_subsystem(path)
+
+    def test_windows_helper_build_uses_gui_subsystem_and_cross_compile_env(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch("installers.run_tool") as run, mock.patch("installers.verify_pe_subsystem") as verify:
+                helper = installers.build_windows_helper(Path(directory))
+            self.assertEqual(helper.name, installers.WINDOWS_HELPER_NAME)
+            command = run.call_args.args[0]
+            self.assertIn("./cmd/feicraft-installer-helper", command)
+            self.assertEqual(command[command.index("-ldflags") + 1], "-s -w -H windowsgui")
+            environment = run.call_args.kwargs["env"]
+            self.assertEqual(environment["GOOS"], "windows")
+            self.assertEqual(environment["GOARCH"], "amd64")
+            self.assertEqual(environment["CGO_ENABLED"], "0")
+            verify.assert_called_once_with(helper)
 
     def test_deb_standard_library_reader_and_contract(self):
         with tempfile.TemporaryDirectory() as directory:
