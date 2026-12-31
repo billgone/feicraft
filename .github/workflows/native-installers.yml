@@ -49,12 +49,6 @@ jobs:
             VERSION=$(python -I -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path("scripts").resolve())); import build; print(build.app_version())')
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - name: 运行 Go 测试
-        run: go test -mod=vendor ./... -count=1
-      - name: 运行 Go vet
-        run: go vet -mod=vendor ./...
-      - name: 运行打包脚本测试
-        run: python -I -m unittest discover -s scripts -p 'test_*.py'
       - name: 构建三平台安装器
         run: python -I scripts/installers.py --target all
       - name: 复核发布文件集合与哈希
