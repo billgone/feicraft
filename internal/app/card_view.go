@@ -241,7 +241,7 @@ func cardBackgroundColor(c *ui.Context) ui.Color {
 }
 
 // cardURLOpenable 卡片按钮 URL 放行策略（迭代 016）：仅 http/https 经系统
-// 默认浏览器打开（AGENTS.md 第 7 条不在应用内开 WebView）；其余 scheme
+// 默认浏览器打开（feicraft-dev 技能第 1 节：不在应用内开 WebView）；其余 scheme
 // （dump 实证存在 lark://、sslocal://）禁用——点击不开并 Error 上报。
 func cardURLOpenable(raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))

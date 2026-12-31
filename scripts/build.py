@@ -315,7 +315,7 @@ def module_path() -> str:
 
 
 def filter_pb_packages(packages) -> list[str]:
-    """过滤掉 internal/pb 生成物包（AGENTS.md 第 13 条：禁止手工编辑）。"""
+    """过滤掉 internal/pb 生成物包（feicraft-dev 技能第 1 节：禁止手工编辑）。"""
     return [package for package in packages if PB_PATH_SEGMENT not in package]
 
 
