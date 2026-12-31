@@ -6,6 +6,15 @@
 
 <p align="center"><strong>原生桌面应用 · 省 90% 内存 · 不卡顿</strong></p>
 
+<p align="center">
+  <a href="https://github.com/billgone/feicraft/actions/workflows/ci.yml"><img src="https://github.com/billgone/feicraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/billgone/feicraft/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/billgone/feicraft" alt="Go 版本"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/billgone/feicraft" alt="许可证"></a>
+  <a href="https://github.com/billgone/feicraft/releases"><img src="https://img.shields.io/github/v/release/billgone/feicraft?include_prereleases" alt="最新 Release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="支持平台">
+  <a href="https://github.com/billgone/feicraft/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/coverage-87.55%25-success" alt="覆盖率"></a>
+</p>
+
 <p align="center">跨平台（Windows / Linux / macOS）的飞书桌面客户端。</p>
 
 > 当前状态：首版正在准备发布。
@@ -53,6 +62,16 @@
 python -I scripts/build.py --target all
 python -I scripts/installers.py --target all
 ```
+
+## 测试与覆盖率
+
+```bash
+go test -mod=vendor ./... -count=1
+go vet -mod=vendor ./...
+python -I scripts/build.py coverage
+```
+
+覆盖率徽章为 **2027-01-01 本地快照：87.55%（18929/21621 条语句）**，按项目口径排除 `internal/pb` 生成代码；它不是在线动态覆盖率。CI 状态、Go 版本、许可证和最新 Release 徽章会随 GitHub 数据更新。
 
 ## 许可
 
