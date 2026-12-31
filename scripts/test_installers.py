@@ -147,13 +147,66 @@ class InstallerFlowTests(unittest.TestCase):
             self.assertEqual(installers.main(self.args("--target", "linux")), 0)
         self.assertEqual(events, ["build", "tool", "package"])
 
-    def test_output_refusal_and_failure_cleanup(self):
-        (self.root / "out").mkdir(parents=True)
-        (self.root / "out" / installers.artifact_name("linux", "1.2.3")).write_bytes(b"old")
+    def test_existing_output_is_replaced_after_successful_publish(self):
+        output = self.root / "out"
+        output.mkdir(parents=True)
+        (output / installers.artifact_name("linux", "1.2.3")).write_bytes(b"old")
+        (output / "stale.txt").write_text("old", encoding="utf-8")
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / installers.artifact_name("linux", "1.2.3")).write_bytes(b"new")
+        installers.publish(staging, output, False)
+        self.assertEqual((output / installers.artifact_name("linux", "1.2.3")).read_bytes(), b"new")
+        self.assertFalse((output / "stale.txt").exists())
+        self.assertFalse(staging.exists())
+
+    def test_failed_build_preserves_existing_output(self):
+        output = self.root / "out"
+        output.mkdir(parents=True)
+        old = output / installers.artifact_name("linux", "1.2.3")
+        old.write_bytes(b"old")
         self.write_build()
-        with mock.patch("installers.build.app_version", return_value="1.2.3"):
-            self.assertEqual(installers.main(self.args("--target", "linux", "--skip-build")), 1)
-        self.assertEqual((self.root / "out" / installers.artifact_name("linux", "1.2.3")).read_bytes(), b"old")
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.subprocess.run", return_value=subprocess.CompletedProcess([], 1)):
+            self.assertEqual(installers.main(self.args("--target", "linux")), 1)
+        self.assertEqual(old.read_bytes(), b"old")
+
+    def test_dry_run_allows_existing_output_without_changes(self):
+        output = self.root / "out"
+        output.mkdir(parents=True)
+        old = output / installers.artifact_name("linux", "1.2.3")
+        old.write_bytes(b"old")
+        self.write_build()
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.subprocess.run") as run, mock.patch("installers.package_tools.ensure_tool") as tool:
+            self.assertEqual(installers.main(self.args("--target", "linux", "--skip-build", "--dry-run")), 0)
+        run.assert_not_called()
+        tool.assert_not_called()
+        self.assertEqual(old.read_bytes(), b"old")
+
+    def test_publish_restores_old_output_when_staging_replace_fails(self):
+        output = self.root / "out"
+        output.mkdir(parents=True)
+        old = output / installers.artifact_name("linux", "1.2.3")
+        old.write_bytes(b"old")
+        staging = self.root / "staging"
+        staging.mkdir()
+        (staging / installers.artifact_name("linux", "1.2.3")).write_bytes(b"new")
+        original_replace = Path.replace
+        def replace(path, target):
+            if Path(path) == staging:
+                raise OSError("simulated publish failure")
+            return original_replace(path, target)
+        with mock.patch("installers.Path.replace", autospec=True, side_effect=replace) as replace_mock:
+            with self.assertRaisesRegex(OSError, "simulated publish failure"):
+                installers.publish(staging, output, False)
+        self.assertTrue(replace_mock.called)
+        self.assertEqual(old.read_bytes(), b"old")
+        self.assertTrue(staging.exists())
+
+    def test_output_safety_rejects_project_and_filesystem_roots(self):
+        for output in (installers.PROJECT_ROOT, installers.PROJECT_ROOT.parent, Path(installers.PROJECT_ROOT.anchor)):
+            with self.subTest(output=output):
+                with self.assertRaises(installers.InstallerError):
+                    installers.validate_output_dir(output)
 
     def test_default_dry_run_still_requires_real_inputs(self):
         with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch("installers.subprocess.run") as run, mock.patch("installers.package_tools.ensure_tool") as tool:

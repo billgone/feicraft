@@ -167,8 +167,20 @@ def validate_build_info(target: str, version: str, bin_dir: Path) -> Path:
     return artifact
 
 
+def validate_output_dir(output_dir: Path) -> None:
+    """拒绝会把文件系统根目录或 app 仓库整体删除的危险输出路径。"""
+    resolved = Path(output_dir).resolve()
+    project_root = PROJECT_ROOT.resolve()
+    if resolved == Path(resolved.anchor) or resolved == project_root or resolved in project_root.parents:
+        raise InstallerError(f"拒绝使用文件系统或 app 仓库根目录作为产物输出目录：{resolved}")
+
+
 def publish(staging: Path, output_dir: Path, all_targets: bool) -> None:
-    """整批原子发布；不覆盖旧产物，也不留下误导性旧清单。"""
+    """整批发布；新产物核对成功后替换旧目录，发布失败则恢复旧目录。"""
+    validate_output_dir(output_dir)
+    output_dir = Path(output_dir)
+    if output_dir.is_symlink() or (output_dir.exists() and not output_dir.is_dir()):
+        raise InstallerError(f"输出路径不是普通目录，拒绝替换：{output_dir}")
     allowed_suffixes = {".msi", ".deb", ".dmg"}
     for path in staging.iterdir():
         if not path.is_file() or path.is_symlink() or (path.suffix not in allowed_suffixes and path.name != "SHA256SUMS.txt"):
@@ -177,9 +189,22 @@ def publish(staging: Path, output_dir: Path, all_targets: bool) -> None:
         raise InstallerError("部分构建不得包含完整校验和")
     write_checksums(staging, all_targets)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
     if output_dir.exists():
-        raise FileExistsError(f"拒绝覆盖旧产物目录：{output_dir}")
-    staging.replace(output_dir)
+        backup = Path(tempfile.mkdtemp(prefix=".old-installers-", dir=output_dir.parent))
+        backup.rmdir()
+        output_dir.replace(backup)
+    try:
+        staging.replace(output_dir)
+    except OSError:
+        if backup is not None:
+            try:
+                backup.replace(output_dir)
+            except OSError as error:
+                raise InstallerError(f"发布新产物失败且无法恢复旧目录；备份保留在：{backup}") from error
+        raise
+    if backup is not None:
+        shutil.rmtree(backup)
 
 
 def write_checksums(output_dir: Path, all_targets: bool) -> None:
@@ -342,8 +367,7 @@ def run(args) -> int:
     version = build.app_version()
     targets = list(build.TARGET_MATRIX) if args.target == "all" else [args.target]
     bin_dir, output_dir, tools_dir = (Path(value).resolve() for value in (args.bin_dir, args.output_dir, args.tools_dir))
-    if output_dir.exists():
-        raise FileExistsError(f"拒绝覆盖旧产物目录：{output_dir}")
+    validate_output_dir(output_dir)
     binaries = {}
     if args.dry_run:
         for target in targets:
