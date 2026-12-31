@@ -1,5 +1,6 @@
 """安装器编排、构建输入指纹、deb/DMG 与输出布局的离线测试。"""
 
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -108,6 +109,31 @@ class InstallerFlowTests(unittest.TestCase):
         info = {"schema_version": 1, "product": "FeiCraft", "version": version, "commit": "abc", "target": {"goos": goos, "goarch": goarch}, "binary": {"path": name, "sha256": hashlib.sha256(b"binary").hexdigest()}, "build": {"command": ["go", "build"], "cgo_enabled": False}}
         (directory / "build-info.json").write_text(json.dumps(info), encoding="utf-8")
         return artifact, info
+
+    def test_timestamped_output_dir_uses_timestamp_and_avoids_collisions(self):
+        base = self.root / "dist"
+        (base / "installers-20270101-120000").mkdir(parents=True)
+        output = installers.timestamped_output_dir(base, datetime(2027, 1, 1, 12, 0, 0))
+        self.assertEqual(output, base / "installers-20270101-120000-2")
+
+    def test_missing_output_dir_selects_timestamped_local_directory(self):
+        self.write_build()
+        automatic = self.root / "dist" / "installers-20270101-120000"
+        with mock.patch("installers.build.app_version", return_value="1.2.3"), mock.patch(
+            "installers.timestamped_output_dir", return_value=automatic
+        ) as timestamp, mock.patch("installers.subprocess.run") as run, mock.patch(
+            "installers.package_tools.ensure_tool"
+        ) as tool:
+            code = installers.main([
+                "--bin-dir", str(self.root / "bin"), "--tools-dir", str(self.root / "tools"),
+                "--target", "linux", "--skip-build", "--dry-run",
+            ])
+        self.assertEqual(code, 0)
+        timestamp.assert_called_once_with(installers.PROJECT_ROOT / "dist")
+        run.assert_not_called()
+        tool.assert_not_called()
+        self.assertFalse(automatic.exists())
+        self.assertIsNone(installers.parse_args(["--target", "linux"]).output_dir)
 
     def test_dry_run_has_no_side_effects(self):
         for target in ("windows", "darwin", "linux"):

@@ -88,7 +88,7 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
 
     def test_complete_build_verifies_assets_and_checksums(self):
         text = self.text()
-        self.assertIn("python -I scripts/installers.py --target all", text)
+        self.assertIn("python -I scripts/installers.py --target all --output-dir dist/installers", text)
         self.assertIn(
             "python -I scripts/github_release.py verify-assets --directory dist/installers", text
         )

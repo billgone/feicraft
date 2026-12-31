@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -31,6 +32,18 @@ UPGRADE_CODE = "{1891434A-FD40-59FD-9447-163A1C418DA4}"
 
 class InstallerError(RuntimeError):
     """安装器流程失败；不得发布部分产物。"""
+
+
+def timestamped_output_dir(base: Path, now=None) -> Path:
+    """为本地开发生成不覆盖旧候选的时间戳目录，不创建任何文件。"""
+    base = Path(base)
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    candidate = base / f"installers-{stamp}"
+    index = 2
+    while candidate.exists():
+        candidate = base / f"installers-{stamp}-{index}"
+        index += 1
+    return candidate
 
 
 def artifact_name(target: str, version: str) -> str:
@@ -411,7 +424,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="生成 FeiCraft 三平台原生安装器（私有候选）")
     parser.add_argument("-t", "--target", choices=("windows", "darwin", "linux", "all"), default=build.default_target())
     parser.add_argument("--bin-dir", default=str(PROJECT_ROOT / "bin"))
-    parser.add_argument("-o", "--output-dir", default=str(PROJECT_ROOT / "dist" / "installers"))
+    parser.add_argument("-o", "--output-dir", help="固定输出目录；省略时本地使用时间戳目录，CI 必须显式指定")
     parser.add_argument("--tools-dir", default=str(PROJECT_ROOT / "dist" / "tools"))
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -421,7 +434,8 @@ def parse_args(argv=None):
 def run(args) -> int:
     version = build.app_version()
     targets = list(build.TARGET_MATRIX) if args.target == "all" else [args.target]
-    bin_dir, output_dir, tools_dir = (Path(value).resolve() for value in (args.bin_dir, args.output_dir, args.tools_dir))
+    bin_dir, tools_dir = (Path(value).resolve() for value in (args.bin_dir, args.tools_dir))
+    output_dir = Path(args.output_dir).resolve() if args.output_dir else timestamped_output_dir(PROJECT_ROOT / "dist").resolve()
     validate_output_dir(output_dir)
     binaries = {}
     if args.dry_run:

@@ -50,7 +50,7 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: 构建三平台安装器
-        run: python -I scripts/installers.py --target all
+        run: python -I scripts/installers.py --target all --output-dir dist/installers
       - name: 复核发布文件集合与哈希
         run: python -I scripts/github_release.py verify-assets --directory dist/installers
       - name: 复核完整校验和

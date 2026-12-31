@@ -60,7 +60,10 @@
 
 ```bash
 python -I scripts/build.py --target all
+# 本地开发默认输出到 dist/installers-YYYYMMDD-HHMMSS，避免覆盖旧候选
 python -I scripts/installers.py --target all
+# CI/发布或需要固定目录时显式指定
+python -I scripts/installers.py --target all --output-dir dist/installers
 ```
 
 ## 测试
