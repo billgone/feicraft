@@ -8,11 +8,11 @@
 
 <p align="center">
   <a href="https://github.com/billgone/feicraft/actions/workflows/ci.yml"><img src="https://github.com/billgone/feicraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/billgone/feicraft/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/billgone/feicraft" alt="Go 版本"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/billgone/feicraft" alt="许可证"></a>
-  <a href="https://github.com/billgone/feicraft/releases"><img src="https://img.shields.io/github/v/release/billgone/feicraft?include_prereleases" alt="最新 Release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="支持平台">
-  <a href="https://github.com/billgone/feicraft/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/coverage-87.55%25-success" alt="覆盖率"></a>
+  <a href="https://github.com/billgone/feicraft/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/billgone/feicraft" alt="Go Version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/billgone/feicraft" alt="LICENSE"></a>
+  <a href="https://github.com/billgone/feicraft/releases"><img src="https://img.shields.io/github/v/release/billgone/feicraft?include_prereleases" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Supported OS">
+  <a href="https://github.com/billgone/feicraft/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/coverage-87.55%25-success" alt="Coverage"></a>
 </p>
 
 <p align="center">跨平台（Windows / Linux / macOS）的飞书桌面客户端。</p>
@@ -28,7 +28,7 @@
 - **没有 JavaScript / WebView**：不是 Electron 或 Tauri 应用，不内嵌 Chromium，也不承担浏览器运行时的额外开销。
 - **真正的原生桌面 UI**：界面直接使用原生 GPU 桌面渲染能力，流畅、低延迟的交互体验。
 
-## 内存采样对比：88.4 MB vs 1,643.4 MB
+## 内存采样对比：<span style="color:green">88.4 MB</span> vs <span style="color:yellow">1,643.4 MB</span>
 
 截图中，`feicraft.exe` 是本程序；`Feishu.exe` 是飞书官方客户端（使用 Electron）。
 
@@ -63,15 +63,13 @@ python -I scripts/build.py --target all
 python -I scripts/installers.py --target all
 ```
 
-## 测试与覆盖率
+## 测试
 
 ```bash
 go test -mod=vendor ./... -count=1
 go vet -mod=vendor ./...
 python -I scripts/build.py coverage
 ```
-
-覆盖率徽章为 **2027-01-01 本地快照：87.55%（18929/21621 条可覆盖语句）**，按项目口径排除 `internal/pb` 生成代码；它不是在线动态覆盖率，也不等同于代码行覆盖率。CI 状态、Go 版本、许可证和最新 Release 徽章会随 GitHub 数据更新。
 
 ## 许可
 
