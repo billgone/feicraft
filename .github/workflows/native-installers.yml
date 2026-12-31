@@ -1,4 +1,4 @@
-name: 三平台原生安装器候选
+name: 安装器
 
 on:
   workflow_dispatch:
