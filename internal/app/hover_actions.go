@@ -104,12 +104,14 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 			// 按钮再重新悬停（真机 2026-12-29 用户反馈：点击不得连带弹面板）。
 			a.messageActions.reactionPickerSuppressed = true
 			a.messageActions.reactionPickerOpen = false
+			a.messageActions.reactionPickerRect = ui.Rect{}
 		}
 		if a != nil {
 			a.messageActions.reactionLikeCell = like
 			// 切换到其他消息的工具条时收掉旧消息的回应选择器（单开）。
 			if a.messageActions.reactionPickerOpen && a.messageActions.reactionPickerMessageID != messageID {
 				a.messageActions.reactionPickerOpen = false
+				a.messageActions.reactionPickerRect = ui.Rect{}
 			}
 			// iter-024 R4：指针进入点赞按钮（帧内 Hovered 判定）直接打开回应
 			// 选择器——真机 hover 只会由悬停变化触发一帧，不能依赖"连续两帧"

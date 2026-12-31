@@ -707,6 +707,9 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		bridgeHovered := hoverToolbarKeepRegionHovered(c, bubble.Bounds(), hoverToolbarTargetRect(bubble.Bounds(), self), self)
 		bar := hoverToolbar(c, s.app, actionState, message)
 		bar.Key("hover-toolbar:" + key)
+		if s.app != nil {
+			s.app.messageActions.reactionLikeRect = s.app.messageActions.reactionLikeCell.Bounds()
+		}
 		// iter-024 R1 官方位置（2026-12-29 截图裁决，推翻 iter-009 N-5
 		// "自己消息下方左对齐"与 iter-011"他人消息垂直居中"）：他人=气泡
 		// 右缘+hoverGap、自己=气泡左缘镜像，均与气泡顶部对齐。沿用气泡
@@ -724,6 +727,12 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		} else {
 			bar.AttachTo(bubble, ui.AnchorTopRight, ui.AnchorTopStart).MarginStart(hoverGap)
 		}
+		// 表情面板间隙桥必须位于工具条保持区之上、PopoverBase 之下，才能
+		// 在指针跨越 4px MarginTop 间隙时命中；使用上一帧矩形避免 Element 跨 pass。
+		var pickerGap ui.Element
+		if pickerOpen && s.app.messageActions.reactionLikeRect.W > 0 && s.app.messageActions.reactionPickerRect.W > 0 {
+			pickerGap = hoverPickerGapBridge(c, s.app.messageActions.reactionLikeRect, s.app.messageActions.reactionPickerRect)
+		}
 		// 回应选择器（复用表情面板骨架，iter-024 R4）：vendor PopoverBase
 		// 承载——Esc/锚点与面板外按压关闭（按压落在点赞按钮不算外部），
 		// 空间不足自动翻转（设计 §4.3），无 ButtonBase 背景不夺焦点（自建
@@ -738,8 +747,10 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 				s.app.reactionPickerSheet(c, key, panel)
 			})
 			pickerShown = true
+			s.app.messageActions.reactionPickerRect = picker.Bounds()
 			if picker.Dismissed() {
 				s.app.messageActions.reactionPickerSuppressed = true
+				s.app.messageActions.reactionPickerRect = ui.Rect{}
 				c.Invalidate()
 			}
 			// 2026-12-30 用户反馈：面板弹出后指针未 hover 表情按钮（即使仍在
@@ -747,12 +758,14 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 			// 指针在点赞按钮、面板本体或其上方间隙时保持；其余位置关闭面板
 			//（工具条仍按保持区域规则显示）。
 			like := s.app.messageActions.reactionLikeCell
-			if !like.Hovered() && !picker.Hovered() && !hoverPickerGapHovered(c, like, picker) {
+			gapHovered := pickerGap.Valid() && pickerGap.Hovered()
+			if !like.Hovered() && !picker.Hovered() && !gapHovered {
 				s.app.messageActions.reactionPickerOpen = false
+				s.app.messageActions.reactionPickerRect = ui.Rect{}
 				c.Invalidate()
 			}
 		}
-		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen || bridgeHovered || (pickerShown && picker.Hovered()) {
+		if bubbleHovered || bar.Hovered() || label.Hovered() || menuOpen || bridgeHovered || (pickerShown && picker.Hovered()) || (pickerGap.Valid() && pickerGap.Hovered()) {
 			s.hoverKeep = key
 			return
 		}
@@ -762,24 +775,22 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		if s.app != nil && s.app.messageActions.reactionPickerOpen && s.app.messageActions.reactionPickerMessageID == key {
 			s.app.messageActions.reactionPickerOpen = false
 			s.app.messageActions.reactionPickerSuppressed = false
+			s.app.messageActions.reactionPickerRect = ui.Rect{}
 		}
 		s.hoverKeep = ""
 		c.Invalidate()
 	})
 }
 
-// hoverPickerGapHovered 检测指针是否位于点赞按钮与回应面板之间的间隙带
-// （PopoverBase 的 MarginTop 间隙）：面板已弹出时仅按钮+面板+该间隙视为
-// 悬停有效区，其余位置（同工具条其他按钮/气泡等）应关闭面板。矩形无效
-// （首帧布局尚未产生）返回 false，此时指针必在按钮上（打开条件）不受影响。
-func hoverPickerGapHovered(c *ui.Context, like, picker ui.Element) bool {
-	lb, pb := like.Bounds(), picker.Bounds()
+// hoverPickerGapBridge 在弹层之前构建点赞按钮与上一帧面板之间的透明
+// 间隙桥。稳定 Key 使桥进入下一帧命中树，指针跨越间隙时保持选择器。
+func hoverPickerGapBridge(c *ui.Context, lb, pb ui.Rect) ui.Element {
 	if lb.W <= 0 || lb.H <= 0 || pb.W <= 0 || pb.H <= 0 {
-		return false
+		return ui.Element{}
 	}
 	x0, x1 := maxFloat(lb.X, pb.X), minFloat(lb.X+lb.W, pb.X+pb.W)
 	if x1 <= x0 {
-		return false
+		return ui.Element{}
 	}
 	var top, bottom float32
 	switch {
@@ -788,12 +799,12 @@ func hoverPickerGapHovered(c *ui.Context, like, picker ui.Element) bool {
 	case pb.Y+pb.H <= lb.Y:
 		top, bottom = pb.Y+pb.H, lb.Y
 	default:
-		return false
+		return ui.Element{}
 	}
 	if bottom <= top || bottom-top > 16 {
-		return false
+		return ui.Element{}
 	}
-	return ui.Box(c).Absolute().Left(x0).Top(top).Width(x1 - x0).Height(bottom - top).Hovered()
+	return ui.Box(c).Absolute().Left(x0).Top(top).Width(x1 - x0).Height(bottom - top).Key("reaction-picker-gap")
 }
 
 // otherMessageRow 渲染他人消息：头像 32 + 名字（组首）+ 左对齐气泡。

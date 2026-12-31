@@ -129,6 +129,7 @@ func (a *App) reactionPickerSheet(c *ui.Context, messageID string, panel ui.Elem
 						// 回应用途：以 keyMap 键发送回应并关闭选择器。
 						a.reactToMessageWithTypeNow(messageID, emojiReactionKey(name))
 						a.messageActions.reactionPickerOpen = false
+						a.messageActions.reactionPickerRect = ui.Rect{}
 						c.Invalidate()
 					})
 				}

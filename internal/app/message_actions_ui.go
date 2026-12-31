@@ -36,15 +36,19 @@ type messageActionsUIState struct {
 	reactionPickerSuppressed bool
 	reactionLikeCell         ui.Element
 	reactionEmojiList        ui.ListState
-	forwardOpen              bool
-	forwardMessageID         string
-	forwardThread            bool
-	forwardTarget            string
-	forwardPending           bool
-	forwardDone              chan error
-	moreOpen                 bool
-	moreMessageID            string
-	moreText                 string
+	// reactionLikeRect/reactionPickerRect 保存上一帧按钮与面板矩形，用于在
+	// 弹层之前构建稳定的透明间隙桥；指针跨越二者时不会因间隙未命中而关闭。
+	reactionLikeRect   ui.Rect
+	reactionPickerRect ui.Rect
+	forwardOpen        bool
+	forwardMessageID   string
+	forwardThread      bool
+	forwardTarget      string
+	forwardPending     bool
+	forwardDone        chan error
+	moreOpen           bool
+	moreMessageID      string
+	moreText           string
 	// threadHovered 记录上一帧整个详情消息行的 hover，用于按需构建隐藏工具条。
 	threadHovered map[string]bool
 	notice        string

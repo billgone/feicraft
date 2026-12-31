@@ -346,6 +346,51 @@ func TestProjectMessageReactionsSkipsClearedReactions(t *testing.T) {
 	}
 }
 
+// TestReactionPickerStaysOpenCrossingGap 缺陷复现：指针从点赞按钮移向表情
+// 面板时必须经过二者之间的透明间隙；间隙命中应保持面板，直到指针进入
+// 面板本体，不能刚离开工具条就关闭。
+func TestReactionPickerStaysOpenCrossingGap(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_panel_gap", "oc_a", "ou_a", "面板间隙保持测试")
+	hoverActionsMessage(t, tester, "面板间隙保持测试")
+	waitReactionRefreshSettled(t, tester, a)
+	hoverLikeCenter(t, tester)
+	tester.Frame()
+	tester.Frame()
+	if _, ok := tester.Find("表情选择器"); !ok {
+		t.Fatalf("hover 点赞应弹出回应选择器: %v", tester.Texts())
+	}
+	like, ok := tester.Access("点赞")
+	if !ok {
+		t.Fatal("点赞按钮未渲染")
+	}
+	picker, ok := tester.Find("表情选择器")
+	if !ok {
+		t.Fatal("表情选择器未渲染")
+	}
+	x := (maxFloat(like.Bounds.X, picker.X) + minFloat(like.Bounds.X+like.Bounds.W, picker.X+picker.W)) / 2
+	var y float32
+	switch {
+	case like.Bounds.Y+like.Bounds.H <= picker.Y:
+		y = (like.Bounds.Y + like.Bounds.H + picker.Y) / 2
+	case picker.Y+picker.H <= like.Bounds.Y:
+		y = (picker.Y + picker.H + like.Bounds.Y) / 2
+	default:
+		t.Fatalf("点赞按钮与面板没有可跨越间隙: like=%+v picker=%+v", like.Bounds, picker)
+	}
+	tester.Move(x, y)
+	tester.Frame()
+	if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
+		t.Fatalf("指针跨越点赞与面板间隙时选择器应保持: like=%+v picker=%+v", like.Bounds, picker)
+	}
+	tester.Move(picker.X+picker.W/2, picker.Y+picker.H/2)
+	tester.Frame()
+	if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
+		t.Fatal("指针进入面板本体后选择器应保持")
+	}
+}
+
 // TestReactionPickerClosesWhenPointerLeavesEmojiButton 缺陷复现（2026-12-30
 // 用户真机反馈）：表情面板弹出后，即使指针移出点赞按钮但仍在 hover 保持
 // 区域内（其他工具条按钮/消息气泡），面板也应消失；不是只有移出保持区域
