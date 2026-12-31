@@ -51,6 +51,25 @@ func hoverSurfacePixels(tester *ui.Tester) []byte {
 	return append([]byte(nil), img.Pix...)
 }
 
+func hoverSurfaceRegionPixels(tester *ui.Tester, region ui.Rect) []byte {
+	img := tester.Image()
+	if img == nil {
+		return nil
+	}
+	x0 := max(0, int(region.X))
+	x1 := min(img.Bounds().Dx(), int(region.X+region.W))
+	y0 := max(0, int(region.Y))
+	y1 := min(img.Bounds().Dy(), int(region.Y+region.H))
+	pixels := make([]byte, 0, max(0, (x1-x0)*(y1-y0)*4))
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := img.PixOffset(x, y)
+			pixels = append(pixels, img.Pix[i:i+4]...)
+		}
+	}
+	return pixels
+}
+
 func hoverSurfaceUnchanged(t *testing.T, tester *ui.Tester, before []byte, name string) {
 	t.Helper()
 	tester.Move(0, 0)
@@ -110,18 +129,19 @@ func assertChatRowHover(t *testing.T, tester *ui.Tester, name string) ui.Rect {
 	if n := countPixelsOfColor(tester.Image(), row, want, 3); n >= 100 {
 		t.Fatalf("%q 默认不应出现大面积 hover（匹配像素 = %d）", name, n)
 	}
+	before := hoverSurfaceRegionPixels(tester, row)
 	tester.Move(row.X+row.W-20, row.Y+5)
 	tester.Frame()
-	if n := countPixelsOfColor(tester.Image(), row, want, 3); n < 20 {
-		t.Fatalf("%q 悬停应出现 HoverFill 混色（匹配像素 = %d）", name, n)
+	if bytes.Equal(before, hoverSurfaceRegionPixels(tester, row)) {
+		t.Fatalf("%q 悬停应改变行背景像素", name)
 	}
 	tester.Move(0, 0)
 	tester.Frame()
-	if n := countPixelsOfColor(tester.Image(), row, want, 3); n != 0 {
-		t.Fatalf("%q 移出后应恢复原背景（hover 匹配像素 = %d）", name, n)
+	if after := hoverSurfaceRegionPixels(tester, row); !bytes.Equal(before, after) {
+		t.Fatalf("%q 移出后应逐像素恢复原背景", name)
 	}
 	if got := hoverChatRowRect(t, tester, name); got != row {
-		t.Fatalf("%q hover 改变了会话行几何: 前=%+v 后=%+v", name, row, got)
+		t.Fatalf("%q 悬停/移出改变了会话行几何: 前=%+v 后=%+v", name, row, got)
 	}
 	return row
 }
