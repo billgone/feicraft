@@ -392,10 +392,13 @@ func TestNewValidatesConfigAndAppliesDefaults(t *testing.T) {
 	}
 }
 
-// Dir 缺省时回落到用户缓存目录；LocalAppData 指向临时目录保证确定性，
-// 环境变量为空时必须显式报错而不是写进未知位置。
+// Dir 缺省时回落到用户缓存目录；同时设置各平台的缓存环境变量，
+// 避免 Windows 专用假设在 Linux/macOS CI 上失效。
 func TestNewResolvesDefaultDirFromUserCacheDir(t *testing.T) {
-	t.Setenv("LocalAppData", t.TempDir())
+	baseDir := t.TempDir()
+	t.Setenv("LocalAppData", baseDir)
+	t.Setenv("XDG_CACHE_HOME", baseDir)
+	t.Setenv("HOME", baseDir)
 	service, err := New(Config{AccountID: "acct"}, &fakeDownloader{})
 	if err != nil {
 		t.Fatal(err)
@@ -408,6 +411,8 @@ func TestNewResolvesDefaultDirFromUserCacheDir(t *testing.T) {
 		t.Fatalf("objects 目录未创建: %v", err)
 	}
 	t.Setenv("LocalAppData", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
 	if _, err := New(Config{}, &fakeDownloader{}); err == nil {
 		t.Fatal("用户缓存目录不可得时应报错")
 	}
