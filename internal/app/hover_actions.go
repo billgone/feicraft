@@ -103,23 +103,16 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 			// 点击只发回应：抑制选择器弹出并关闭已开的面板，直到指针离开
 			// 按钮再重新悬停（真机 2026-12-29 用户反馈：点击不得连带弹面板）。
 			a.messageActions.reactionPickerSuppressed = true
-			a.messageActions.reactionPickerOpen = false
-			a.messageActions.reactionPickerRect = ui.Rect{}
+			a.messageActions.closeReactionPicker()
 		}
 		if a != nil {
 			a.messageActions.reactionLikeCell = like
 			// 切换到其他消息的工具条时收掉旧消息的回应选择器（单开）。
 			if a.messageActions.reactionPickerOpen && a.messageActions.reactionPickerMessageID != messageID {
-				a.messageActions.reactionPickerOpen = false
-				a.messageActions.reactionPickerRect = ui.Rect{}
+				a.messageActions.closeReactionPicker()
 			}
-			// iter-024 R4：指针进入点赞按钮（帧内 Hovered 判定）直接打开回应
-			// 选择器——真机 hover 只会由悬停变化触发一帧，不能依赖"连续两帧"
-			// （那会让面板表现为按下鼠标才弹出、松开消失，真机 2026-12-29
-			// 用户反馈）。按压帧不打开（like.Pressed()）：指针若在进入同一帧
-			// 按下左键，同帧开面板会触发二次构建 pass 致 vendor press-lost
-			// 取消按压、吞掉点赞点击（headless 实测）；点击在松开帧经
-			// Clicked() 置抑制并关闭面板，指针离开按钮后复位。
+			// 官方 rc-trigger 语义：进入 300ms 后打开；按压帧不打开，避免
+			// press-lost 吞掉点赞点击。离开按钮时取消尚未完成的打开任务。
 			hovered := like.Hovered()
 			// 仅在指针真正离开按钮（非 busy/断线导致的禁用）时复位重开抑制：
 			// 点击后请求在途会禁用按钮使 Hovered()=false，若此时复位，请求
@@ -127,11 +120,26 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 			if !hovered && state.connected && !reactionBusy {
 				a.messageActions.reactionPickerSuppressed = false
 			}
-			if state.connected && !reactionBusy && hovered && !like.Pressed() &&
-				!a.messageActions.reactionPickerSuppressed &&
-				(!a.messageActions.reactionPickerOpen || a.messageActions.reactionPickerMessageID != messageID) {
-				a.messageActions.reactionPickerOpen = true
-				a.messageActions.reactionPickerMessageID = messageID
+			canOpen := state.connected && !reactionBusy && hovered && !like.Pressed() &&
+				!a.messageActions.reactionPickerSuppressed
+			switch {
+			case !canOpen:
+				a.messageActions.cancelReactionPickerPending()
+			case a.messageActions.reactionPickerOpen:
+				a.messageActions.reactionPickerCloseAt = time.Time{}
+			default:
+				now := c.Now()
+				if a.messageActions.reactionPickerPendingID != messageID {
+					a.messageActions.reactionPickerPendingID = messageID
+					a.messageActions.reactionPickerOpenAt = now.Add(reactionPickerEnterDelay)
+					c.After(reactionPickerEnterDelay)
+				} else if !now.Before(a.messageActions.reactionPickerOpenAt) {
+					a.messageActions.reactionPickerOpen = true
+					a.messageActions.reactionPickerMessageID = messageID
+					a.messageActions.cancelReactionPickerPending()
+					a.messageActions.reactionPickerCloseAt = time.Time{}
+					c.Invalidate()
+				}
 			}
 		}
 		hoverDivider(c)

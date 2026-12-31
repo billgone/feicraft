@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	coremodel "github.com/billgone/feicraft/internal/model"
 	uimodel "github.com/billgone/feicraft/internal/ui/model"
@@ -16,6 +17,11 @@ const (
 	reactionSlotHeight = 24
 	replySlotHeight    = 32
 	actionStatusHeight = 20
+
+	// 官方 reaction 面板使用通用 Popover/rc-trigger：进入 300ms 后打开，
+	// 离开 200ms 后关闭；期间进入面板会取消关闭定时器。
+	reactionPickerEnterDelay = 300 * time.Millisecond
+	reactionPickerLeaveDelay = 200 * time.Millisecond
 )
 
 // messageActionsUIState 只由视图线程读写；网络 goroutine 仅通过完成通道
@@ -28,31 +34,42 @@ type messageActionsUIState struct {
 	// 回应选择器展开态（iter-024 R4，仅视图线程读写）；
 	// reactionPickerSuppressed 在点击点赞或 Esc 关闭后置位，抑制指针未离开
 	// 点赞按钮时的立即重开（指针离开按钮的帧复位）；reactionLikeCell
-	// 是最近一帧点赞按钮元素（PopoverBase 锚点，同 emojiAnchor 模式）；
-	// reactionEmojiList 是选择器表情网格的滚动状态（与 composer 的
-	// emojiList 分离）。
+	// 是最近一帧点赞按钮元素；reactionEmojiList 是选择器表情网格的滚动状态
+	// （与 composer 的 emojiList 分离）。PendingID/OpenAt/CloseAt 实现官方
+	// 300ms 进入延迟与 200ms 离开宽限，不依赖透明间隙桥。
 	reactionPickerOpen       bool
 	reactionPickerMessageID  string
+	reactionPickerPendingID  string
+	reactionPickerOpenAt     time.Time
+	reactionPickerCloseAt    time.Time
 	reactionPickerSuppressed bool
 	reactionLikeCell         ui.Element
 	reactionEmojiList        ui.ListState
-	// reactionLikeRect/reactionPickerRect 保存上一帧按钮与面板矩形，用于在
-	// 弹层之前构建稳定的透明间隙桥；指针跨越二者时不会因间隙未命中而关闭。
-	reactionLikeRect   ui.Rect
-	reactionPickerRect ui.Rect
-	forwardOpen        bool
-	forwardMessageID   string
-	forwardThread      bool
-	forwardTarget      string
-	forwardPending     bool
-	forwardDone        chan error
-	moreOpen           bool
-	moreMessageID      string
-	moreText           string
+	forwardOpen              bool
+	forwardMessageID         string
+	forwardThread            bool
+	forwardTarget            string
+	forwardPending           bool
+	forwardDone              chan error
+	moreOpen                 bool
+	moreMessageID            string
+	moreText                 string
 	// threadHovered 记录上一帧整个详情消息行的 hover，用于按需构建隐藏工具条。
 	threadHovered map[string]bool
 	notice        string
 	noticeDone    chan string
+}
+
+func (s *messageActionsUIState) cancelReactionPickerPending() {
+	s.reactionPickerPendingID = ""
+	s.reactionPickerOpenAt = time.Time{}
+}
+
+func (s *messageActionsUIState) closeReactionPicker() {
+	s.reactionPickerOpen = false
+	s.reactionPickerMessageID = ""
+	s.cancelReactionPickerPending()
+	s.reactionPickerCloseAt = time.Time{}
 }
 
 func (a *App) initMessageActionsUI() {

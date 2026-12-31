@@ -3,6 +3,7 @@ package app
 import (
 	"strings"
 	"testing"
+	"time"
 
 	coremodel "github.com/billgone/feicraft/internal/model"
 	uimodel "github.com/billgone/feicraft/internal/ui/model"
@@ -29,8 +30,9 @@ func reactionPickerTestName(t *testing.T, key string) string {
 	return ""
 }
 
-// hoverLikeCenter 把指针移到点赞按钮中心并出帧。前置条件：该消息的回应
-// 拉取已结束（点赞按钮在 actionBusy 期间禁用，悬停/点击均不响应）。
+// hoverLikeCenter 把指针移到点赞按钮中心，按官方 300ms 进入延迟出帧。
+// 前置条件：该消息的回应拉取已结束（点赞按钮在 actionBusy 期间禁用，
+// 悬停/点击均不响应）。
 func hoverLikeCenter(t *testing.T, tester *ui.Tester) {
 	t.Helper()
 	info, ok := tester.AccessByRole(ui.RoleButton, "点赞")
@@ -38,6 +40,8 @@ func hoverLikeCenter(t *testing.T, tester *ui.Tester) {
 		t.Fatalf("点赞按钮未渲染: %v", tester.Texts())
 	}
 	tester.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
 	tester.Frame()
 }
 
@@ -51,25 +55,49 @@ func waitReactionRefreshSettled(t *testing.T, tester *ui.Tester, a *App) {
 	})
 }
 
-// TestReactionPickerHoverOpensOnFirstHoverFrame 缺陷复现（真机 2026-12-29
-// 用户反馈）：hover 点赞按钮应直接弹出回应选择器，不得依赖点击/按压触发的
-// 第二帧；真机 hover 只会由悬停变化触发一帧，按下左键才出现第二帧会让
-// 面板表现成"按下弹出、松开消失"。
-func TestReactionPickerHoverOpensOnFirstHoverFrame(t *testing.T) {
+// TestReactionPickerHoverWaitsOfficialDelay 官方交互回归（2026-12-31）：
+// 点赞按钮进入延迟 300ms，离开延迟 200ms；进入延迟期间离开应取消打开。
+func TestReactionPickerHoverWaitsOfficialDelay(t *testing.T) {
 	client := newMessageActionsClient()
 	a, tester := newMessageActionsApp(t, client)
-	deliverActionsMessage(t, a, tester, client, "om_hover", "oc_a", "ou_a", "悬停即弹")
-	hoverActionsMessage(t, tester, "悬停即弹")
+	deliverActionsMessage(t, a, tester, client, "om_hover_delay", "oc_a", "ou_a", "悬停延迟测试")
+	hoverActionsMessage(t, tester, "悬停延迟测试")
 	waitReactionRefreshSettled(t, tester, a)
 
 	info, ok := tester.AccessByRole(ui.RoleButton, "点赞")
 	if !ok {
 		t.Fatalf("点赞按钮未渲染: %v", tester.Texts())
 	}
-	// 仅 Move（内部结算悬停变化的那一帧），不再额外 Frame。
 	tester.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
-	if _, ok := tester.Find("表情选择器"); !ok {
-		t.Fatalf("hover 点赞按钮应立即弹出回应选择器（不得等点击/按压帧）: %v", tester.Texts())
+	tester.Frame()
+	if tester.HasText("表情选择器") {
+		t.Fatal("进入点赞按钮后不得立即弹出面板（官方 300ms 延迟）")
+	}
+	tester.Advance(299 * time.Millisecond)
+	tester.Frame()
+	if tester.HasText("表情选择器") {
+		t.Fatal("进入延迟未满 300ms 时不得弹出面板")
+	}
+	tester.Advance(time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("表情选择器") {
+		t.Fatalf("进入延迟满 300ms 后应弹出面板: %v", tester.Texts())
+	}
+
+	// 关闭后重新进入，但在 300ms 内离开：待打开任务必须被取消。
+	tester.Move(6, 460)
+	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
+	tester.Frame()
+	tester.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	tester.Move(6, 460)
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	if tester.HasText("表情选择器") {
+		t.Fatal("进入延迟完成前离开点赞按钮应取消打开")
 	}
 }
 
@@ -346,30 +374,9 @@ func TestProjectMessageReactionsSkipsClearedReactions(t *testing.T) {
 	}
 }
 
-// TestReactionPickerGapBridgeIsInteractive 真机回归（2026-12-31）：面板向上
-// 翻转时，透明 Box 间隙在 Windows 命中树中不可用，指针进入间隙仍关闭面板。
-// 间隙桥必须显式注册为可交互按钮，而不能依赖无样式 Box 的默认命中。
-func TestReactionPickerGapBridgeIsInteractive(t *testing.T) {
-	clicked := false
-	tester := ui.NewTesterWith(func(c *ui.Context) {
-		hoverPickerGapBridge(c,
-			ui.Rect{X: 20, Y: 20, W: 30, H: 32},
-			ui.Rect{X: 20, Y: 60, W: 320, H: 278},
-			func() { clicked = true },
-		)
-	}, 400, 400, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
-	if _, ok := tester.AccessByRole(ui.RoleButton, "表情面板间隙"); !ok {
-		t.Fatalf("表情面板间隙桥应注册为可交互按钮: %v", tester.Texts())
-	}
-	tester.ClickAt(30, 56)
-	if !clicked {
-		t.Fatal("点击表情面板间隙应触发显式关闭回调")
-	}
-}
-
-// TestReactionPickerStaysOpenCrossingGap 缺陷复现：指针从点赞按钮移向表情
-// 面板时必须经过二者之间的透明间隙；间隙命中应保持面板，直到指针进入
-// 面板本体，不能刚离开工具条就关闭。
+// TestReactionPickerStaysOpenCrossingGap 官方延迟状态机回归：指针从点赞
+// 按钮斜向面板、或短暂经过相邻工具按钮时，200ms 离开宽限内进入面板应保持；
+// 在相邻按钮停留超过 200ms 则应关闭。不再依赖透明间隙桥。
 func TestReactionPickerStaysOpenCrossingGap(t *testing.T) {
 	client := newMessageActionsClient()
 	a, tester := newMessageActionsApp(t, client)
@@ -390,37 +397,90 @@ func TestReactionPickerStaysOpenCrossingGap(t *testing.T) {
 	if !ok {
 		t.Fatal("表情选择器未渲染")
 	}
-	overlapX := (maxFloat(like.Bounds.X, picker.X) + minFloat(like.Bounds.X+like.Bounds.W, picker.X+picker.W)) / 2
-	var y float32
+	bar, ok := tester.Find("消息操作")
+	if !ok {
+		t.Fatal("消息工具条未渲染")
+	}
+	pickerCenter := picker.X + picker.W/2
+	barCenter := bar.X + bar.W/2
+	// 面板以工具条中心为目标；靠近窗口右缘时按官方 Popper 语义向左避让。
+	expectedCenter := barCenter
+	minCenter := picker.W/2 + 4
+	maxCenter := float32(960) - picker.W/2 - 4
+	if expectedCenter < minCenter {
+		expectedCenter = minCenter
+	}
+	if expectedCenter > maxCenter {
+		expectedCenter = maxCenter
+	}
+	if pickerCenter < expectedCenter-1 || pickerCenter > expectedCenter+1 {
+		t.Fatalf("表情面板应以工具条水平居中并按窗口边界避让: panel=%+v bar=%+v expectedCenter=%v", picker, bar, expectedCenter)
+	}
+	var gapY float32
 	switch {
 	case like.Bounds.Y+like.Bounds.H <= picker.Y:
-		y = (like.Bounds.Y + like.Bounds.H + picker.Y) / 2
+		gapY = (like.Bounds.Y + like.Bounds.H + picker.Y) / 2
 	case picker.Y+picker.H <= like.Bounds.Y:
-		y = (picker.Y + picker.H + like.Bounds.Y) / 2
+		gapY = (picker.Y + picker.H + like.Bounds.Y) / 2
 	default:
 		t.Fatalf("点赞按钮与面板没有可跨越间隙: like=%+v picker=%+v", like.Bounds, picker)
 	}
-	// 分别覆盖快速直移的重叠区路径与慢速斜移的面板侧路径；间隙桥必须覆盖
-	// 二者完整横向通道，而不能只覆盖按钮与面板的矩形交集。
-	for _, x := range []float32{overlapX, picker.X + picker.W/2} {
-		tester.Move(like.Bounds.X+like.Bounds.W/2, like.Bounds.Y+like.Bounds.H/2)
-		tester.Frame()
-		tester.Move(x, y)
-		tester.Frame()
-		if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
-			t.Fatalf("指针跨越点赞与面板间隙时选择器应保持: x=%v like=%+v picker=%+v", x, like.Bounds, picker)
-		}
+
+	// 斜向进入面板：离开点赞后的 200ms 宽限内进入面板，关闭定时器被取消。
+	tester.Move(like.Bounds.X+like.Bounds.W/2, gapY)
+	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	tester.Frame()
+	if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
+		t.Fatalf("离开点赞 100ms 的间隙内面板应保持: like=%+v picker=%+v", like.Bounds, picker)
 	}
-	startX, startY := like.Bounds.X+like.Bounds.W/2, like.Bounds.Y+like.Bounds.H/2
-	endX, endY := picker.X+picker.W/2, picker.Y+picker.H/2
-	// 慢速分帧移动：每一步都经过完整通道，任何一帧关闭都会红灯。
-	for i := 1; i <= 5; i++ {
-		ratio := float32(i) / 5
-		tester.Move(startX+(endX-startX)*ratio, startY+(endY-startY)*ratio)
-		tester.Frame()
-		if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
-			t.Fatalf("慢速移向面板时选择器应保持: step=%d like=%+v picker=%+v", i, like.Bounds, picker)
-		}
+	tester.Move(pickerCenter, picker.Y+picker.H/2)
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	if !a.messageActions.reactionPickerOpen || !tester.HasText("表情选择器") {
+		t.Fatal("进入面板本体后应取消关闭定时器")
+	}
+
+	// 短暂经过相邻工具按钮：200ms 内到达面板仍应保持。
+	forward, ok := tester.Access("转发")
+	if !ok {
+		t.Fatal("转发按钮未渲染")
+	}
+	tester.Move(like.Bounds.X+like.Bounds.W/2, like.Bounds.Y+like.Bounds.H/2)
+	tester.Frame()
+	tester.Move(forward.Bounds.X+forward.Bounds.W/2, forward.Bounds.Y+forward.Bounds.H/2)
+	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("表情选择器") {
+		t.Fatal("短暂经过相邻工具按钮时面板应保持")
+	}
+	tester.Move(pickerCenter, picker.Y+picker.H/2)
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("表情选择器") {
+		t.Fatal("经过相邻按钮后进入面板应保持")
+	}
+
+	// 在相邻按钮停留超过 200ms：面板必须关闭，工具条仍保持。
+	tester.Move(like.Bounds.X+like.Bounds.W/2, like.Bounds.Y+like.Bounds.H/2)
+	tester.Frame()
+	tester.Move(forward.Bounds.X+forward.Bounds.W/2, forward.Bounds.Y+forward.Bounds.H/2)
+	tester.Frame()
+	tester.Advance(199 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("表情选择器") {
+		t.Fatal("离开点赞不足 200ms 时面板应保持")
+	}
+	tester.Advance(time.Millisecond)
+	tester.Frame()
+	if tester.HasText("表情选择器") {
+		t.Fatal("离开点赞满 200ms 仍未进入面板时面板应关闭")
+	}
+	if _, ok := tester.Find("消息操作"); !ok {
+		t.Fatal("面板关闭后工具条应保持显示")
 	}
 }
 
@@ -440,23 +500,32 @@ func TestReactionPickerClosesWhenPointerLeavesEmojiButton(t *testing.T) {
 	if _, ok := tester.Find("表情选择器"); !ok {
 		t.Fatalf("hover 点赞应弹出回应选择器: %v", tester.Texts())
 	}
-	// 移到同工具条的转发按钮（仍在 hover 区域/工具条上），面板应消失。
+	// 移到同工具条的转发按钮（仍在 hover 区域/工具条上）：200ms 宽限内
+	// 保持，超过 200ms 后关闭。
 	forward, ok := tester.Access("转发")
 	if !ok {
 		t.Fatalf("转发按钮未渲染: %v", tester.Texts())
 	}
 	tester.Move(forward.Bounds.X+forward.Bounds.W/2, forward.Bounds.Y+forward.Bounds.H/2)
 	tester.Frame()
+	tester.Advance(100 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("表情选择器") {
+		t.Fatal("离开点赞不足 200ms 时面板应保持")
+	}
+	tester.Advance(100 * time.Millisecond)
 	tester.Frame()
 	if tester.HasText("表情选择器") {
-		t.Fatalf("指针离开点赞按钮到其他工具条按钮后面板应消失: %v", tester.Texts())
+		t.Fatalf("离开点赞满 200ms 后面板应消失: %v", tester.Texts())
 	}
 	if _, ok := tester.Find("消息操作"); !ok {
 		t.Fatalf("工具条应保持显示: %v", tester.Texts())
 	}
 
-	// 重新悬停点赞打开面板，再移到消息气泡（仍在保持区域），面板消失。
+	// 重新悬停点赞打开面板，再移到消息气泡（仍在保持区域），200ms 后消失。
 	tester.Move(6, 460)
+	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
 	tester.Frame()
 	hoverActionsMessage(t, tester, "面板离开按钮测试")
 	hoverLikeCenter(t, tester)
@@ -470,9 +539,10 @@ func TestReactionPickerClosesWhenPointerLeavesEmojiButton(t *testing.T) {
 	}
 	tester.Move(bubble.X+bubble.W/2, bubble.Y+bubble.H/2)
 	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
 	tester.Frame()
 	if tester.HasText("表情选择器") {
-		t.Fatalf("指针移到消息气泡后面板应消失: %v", tester.Texts())
+		t.Fatalf("指针移到消息气泡满 200ms 后面板应消失: %v", tester.Texts())
 	}
 	if _, ok := tester.Find("消息操作"); !ok {
 		t.Fatalf("气泡悬停期间工具条应保持显示: %v", tester.Texts())
