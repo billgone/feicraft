@@ -145,7 +145,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '无法查询首次安装后的产品身份' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'installed' -or $state.package_code -ine $identity.PackageCode) {
-              throw '首次安装后的 PackageCode 与 MSI 不一致'
+              throw ('首次安装后的 PackageCode 与 MSI 不一致：登记=' + ($state | ConvertTo-Json -Compress) + ' MSI=' + $identity.PackageCode)
             }
             $exe = Join-Path $installDir 'feicraft.exe'
             if (-not (Test-Path $exe)) { throw '安装后缺少 feicraft.exe' }
@@ -177,7 +177,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '无法查询同版本重建拒绝后的产品身份' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'installed' -or $state.package_code -ine $identity.PackageCode) {
-              throw '同版本重建拒绝后登记 PackageCode 发生变化'
+              throw ('同版本重建拒绝后登记 PackageCode 发生变化：' + ($state | ConvertTo-Json -Compress) + ' MSI=' + $identity.PackageCode)
             }
 
             Invoke-MsiNoConsole @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log')
@@ -201,7 +201,7 @@ jobs:
             $stateJson = python -I scripts/windows_msi_state.py query --product-code $upgradeIdentity.ProductCode
             if ($LASTEXITCODE -ne 0) { throw '无法查询卸载后的产品状态' }
             $state = $stateJson | ConvertFrom-Json
-            if ($state.status -ne 'not-installed') { throw '卸载后产品仍处于登记状态' }
+            if ($state.status -ne 'not-installed') { throw ('卸载后产品仍处于登记状态：' + ($state | ConvertTo-Json -Compress)) }
             $installerLog = Join-Path $env:LOCALAPPDATA 'FeiCraft\installer.log'
             if (-not (Select-String -LiteralPath $installerLog -SimpleMatch 'helper action=NfpmPreRemove exit=0' -Quiet)) {
               throw 'preremove helper 日志缺失或返回失败'

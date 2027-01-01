@@ -1,17 +1,32 @@
 #!/usr/bin/env python3
-"""通过 Windows Installer COM 只读查询当前用户的 MSI 产品状态。"""
+"""通过 Windows Installer Win32 API 只读查询本机 MSI 产品状态。
+
+枚举必须逐上下文覆盖 user-managed/per-user/per-machine：CI 提升上下文中
+执行的 per-user 安装可能登记为 managed per-user 或 per-machine，
+仅枚举普通 per-user 上下文会漏检（此前 COM Products 枚举即因此失效）。
+"""
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 from pathlib import Path
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import msi_reader
+
+ERROR_SUCCESS = 0
+ERROR_NO_MORE_ITEMS = 259
+
+# MSIINSTALLCONTEXT_USERMANAGED=1, MSIINSTALLCONTEXT_USER=2, MSIINSTALLCONTEXT_MACHINE=4
+CONTEXT_NAMES = {1: "per-user-managed", 2: "per-user", 4: "per-machine"}
+# GUID 含花括号共 38 字符；SID 予宽松上限，避免多子授权域 SID 被截断。
+PRODUCT_BUFFER_CHARS = 39
+SID_BUFFER_CHARS = 256
+PROPERTY_BUFFER_CHARS = 64
 
 
 class MsiStateError(RuntimeError):
@@ -24,63 +39,84 @@ def normalize_product_code(product_code: str) -> str:
     return product_code.upper()
 
 
+def _load_msi():
+    import ctypes.wintypes as wt
+
+    msi = ctypes.windll.msi
+    msi.MsiEnumProductsExW.argtypes = [
+        wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPWSTR,
+        ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD), wt.LPWSTR, ctypes.POINTER(wt.DWORD),
+    ]
+    msi.MsiEnumProductsExW.restype = wt.UINT
+    msi.MsiGetProductInfoExW.argtypes = [
+        wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, wt.LPCWSTR, wt.LPWSTR, ctypes.POINTER(wt.DWORD),
+    ]
+    msi.MsiGetProductInfoExW.restype = wt.UINT
+    return msi
+
+
+def _enumerate_registrations(msi, product_code: str) -> list[tuple[int, str]]:
+    """返回 [(context, sid)]：该 ProductCode 在全部上下文中的全部登记。"""
+    registrations: list[tuple[int, str]] = []
+    for context in CONTEXT_NAMES:
+        index = 0
+        while True:
+            code_buffer = ctypes.create_unicode_buffer(PRODUCT_BUFFER_CHARS)
+            code_size = ctypes.c_uint(PRODUCT_BUFFER_CHARS)
+            found_context = ctypes.c_uint(0)
+            sid_buffer = ctypes.create_unicode_buffer(SID_BUFFER_CHARS)
+            sid_size = ctypes.c_uint(SID_BUFFER_CHARS)
+            status = msi.MsiEnumProductsExW(
+                product_code, None, context, index,
+                code_buffer, code_size, found_context,
+                sid_buffer, sid_size,
+            )
+            if status == ERROR_NO_MORE_ITEMS:
+                break
+            if status != ERROR_SUCCESS:
+                raise MsiStateError(f"枚举上下文 {CONTEXT_NAMES[context]} 的登记失败（Win32 {status}）")
+            if code_buffer.value != product_code or found_context.value != context:
+                raise MsiStateError(f"枚举返回了与查询不符的登记：{code_buffer.value!r} 上下文 {found_context.value}")
+            registrations.append((context, sid_buffer.value))
+            index += 1
+    return registrations
+
+
+def _query_property(msi, product_code: str, context: int, sid: str, prop: str, strict: bool) -> str | None:
+    sid_for_api = None if context == 4 else (sid or None)
+    buffer = ctypes.create_unicode_buffer(PROPERTY_BUFFER_CHARS)
+    size = ctypes.c_uint(PROPERTY_BUFFER_CHARS)
+    status = msi.MsiGetProductInfoExW(
+        product_code, sid_for_api, context, prop, buffer, size,
+    )
+    if status == ERROR_SUCCESS:
+        return buffer.value
+    if strict:
+        raise MsiStateError(
+            f"读取已安装产品的 {prop} 失败（上下文 {CONTEXT_NAMES[context]}，Win32 {status}）"
+        )
+    return None
+
+
 def query(product_code: str) -> dict:
-    """返回 installed/not-installed；COM、进程或响应异常一律失败。"""
+    """返回 installed/not-installed；API、参数或响应异常一律失败。"""
     product_code = normalize_product_code(product_code)
-    script = f"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-$code = '{product_code}'
-try {{
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $found = $false
-    foreach ($product in @($installer.Products)) {{
-        if ($product.ProductCode -ieq $code) {{ $found = $true; break }}
-    }}
-    if (-not $found) {{
-        [ordered]@{{ status = 'not-installed'; product_code = $code }} | ConvertTo-Json -Compress
-        exit 0
-    }}
-    [ordered]@{{
-        status = 'installed'
-        product_code = $code
-        package_code = $installer.ProductInfo($code, 'PackageCode')
-        product_state = $installer.ProductInfo($code, 'ProductState')
-        local_package = $installer.ProductInfo($code, 'LocalPackage')
-    }} | ConvertTo-Json -Compress
-}} catch {{
-    [ordered]@{{ status = 'query-failed'; product_code = $code; error = $_.Exception.Message }} | ConvertTo-Json -Compress
-    exit 2
-}}
-"""
-    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]
-    try:
-        result = subprocess.run(command, capture_output=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise MsiStateError(f"无法启动 Windows Installer 状态查询：{error}") from error
-    stdout = result.stdout.decode("utf-8-sig", errors="replace").strip() if isinstance(result.stdout, bytes) else result.stdout.strip()
-    stderr = result.stderr.decode("utf-8", errors="replace").strip() if isinstance(result.stderr, bytes) else result.stderr.strip()
-    if result.returncode != 0:
-        raise MsiStateError(f"Windows Installer 状态查询失败（退出码 {result.returncode}）：{stderr or stdout}")
-    try:
-        payload = json.loads(stdout)
-    except ValueError as error:
-        raise MsiStateError(f"Windows Installer 状态查询返回非法 JSON：{stdout!r}") from error
-    if not isinstance(payload, dict) or payload.get("status") not in ("installed", "not-installed"):
-        raise MsiStateError(f"Windows Installer 状态查询响应非法：{payload!r}")
-    if normalize_product_code(payload.get("product_code")) != product_code:
-        raise MsiStateError("Windows Installer 状态查询返回了其他 ProductCode")
-    if payload["status"] == "not-installed":
+    msi = _load_msi()
+    registrations = _enumerate_registrations(msi, product_code)
+    if not registrations:
         return {"status": "not-installed", "product_code": product_code}
-    package_code = payload.get("package_code")
+    context, sid = registrations[0]
+    package_code = _query_property(msi, product_code, context, sid, "PackageCode", strict=True)
     if not isinstance(package_code, str) or msi_reader.GUID_PATTERN.fullmatch(package_code) is None:
         raise MsiStateError(f"已安装产品的 PackageCode 缺失或格式非法：{package_code!r}")
     return {
         "status": "installed",
         "product_code": product_code,
         "package_code": package_code.upper(),
-        "product_state": str(payload.get("product_state", "")),
-        "local_package": payload.get("local_package"),
+        "context": CONTEXT_NAMES[context],
+        "user_sid": sid,
+        "product_state": _query_property(msi, product_code, context, sid, "ProductState", strict=False) or "",
+        "local_package": _query_property(msi, product_code, context, sid, "LocalPackage", strict=False) or "",
     }
 
 
