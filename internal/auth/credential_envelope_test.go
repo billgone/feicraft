@@ -27,7 +27,7 @@ import (
 )
 
 // fixtureCredentialExpires 是夹具 cookie 的固定过期时间（晚于测试时钟）。
-var fixtureCredentialExpires = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+var fixtureCredentialExpires = time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // fixtureSessionValue 模拟真机 session cookie 的三段 JWT 形态（合成数据）。
 const fixtureSessionValue = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1aWQiOiJvdV80ZjA5M2RhYzEyMzQ1Njc4OTAxMjM0NTY3ODkwIiwic2Vzc2lvbl9pZCI6InNlXzBhYmNkZWYwMTIzNDU2Nzg5MGFiY2RlZjAxMjM0NTY3ODkwIiwiaXNzdWVkX2F0IjoxNzY1NDcyMDAwLCJleHAiOjE3OTcwMDgwMDAsImRpZCI6IjcyNDU4OTAxMjM0NTY3ODkwMTIiLCJzY29wZSI6Im1lc3NlbmdlciBjb250YWN0cyBjYWxlbmRhciBkb2N1bWVudCJ9.QkVhcgX8f3b1c6e9a2d4750b1e3f8a6c9d24e7581fa0b3c5e7d9f12a4b6c8e0d2f4a6b8c0e2f4a6d8b0c2e4f6a8b0c2d4e6f8a0b2c4d6e8f0a2"
@@ -105,6 +105,12 @@ func TestRealisticFixtureExceedsPlainSecretLimit(t *testing.T) {
 	}
 	if len(raw) <= mygo.MaxSecretSize {
 		t.Fatalf("夹具明文 JSON 仅 %d 字节，必须超过 mygo.MaxSecretSize=%d 才能复现真机失败", len(raw), mygo.MaxSecretSize)
+	}
+}
+
+func TestRealisticFixtureCookiesAreNotExpired(t *testing.T) {
+	if !fixtureCredentialExpires.After(time.Now().UTC()) {
+		t.Fatalf("测试夹具 cookie 已过期：%s；请使用远期固定时间，避免跨年后 CI 失败", fixtureCredentialExpires.Format(time.RFC3339))
 	}
 }
 
