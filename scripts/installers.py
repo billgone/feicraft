@@ -19,6 +19,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import utf8_stdio
+
 import build
 import msi_reader
 import package_tools
@@ -526,6 +528,7 @@ def run(args) -> int:
 
 
 def main(argv=None) -> int:
+    utf8_stdio.force_utf8_stdio()
     try:
         return run(parse_args(argv))
     except (InstallerError, build.BuildError, ValueError, OSError) as error:

@@ -21,6 +21,8 @@ import tempfile
 # `python -I scripts/build.py` 门禁入口在模块拆分后仍然可用。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import utf8_stdio
+
 import gen_windows_resources
 
 
@@ -628,6 +630,7 @@ def run_coverage_entry(argv=None) -> int:
 
 
 def main(argv=None) -> int:
+    utf8_stdio.force_utf8_stdio()
     """运行构建入口，并将失败转换为非零退出码。"""
     tokens = sys.argv[1:] if argv is None else list(argv)
     if tokens and tokens[0] == "coverage":
