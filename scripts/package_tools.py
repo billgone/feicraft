@@ -24,6 +24,14 @@ class ToolPin:
     asset: str
     sha256: str
     url: str
+    archive_subdir: str = ""
+
+
+TOOL_VERSIONS = {
+    "nfpm": "2.49.2",
+    "zapp": "1.7.1",
+    "git-cliff": "2.14.2",
+}
 
 
 PINS = {
@@ -33,6 +41,9 @@ PINS = {
     ("zapp", "Windows", "x86_64"): ("zapp_Windows_x86_64.zip", "e1158a4d40de6bf21b4e4eccd564af9e04a6a2e72cb81585997cdba3d7b194d5", "https://github.com/ironpark/zapp/releases/download/v1.7.1/"),
     ("zapp", "Linux", "x86_64"): ("zapp_Linux_x86_64.tar.gz", "7ddd2945ed0ad6ac7822796a516daa3df8b4b76fdfa3dc1ad17d7f610796d7ef", "https://github.com/ironpark/zapp/releases/download/v1.7.1/"),
     ("zapp", "Darwin", "arm64"): ("zapp_Darwin_arm64.tar.gz", "b3d3e450b0fd40d809d5570cc0fed88f2c25b6438bf92685370e1efc0305dc36", "https://github.com/ironpark/zapp/releases/download/v1.7.1/"),
+    ("git-cliff", "Windows", "x86_64"): ("git-cliff-2.14.2-x86_64-pc-windows-msvc.zip", "6ece2112b3f4af462190ecbea4aeb1315fff6af415629b597f84319073c31131", "https://github.com/orhun/git-cliff/releases/download/v2.14.2/"),
+    ("git-cliff", "Linux", "x86_64"): ("git-cliff-2.14.2-x86_64-unknown-linux-gnu.tar.gz", "24f397c733add5390fdceee3a2088588ab0d5f944ce00d34cb7029b888cf2db4", "https://github.com/orhun/git-cliff/releases/download/v2.14.2/"),
+    ("git-cliff", "Darwin", "arm64"): ("git-cliff-2.14.2-aarch64-apple-darwin.tar.gz", "a0be97e237d440d34c5e508ec21d070b2c85cbb8be48a46a56f9a4e8bd247f05", "https://github.com/orhun/git-cliff/releases/download/v2.14.2/"),
 }
 
 
@@ -52,8 +63,12 @@ def tool_pin(tool: str, system: str | None = None, machine: str | None = None) -
     if key not in PINS:
         raise ValueError(f"不支持为 {identity[0]}/{identity[1]} 供给固定工具 {tool}")
     asset, digest, base = PINS[key]
-    version = "2.49.2" if tool == "nfpm" else "1.7.1"
-    return ToolPin(tool, version, asset, digest, base + asset)
+    version = TOOL_VERSIONS[tool]
+    subdir = ""
+    if tool == "git-cliff":
+        # git-cliff 官方归档把可执行文件放在 `git-cliff-<版本>` 子目录中。
+        subdir = "git-cliff-" + version
+    return ToolPin(tool, version, asset, digest, base + asset, subdir)
 
 
 def cache_archive(pin: ToolPin, tools_dir: Path) -> Path:
@@ -61,7 +76,8 @@ def cache_archive(pin: ToolPin, tools_dir: Path) -> Path:
 
 
 def executable_path(pin: ToolPin, tools_dir: Path) -> Path:
-    return Path(tools_dir) / pin.tool / pin.version / (pin.tool + (".exe" if "Windows" in pin.asset else ""))
+    is_windows = "windows" in pin.asset.lower()
+    return Path(tools_dir) / pin.tool / pin.version / (pin.tool + (".exe" if is_windows else ""))
 
 
 def sha256_file(path: Path) -> str:
@@ -149,6 +165,21 @@ def ensure_tool(pin: ToolPin, tools_dir: Path, download=None) -> Path:
         raise
 
 
+def _archive_root(extract_dir: Path, pin: ToolPin) -> Path:
+    """可执行文件查找根；钉点声明归档子目录时下降到该子目录。"""
+    if pin.archive_subdir:
+        return extract_dir / pin.archive_subdir
+    return extract_dir
+
+
+def _candidate_executable(root: Path, pin: ToolPin) -> Path:
+    """按归档实际内容定位可执行文件；Windows 命名（含小写目标三元组）优先。"""
+    windows_style = root / (pin.tool + ".exe")
+    if windows_style.is_file():
+        return windows_style
+    return root / pin.tool
+
+
 def _ensure_tool(pin: ToolPin, tools_dir: Path, download=None) -> Path:
     tools_dir = Path(tools_dir)
     cache = cache_archive(pin, tools_dir)
@@ -159,9 +190,8 @@ def _ensure_tool(pin: ToolPin, tools_dir: Path, download=None) -> Path:
         temporary_extract = Path(tempfile.mkdtemp(prefix=".extract-", dir=cache.parent))
         try:
             _extract(cache, temporary_extract)
-            candidate = temporary_extract / pin.tool
-            if "Windows" in pin.asset:
-                candidate = temporary_extract / (pin.tool + ".exe")
+            root = _archive_root(temporary_extract, pin)
+            candidate = _candidate_executable(root, pin)
             if not candidate.is_file() or candidate.read_bytes() == b"":
                 raise ValueError(f"已验证工具归档缺少可执行文件：{pin.tool}")
             if not executable.exists() or executable.read_bytes() != candidate.read_bytes():
@@ -176,11 +206,8 @@ def _ensure_tool(pin: ToolPin, tools_dir: Path, download=None) -> Path:
         verify_archive(pin, temporary)
         extracted = Path(directory) / "tool"
         _extract(temporary, extracted)
-        candidate = extracted / pin.tool
-        if "Windows" in pin.asset:
-            candidate = extracted / (pin.tool + ".exe")
-            if not candidate.is_file():
-                candidate = extracted / pin.tool
+        root = _archive_root(extracted, pin)
+        candidate = _candidate_executable(root, pin)
         if not candidate.is_file() or candidate.read_bytes() == b"":
             raise ValueError(f"已验证工具归档缺少可执行文件：{pin.tool}")
         candidate.chmod(candidate.stat().st_mode | 0o111)

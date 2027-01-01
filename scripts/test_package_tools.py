@@ -81,6 +81,49 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(package_tools.ensure_tool(pin, Path(directory), download=opener), executable)
                 opener.assert_called_once()
 
+    def test_git_cliff_pins_for_supported_hosts(self):
+        cases = {
+            ("Windows", "AMD64"): ("2.14.2", "git-cliff-2.14.2-x86_64-pc-windows-msvc.zip", "git-cliff-2.14.2"),
+            ("Linux", "x86_64"): ("2.14.2", "git-cliff-2.14.2-x86_64-unknown-linux-gnu.tar.gz", "git-cliff-2.14.2"),
+            ("Darwin", "arm64"): ("2.14.2", "git-cliff-2.14.2-aarch64-apple-darwin.tar.gz", "git-cliff-2.14.2"),
+        }
+        for (host, machine), (version, asset, subdir) in cases.items():
+            with self.subTest(host=host, machine=machine):
+                pin = package_tools.tool_pin("git-cliff", host, machine)
+                self.assertEqual(pin.version, version)
+                self.assertEqual(pin.asset, asset)
+                self.assertEqual(pin.archive_subdir, subdir)
+                self.assertRegex(pin.sha256, r"^[0-9a-f]{64}$")
+                self.assertTrue(pin.url.endswith("releases/download/v2.14.2/" + asset))
+        for host, machine in (("FreeBSD", "amd64"), ("Linux", "aarch64"), ("Windows", "arm64")):
+            with self.subTest(host=host, machine=machine), self.assertRaises(ValueError):
+                package_tools.tool_pin("git-cliff", host, machine)
+
+    def test_archive_subdir_extraction_for_tar_and_zip(self):
+        subdir = "git-cliff-2.14.2-x86_64-unknown-linux-gnu"
+        payload = archive_bytes("tar.gz", {subdir + "/git-cliff": b"#!/bin/sh\necho cliff\n"})
+        pin = package_tools.ToolPin(
+            "git-cliff", "2.14.2", subdir + ".tar.gz", hashlib.sha256(payload).hexdigest(), "https://example.invalid", subdir
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            opener = mock.Mock(side_effect=lambda url, path: path.write_bytes(payload))
+            executable = package_tools.ensure_tool(pin, Path(directory), download=opener)
+            self.assertEqual(executable.name, "git-cliff")
+            self.assertEqual(executable.read_bytes(), b"#!/bin/sh\necho cliff\n")
+            self.assertEqual(package_tools.ensure_tool(pin, Path(directory), download=opener), executable)
+            opener.assert_called_once()
+        win_subdir = "git-cliff-2.14.2-x86_64-pc-windows-msvc"
+        win_payload = archive_bytes("zip", {win_subdir + "/git-cliff.exe": b"windows-cliff"})
+        win_pin = package_tools.ToolPin(
+            "git-cliff", "2.14.2", win_subdir + ".zip", hashlib.sha256(win_payload).hexdigest(), "https://example.invalid", win_subdir
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            executable = package_tools.ensure_tool(
+                win_pin, Path(directory), download=lambda url, path: path.write_bytes(win_payload)
+            )
+            self.assertEqual(executable.name, "git-cliff.exe")
+            self.assertEqual(executable.read_bytes(), b"windows-cliff")
+
     def test_links_are_rejected(self):
         payload = io.BytesIO()
         with tarfile.open(fileobj=payload, mode="w:gz") as archive:
