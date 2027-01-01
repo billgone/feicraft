@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/billgone/feicraft/internal/app"
 	"github.com/billgone/feicraft/internal/auth"
 	"github.com/billgone/feicraft/internal/logging"
 )
@@ -133,7 +134,7 @@ func TestRunVersion(t *testing.T) {
 	}); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
 	}
-	if got := strings.TrimSpace(stdout.String()); got != "FeiCraft 0.1.0" {
+	if got := strings.TrimSpace(stdout.String()); got != "FeiCraft "+app.Version {
 		t.Fatalf("version output = %q", got)
 	}
 }
