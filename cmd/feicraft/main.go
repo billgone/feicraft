@@ -121,11 +121,7 @@ func start(region auth.Region) error {
 		logging.Component("main").Warn(warning)
 	}
 	logging.Component("main").Info("启动 FeiCraft", "region", region.Name)
-	a, err := desktop.New(desktop.Options{Region: region})
-	if err != nil {
-		return err
-	}
-	return a.Run()
+	return desktop.Run(desktop.Options{Region: region})
 }
 
 func smoke() error {
