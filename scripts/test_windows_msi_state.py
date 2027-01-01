@@ -14,6 +14,7 @@ PACKAGE_CODE = "{637814E4-3600-5917-9B00-D305BFD0B19C}"
 ERROR_SUCCESS = 0
 ERROR_MORE_DATA = 234
 ERROR_NO_MORE_ITEMS = 259
+LONG_SID = "S-1-5-21-3623811015-3361044348-30300820-1013-" + "1" * 300
 
 
 class FakeMsiDll:
@@ -36,6 +37,10 @@ class FakeMsiDll:
         if index >= len(matches):
             return ERROR_NO_MORE_ITEMS
         reg_context, reg_sid = matches[index]
+        if out_sid_len.value < len(reg_sid) + 1:
+            # 官方契约：szSid 不足时返回 ERROR_MORE_DATA 并报告所需长度（不含 NUL）
+            out_sid_len.value = len(reg_sid)
+            return ERROR_MORE_DATA
         out_code.value = PRODUCT_CODE
         out_code_len.value = len(PRODUCT_CODE) + 1
         out_ctx.value = reg_context
@@ -90,6 +95,18 @@ class WindowsMsiStateTests(unittest.TestCase):
         state = self.query_with(dll)
         self.assertEqual(state["status"], "installed")
         self.assertEqual(state["package_code"], PACKAGE_CODE)
+
+    def test_short_sid_buffer_retries_same_index_with_grown_buffer(self):
+        """官方契约：234 表示 szSid 不足，按报告长度重试同一 index，不得当失败。"""
+        dll = fake_dll([(2, LONG_SID)], {(2, LONG_SID): PACKAGE_CODE})
+        state = self.query_with(dll)
+        self.assertEqual(state["status"], "installed")
+        self.assertEqual(state["context"], "per-user")
+        self.assertEqual(state["user_sid"], LONG_SID)
+        context2_calls = [call for call in dll.enum_calls if call[2] == 2]
+        first, second = context2_calls[0], context2_calls[1]
+        self.assertEqual((first[2], first[3]), (2, 0))
+        self.assertEqual(second, first)  # 同一 index 重试，不递增
 
     def test_not_installed_when_no_context_registers_product(self):
         dll = fake_dll([], {})

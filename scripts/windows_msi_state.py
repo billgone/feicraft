@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import msi_reader
 
 ERROR_SUCCESS = 0
+ERROR_MORE_DATA = 234
 ERROR_NO_MORE_ITEMS = 259
 
 # MSIINSTALLCONTEXT_USERMANAGED=1, MSIINSTALLCONTEXT_USER=2, MSIINSTALLCONTEXT_MACHINE=4
@@ -56,7 +57,12 @@ def _load_msi():
 
 
 def _enumerate_registrations(msi, product_code: str) -> list[tuple[int, str]]:
-    """返回 [(context, sid)]：该 ProductCode 在全部上下文中的全部登记。"""
+    """返回 [(context, sid)]：该 ProductCode 在全部上下文中的全部登记。
+
+    ERROR_MORE_DATA 表示 szSid 缓冲不足：官方契约要求按 pcchSid 报告的
+    长度（不含结尾 NUL）重新分配并在同一 index 重试，只有 ERROR_SUCCESS
+    后才允许递增 index。
+    """
     registrations: list[tuple[int, str]] = []
     for context in CONTEXT_NAMES:
         index = 0
@@ -66,11 +72,21 @@ def _enumerate_registrations(msi, product_code: str) -> list[tuple[int, str]]:
             found_context = ctypes.c_uint(0)
             sid_buffer = ctypes.create_unicode_buffer(SID_BUFFER_CHARS)
             sid_size = ctypes.c_uint(SID_BUFFER_CHARS)
-            status = msi.MsiEnumProductsExW(
-                product_code, None, context, index,
-                code_buffer, code_size, found_context,
-                sid_buffer, sid_size,
-            )
+            for _attempt in range(3):
+                status = msi.MsiEnumProductsExW(
+                    product_code, None, context, index,
+                    code_buffer, code_size, found_context,
+                    sid_buffer, sid_size,
+                )
+                if status != ERROR_MORE_DATA:
+                    break
+                needed = sid_size.value
+                if not 0 < needed <= 4096:
+                    raise MsiStateError(
+                        f"枚举上下文 {CONTEXT_NAMES[context]} 报告异常 SID 长度：{needed}"
+                    )
+                sid_buffer = ctypes.create_unicode_buffer(needed + 1)
+                sid_size = ctypes.c_uint(needed + 1)
             if status == ERROR_NO_MORE_ITEMS:
                 break
             if status != ERROR_SUCCESS:
@@ -86,9 +102,19 @@ def _query_property(msi, product_code: str, context: int, sid: str, prop: str, s
     sid_for_api = None if context == 4 else (sid or None)
     buffer = ctypes.create_unicode_buffer(PROPERTY_BUFFER_CHARS)
     size = ctypes.c_uint(PROPERTY_BUFFER_CHARS)
-    status = msi.MsiGetProductInfoExW(
-        product_code, sid_for_api, context, prop, buffer, size,
-    )
+    for _attempt in range(3):
+        status = msi.MsiGetProductInfoExW(
+            product_code, sid_for_api, context, prop, buffer, size,
+        )
+        if status != ERROR_MORE_DATA:
+            break
+        needed = size.value
+        if not 0 < needed <= 4096:
+            raise MsiStateError(
+                f"读取已安装产品的 {prop} 报告异常长度：{needed}（上下文 {CONTEXT_NAMES[context]}）"
+            )
+        buffer = ctypes.create_unicode_buffer(needed + 1)
+        size = ctypes.c_uint(needed + 1)
     if status == ERROR_SUCCESS:
         return buffer.value
     if strict:
