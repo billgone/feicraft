@@ -3,17 +3,11 @@
 
 [changelog]
 # 版本段模板：顶部 `## {{ version }}`；提交正文按解析分组列中文小节。
-body = '''## {{ version }}
-{% for group, commits in groups %}
-### {{ group }}
-{% for commit in commits %}
-- {{ commit.message | split(pat="\n") | first }}
-{% endfor %}
-{% endfor %}
-'''
+# 全显式 \n 控制，保证：标题后一组间一处空行、组间一处空行、段尾一处空行。
+body = """{% if version %}## {{ version }}\n{% else %}## Unreleased\n{% endif %}{% for group, commits in commits | group_by(attribute="group") %}\n### {{ group | upper_first }}\n{% for commit in commits %}- {{ commit.message | split(pat="\n") | first | trim_end }}\n{% endfor %}\n{% endfor %}\n"""
 # 未随 tag 发布的提交默认标题映射为中文“未发布”段。
 [[changelog.postprocessors]]
-pattern = "(?m)^## [Uu]nreleased$"
+pattern = "(?m)^## Unreleased$"
 replace = "## 未发布"
 
 [git]
