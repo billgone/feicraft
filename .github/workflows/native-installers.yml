@@ -149,10 +149,20 @@ jobs:
             }
             $exe = Join-Path $installDir 'feicraft.exe'
             if (-not (Test-Path $exe)) { throw '安装后缺少 feicraft.exe' }
-            $actual = & $exe --version
-            if ($actual -ne "FeiCraft $version") { throw "版本不一致：$actual" }
-            & $exe --smoke-test
-            if ($LASTEXITCODE -ne 0) { throw 'Windows 冒烟失败' }
+            $versionOut = Join-Path $env:RUNNER_TEMP 'feicraft-version.txt'
+            $versionProc = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $versionOut
+            $actual = ''
+            if (Test-Path $versionOut) { $actual = (Get-Content -LiteralPath $versionOut -Raw).Trim() }
+            if ($versionProc.ExitCode -ne 0 -or $actual -ne "FeiCraft $version") {
+              throw ('版本不一致：exit=' + $versionProc.ExitCode + ' output=' + $actual)
+            }
+            $smokeOut = Join-Path $env:RUNNER_TEMP 'feicraft-smoke.txt'
+            $smokeProc = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $smokeOut
+            if ($smokeProc.ExitCode -ne 0) {
+              $smokeText = ''
+              if (Test-Path $smokeOut) { $smokeText = (Get-Content -LiteralPath $smokeOut -Raw).Trim() }
+              throw ('Windows 冒烟失败：exit=' + $smokeProc.ExitCode + ' output=' + $smokeText)
+            }
             $helper = Join-Path $installDir 'feicraft-ca.exe'
             if (-not (Test-Path $helper)) { throw '安装后缺少无窗口维护 helper' }
             python -I -c "import sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import installers; [installers.verify_pe_subsystem(Path(value)) for value in sys.argv[1:]]" $exe $helper
@@ -192,8 +202,13 @@ jobs:
             $upgradeMsi = Join-Path (Get-Location) "upgrade\feicraft-$nextText-windows-amd64.msi"
             $upgradeIdentity = Read-MsiIdentity $upgradeMsi
             Invoke-MsiNoConsole @('/i', "`"$upgradeMsi`"", '/qn', '/norestart', '/L*v', 'upgrade.log')
-            $upgraded = & $exe --version
-            if ($upgraded -ne "FeiCraft $nextText") { throw "升级后版本不一致：$upgraded" }
+            $upgradedOut = Join-Path $env:RUNNER_TEMP 'feicraft-version-upgraded.txt'
+            $upgradedProc = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $upgradedOut
+            $upgraded = ''
+            if (Test-Path $upgradedOut) { $upgraded = (Get-Content -LiteralPath $upgradedOut -Raw).Trim() }
+            if ($upgradedProc.ExitCode -ne 0 -or $upgraded -ne "FeiCraft $nextText") {
+              throw ('升级后版本不一致：exit=' + $upgradedProc.ExitCode + ' output=' + $upgraded)
+            }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $shortcutScript -VerifyOnly
             if ($LASTEXITCODE -ne 0) { throw '升级后快捷方式 AUMID 验收失败' }
 

@@ -129,9 +129,17 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
 
     def test_native_checks_do_not_launch_real_gui_or_login(self):
         text = self.text()
+        windows = text.split("\n  windows-verify:\n", 1)[1].split("\n  linux-verify:\n", 1)[0]
         self.assertNotIn("[SuspendedProcess]::Start", text)
-        self.assertNotIn("Start-Process -FilePath $exe", text)
         self.assertNotIn("feicraft login", text)
+        # GUI 子系统二进制对 & 调用既不等待也不接管 stdio，必须走 Start-Process
+        # -Wait 管道捕获，且仅限无头控制台参数，不得启动真实 GUI 或登录。
+        for headless in (
+            "Start-Process -FilePath $exe -ArgumentList '--version'",
+            "Start-Process -FilePath $exe -ArgumentList '--smoke-test'",
+        ):
+            self.assertIn(headless, windows)
+        self.assertNotRegex(windows, r"& \$exe")
         self.assertIn("升级与卸载在应用关闭状态验收", text)
 
 
