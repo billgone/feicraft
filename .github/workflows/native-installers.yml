@@ -288,7 +288,8 @@ jobs:
 
   macos-verify:
     needs: build
-    runs-on: macos-14
+    # macos-14 镜像已于 2026-11-02 退役（启动即被取消），macos-15 为 arm64。
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       ARTIFACT_NAME: native-installers-${{ inputs.release_tag || 'candidate' }}
