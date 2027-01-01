@@ -7,3 +7,4 @@
 - 增加 MSI ProductCode/PackageCode/UpgradeCode 校验，防止同版本换包导致卸载失败。
 - 本地安装器构建默认使用时间戳目录，CI/发布固定使用 `dist/installers`。
 - 修复 Linux CI 的临时目录与跨平台测试稳定性问题。
+- 输入法组词期间在输入框光标处内联显示下划线拼音（如 ni'hao），选字后替换为汉字；消息与 thread 回复输入框同样生效，明暗主题均支持。
