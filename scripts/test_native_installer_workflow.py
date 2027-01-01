@@ -142,6 +142,10 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         self.assertNotRegex(windows, r"& \$exe")
         self.assertIn("升级与卸载在应用关闭状态验收", text)
 
+    def test_workflow_forces_utf8_python_stdio(self):
+        """Windows runner 默认 cp1252，中文输出必须以 PYTHONUTF8 兜底。"""
+        self.assertIn("PYTHONUTF8: '1'", self.text())
+
 
 if __name__ == "__main__":
     unittest.main()
