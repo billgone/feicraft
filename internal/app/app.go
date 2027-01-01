@@ -18,7 +18,7 @@ import (
 
 const (
 	AppName = "FeiCraft"
-	Version = "0.1.0"
+	Version = "0.1.1"
 )
 
 type Config struct {
