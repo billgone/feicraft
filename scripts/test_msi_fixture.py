@@ -81,12 +81,12 @@ def _table_bytes(columns, rows, pool):
     return bytes(output)
 
 
-def make_msi(version="1.2.3", upgrade="1891434A-FD40-59FD-9447-163A1C418DA4", extra=None, product_code="35D0458E-B714-54C8-A265-3674F676B1FB", package_code="637814E4-3600-5917-9B00-D305BFD0B19C", odd_version_nul=False, summary_version_int=False):
+def make_msi(version="1.2.3", upgrade="1891434A-FD40-59FD-9447-163A1C418DA4", extra=None, product_code="35D0458E-B714-54C8-A265-3674F676B1FB", package_code="637814E4-3600-5917-9B00-D305BFD0B19C", odd_version_nul=False, summary_version_int=False, product_language="1033"):
     tables = {
         "_StringPool": ([], []),
         "_Tables": ([(STRING_KEY, "Name", 0)], []),
         "_Columns": ([(STRING_KEY, "Table", 0), (INT16, "Number", 2), (0x0D48, "Name", 0), (INT16, "Type", 2)], []),
-        "Property": ([(STRING_KEY, "Property", 0), (STRING_NULL, "Value", 0)], [("ProductVersion", version), ("ProductCode", "{" + product_code + "}"), ("UpgradeCode", "{" + upgrade + "}"), ("Manufacturer", "FeiCraft"), ("ProductName", "FeiCraft"), ("INSTALLFOLDER", "[LocalAppDataFolder]Programs\\FeiCraft")]),
+        "Property": ([(STRING_KEY, "Property", 0), (STRING_NULL, "Value", 0)], [("ProductVersion", version), ("ProductCode", "{" + product_code + "}"), ("ProductLanguage", product_language), ("UpgradeCode", "{" + upgrade + "}"), ("Manufacturer", "FeiCraft"), ("ProductName", "FeiCraft"), ("INSTALLFOLDER", "[LocalAppDataFolder]Programs\\FeiCraft")]),
         "File": ([(STRING_KEY, "File", 0), (STRING_KEY, "Component_", 0), (STRING_KEY, "FileName", 0), (INT32, "FileSize", 4), (STRING_NULL, "Version", 0), (STRING_NULL, "Language", 0), (INT32, "Attributes", 4), (INT16, "Sequence", 2)], [("feicraft.exe", "Main", "feicraft.exe", 100, version, "1033", 0, 1), ("feicraft-ca.exe", "Scripts", "feicraft-ca.exe", 150, None, "1033", 0, 2), ("SetShortcutAumid.ps1", "Scripts", "SETSHO~1.PS1|SetShortcutAumid.ps1", 200, None, "1033", 0, 3), ("StopFeiCraft.ps1", "Scripts", "STOPFE~1.PS1|StopFeiCraft.ps1", 300, None, "1033", 0, 4), ("PRIVATE-NOTICE.txt", "Docs", "PRIVAT~1.TXT|PRIVATE-NOTICE.txt", 400, None, "1033", 0, 5), ("LICENSE.txt", "Docs", "LICENSE.txt", 600, None, "1033", 0, 6), ("THIRD-PARTY-NOTICES.txt", "Docs", "THIRD-~1.TXT|THIRD-PARTY-NOTICES.txt", 700, None, "1033", 0, 7)]),
         "Shortcut": ([(STRING_KEY, "Shortcut", 0), (STRING_KEY, "Directory_", 0), (STRING_KEY, "Name", 0), (STRING_KEY, "Component_", 0), (STRING_KEY, "Target", 0), (STRING_NULL, "Arguments", 0), (STRING_NULL, "Description", 0)], []),
         "Directory": ([(STRING_KEY, "Directory", 0), (STRING_NULL, "Directory_Parent", 0), (STRING_KEY, "DefaultDir", 0)], [("TARGETDIR", None, "SourceDir"), ("LocalAppDataFolder", "TARGETDIR", "*:*"), ("LocalProgramsFolder", "LocalAppDataFolder", "Programs"), ("INSTALLFOLDER", "LocalProgramsFolder", "FeiCraft")]),

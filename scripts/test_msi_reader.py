@@ -132,6 +132,24 @@ class MsiReaderTests(unittest.TestCase):
         package.cfb.write_stream("_StringData", payload)
         self.assertEqual(package.cfb.stream("_StringData"), payload)
 
+    def test_patch_sets_simplified_chinese_product_language(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.msi"
+            path.write_bytes(make_msi())
+            msi_reader.patch_windows_user_context(path)
+            package = msi_reader.MsiPackage(path)
+            self.assertEqual(package.properties()["ProductLanguage"], "2052")
+            package.set_product_language("2052")
+            msi_reader.verify_windows_package(package, "1.2.3")
+
+    def test_set_product_language_rejects_unexpected_or_invalid_values(self):
+        package = self.read(make_msi(product_language="1041"))
+        with self.assertRaises(msi_reader.MsiError):
+            package.set_product_language("2052")
+        package = self.read(make_msi())
+        with self.assertRaises(msi_reader.MsiError):
+            package.set_product_language("zh-CN")
+
     def test_rejects_truncated_and_bad_ole(self):
         for payload in (b"bad", make_msi()[:100]):
             with self.subTest(size=len(payload)), self.assertRaises(ValueError):

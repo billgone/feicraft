@@ -16,6 +16,7 @@ MAX_REGULAR = 0xFFFFFFFA
 NAME_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._"
 TABLE_NAME_PREFIX = 0x4840
 GUID_PATTERN = re.compile(r"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}")
+WINDOWS_PRODUCT_LANGUAGE = "2052"
 
 
 def decode_stream_name(encoded: str) -> str:
@@ -479,6 +480,27 @@ class MsiPackage:
         self._tables = None
 
 
+    def set_product_language(self, language_id: str) -> None:
+        """把 nfpm 默认英文 ProductLanguage 等长改为简体中文 2052。"""
+        if re.fullmatch(r"[0-9]{4}", language_id) is None:
+            raise MsiError(f"ProductLanguage 必须为四位数字：{language_id!r}")
+        current = self.properties().get("ProductLanguage")
+        if current == language_id:
+            return
+        if current != "1033":
+            raise MsiError(f"MSI ProductLanguage 不是预期默认值 1033：{current!r}")
+        codec = "ascii" if self.pool_codepage == 0 else "utf-8" if self.pool_codepage == 65001 else "utf-16-le" if self.pool_codepage == 1200 else f"cp{self.pool_codepage}"
+        old_bytes = current.encode(codec)
+        new_bytes = language_id.encode(codec)
+        if len(old_bytes) != len(new_bytes):
+            raise MsiError("ProductLanguage 修补改变了字符串字节长度")
+        data = bytearray(self.cfb.stream("_StringData"))
+        if data.count(old_bytes) != 1:
+            raise MsiError("无法安全定位 MSI ProductLanguage 字符串")
+        self.cfb.write_stream("_StringData", bytes(data).replace(old_bytes, new_bytes, 1))
+        self._tables = None
+
+
 def msi_identity(package: MsiPackage) -> dict:
     """读取并校验一个 MSI 的包身份。"""
     return package.msi_identity()
@@ -488,6 +510,7 @@ def patch_windows_user_context(path: Path) -> None:
     """原位修补 MSI 维护动作权限上下文，不改变表流长度。"""
     package = MsiPackage(path)
     package.use_user_context_actions()
+    package.set_product_language(WINDOWS_PRODUCT_LANGUAGE)
     package.cfb.save(path)
 
 
@@ -546,4 +569,6 @@ def verify_windows_package(package: MsiPackage, version: str) -> None:
         raise MsiError("MSI 安装维护动作顺序不符")
     if not (sequence["NfpmPreRemove"]["Sequence"] < sequence["RemoveFiles"]["Sequence"]):
         raise MsiError("MSI 卸载停进程动作顺序不符")
+    if properties.get("ProductLanguage") != WINDOWS_PRODUCT_LANGUAGE:
+        raise MsiError("MSI ProductLanguage 必须为简体中文 2052")
     return None
