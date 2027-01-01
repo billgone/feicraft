@@ -31,7 +31,7 @@ class FakeMsiDll:
         self.MsiEnumProductsExW = self._enum
         self.MsiGetProductInfoExW = self._info
 
-    def _enum(self, code, sid, context, index, out_code, out_code_len, out_ctx, out_sid, out_sid_len):
+    def _enum(self, code, sid, context, index, out_code, out_ctx, out_sid, out_sid_len):
         self.enum_calls.append((code, sid, context, index))
         matches = [reg for reg in self.registrations if reg[0] == context]
         if index >= len(matches):
@@ -42,7 +42,6 @@ class FakeMsiDll:
             out_sid_len.value = len(reg_sid)
             return ERROR_MORE_DATA
         out_code.value = PRODUCT_CODE
-        out_code_len.value = len(PRODUCT_CODE) + 1
         out_ctx.value = reg_context
         out_sid.value = reg_sid
         out_sid_len.value = len(reg_sid) + 1

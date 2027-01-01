@@ -44,9 +44,10 @@ def _load_msi():
     import ctypes.wintypes as wt
 
     msi = ctypes.windll.msi
+    # 官方签名共 8 参：ProductCode 缓冲为固定 WCHAR[39]，不存在长度参数。
     msi.MsiEnumProductsExW.argtypes = [
         wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPWSTR,
-        ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD), wt.LPWSTR, ctypes.POINTER(wt.DWORD),
+        ctypes.POINTER(wt.DWORD), wt.LPWSTR, ctypes.POINTER(wt.DWORD),
     ]
     msi.MsiEnumProductsExW.restype = wt.UINT
     msi.MsiGetProductInfoExW.argtypes = [
@@ -68,14 +69,13 @@ def _enumerate_registrations(msi, product_code: str) -> list[tuple[int, str]]:
         index = 0
         while True:
             code_buffer = ctypes.create_unicode_buffer(PRODUCT_BUFFER_CHARS)
-            code_size = ctypes.c_uint(PRODUCT_BUFFER_CHARS)
             found_context = ctypes.c_uint(0)
             sid_buffer = ctypes.create_unicode_buffer(SID_BUFFER_CHARS)
             sid_size = ctypes.c_uint(SID_BUFFER_CHARS)
             for _attempt in range(3):
                 status = msi.MsiEnumProductsExW(
                     product_code, None, context, index,
-                    code_buffer, code_size, found_context,
+                    code_buffer, found_context,
                     sid_buffer, sid_size,
                 )
                 if status != ERROR_MORE_DATA:
