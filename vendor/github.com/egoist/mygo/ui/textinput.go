@@ -404,6 +404,31 @@ func (e *node) Composing() bool {
 	return ed != nil && ed.compose != ""
 }
 
+// Composition returns the input method's composition in a text input, as
+// Pinyin before a candidate is chosen, and the rune offset in the value
+// where it composes, as the editor holds it at its caret until committed.
+// The text is empty once composed or while no input method composes. Apps
+// that draw an input's text themselves, as rich composers do, show the
+// composition where the offset points.
+func (e *node) Composition() (string, int) {
+	ed := e.st.editor
+	if ed == nil {
+		return "", 0
+	}
+	return ed.compose, ed.caret
+}
+
+// Composition reports the input method's composition as Composition does
+// for the node.
+func (_handle Element) Composition() (string, int) {
+	_node := _handle.node()
+	if _node == nil {
+		return "", 0
+	}
+	_node.markStateRead()
+	return _node.Composition()
+}
+
 // Password hides what a text input holds, in the frames that call it: an
 // input that stops calling it shows its text again, as a field's eye
 // button does. It does nothing to a text area: as on every platform, only

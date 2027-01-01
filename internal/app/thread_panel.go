@@ -343,7 +343,7 @@ func (a *App) threadPanelComposer(c *ui.Context, state nativeState, thread *uimo
 			input := ui.TextInputBase(c, &draft).Bind(&a.threadInputRef).Label("线程回复输入框").Grow(1).FillHeight().Placeholder(placeholder).
 				TextColor(ui.Transparent) // 与主 composer 一致：由富文本显示层绘制文字/表情。
 			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
-				renderComposerInput(c, draft)
+				renderComposerInput(c, draft, composerComposeOf(input))
 			})
 			if input.Shortcut(0, ui.KeyEscape) && actions.Close != nil {
 				actions.Close()

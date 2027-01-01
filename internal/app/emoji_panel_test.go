@@ -79,7 +79,7 @@ func TestEmojiPanelItemUnknownAndComposerMixedInput(t *testing.T) {
 	a := &App{}
 	tester := ui.NewTesterWith(func(c *ui.Context) {
 		a.emojiPanelItem(c, nativeState{}, "不存在的表情xyz")
-		renderComposerInput(c, "文本[笑哭]与[OK]混排")
+		renderComposerInput(c, "文本[笑哭]与[OK]混排", composerCompose{})
 	}, 420, 100, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
 	if tester.HasText("不存在的表情xyz") {

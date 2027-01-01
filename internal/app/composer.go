@@ -71,7 +71,7 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 				// editor_layout.go）——二者缺失会让光标/选区落在可见文本下一行
 				// 偏右（用户截图实证）。
 				ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
-					renderComposerInput(c, draft)
+					renderComposerInput(c, draft, composerComposeOf(input))
 				})
 				if input.Changed() {
 					_ = a.controller.SetDraft(draft)

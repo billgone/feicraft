@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -175,39 +176,89 @@ func (a *App) emojiPanelItemPick(c *ui.Context, name string, onPick func(*ui.Con
 	}
 }
 
+// composerCompose 是输入法组合串（preedit）在 composer 显示层的呈现：
+// Text 为组合中的拼音（如 ni'hao），Caret 为其在 draft 中的 rune 插入位；
+// 零值（Text 空）表示当前无组合。组合串由框架编辑器持有、候选确认前不进
+// draft，而 TextInputBase 文本色为透明（显示层代绘全部可见文本），故组合
+// 串必须由显示层在插入位代绘，否则组合期间输入框空白（iter-038 用户截图
+// 实证）。
+type composerCompose struct {
+	Text  string
+	Caret int
+}
+
+// composerComposeOf 读取 input 元素的输入法组合状态。
+func composerComposeOf(input ui.Element) composerCompose {
+	text, caret := input.Composition()
+	return composerCompose{Text: text, Caret: caret}
+}
+
 // renderComposerInput 渲染 composer 输入框的富文本显示层：把 draft 按 [xxx]
 // 拆分，普通段文本显示，占位段显示官方表情图（24x24 DIP）——解决"点击后
 // 表情符号录入输入框却变成了文字"（官方输入框表情显示为图片，非占位文本）。
+// 组合非空时在插入位（Caret）拆开 draft，中间插入下划线拼音段（IME preedit
+// 惯例，官方一致；未设 DecorationColor 时下划线取文本色，双主题成立）。
 // 显示层 IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
 // 行占满覆盖层全高并垂直居中：vendor layoutInput 把单行输入文本在其盒内
 // 垂直居中，显示层必须同样居中才能让光标/选区落在可见文本处；不用 Wrap
 // ——单行输入从不换行（超宽横向滚动），换行会让两套布局进一步分叉。
-func renderComposerInput(c *ui.Context, draft string) {
+func renderComposerInput(c *ui.Context, draft string, compose composerCompose) {
 	ui.Row(c).FillWidth().FillHeight().AlignItems(ui.Center).Children(func() {
-		for i := 0; i < len(draft); {
-			if draft[i] == '[' {
-				if j := strings.IndexByte(draft[i:], ']'); j > 1 {
-					name := draft[i+1 : i+j]
-					if src := emojiSpriteSource(name); src != nil {
-						ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
-						i += j + 1
-						continue
-					}
+		before, after := draft, ""
+		if compose.Text != "" {
+			caret := compose.Caret
+			// Composition 的插入位恒在 [0, RuneCount(draft)]（框架编辑器
+			// 光标不变式）；防御性夹回避免异常输入触发切片越界 panic。
+			if n := utf8.RuneCountInString(draft); caret < 0 || caret > n {
+				caret = min(max(caret, 0), n)
+			}
+			at := byteAtRune(draft, caret)
+			before, after = draft[:at], draft[at:]
+		}
+		renderComposerSegments(c, before)
+		if compose.Text != "" {
+			ui.Text(c, compose.Text).FontSize(FontBody).TextColor(pal(c).TextPrimary).Underline()
+		}
+		renderComposerSegments(c, after)
+	})
+}
+
+// renderComposerSegments 渲染一段已提交文本：按 [xxx] 拆分，普通段显示文
+// 本，已收录占位段显示表情图。
+func renderComposerSegments(c *ui.Context, s string) {
+	for i := 0; i < len(s); {
+		if s[i] == '[' {
+			if j := strings.IndexByte(s[i:], ']'); j > 1 {
+				name := s[i+1 : i+j]
+				if src := emojiSpriteSource(name); src != nil {
+					ui.Image(c, src).Fit(ui.Contain).Size(24, 24)
+					i += j + 1
+					continue
 				}
 			}
-			// 与消息正文解析同理：当前 '[' 未识别时从下一字节继续找，
-			// 保证 next>0，未知占位原样显示且不死循环。
-			next := strings.IndexByte(draft[i+1:], '[')
-			if next < 0 {
-				next = len(draft) - i
-			} else {
-				next++
-			}
-			segment := draft[i : i+next]
-			if segment != "" {
-				ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
-			}
-			i += next
 		}
-	})
+		// 与消息正文解析同理：当前 '[' 未识别时从下一字节继续找，
+		// 保证 next>0，未知占位原样显示且不死循环。
+		next := strings.IndexByte(s[i+1:], '[')
+		if next < 0 {
+			next = len(s) - i
+		} else {
+			next++
+		}
+		segment := s[i : i+next]
+		if segment != "" {
+			ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		}
+		i += next
+	}
+}
+
+// byteAtRune 返回 s 第 i 个 rune 的字节偏移（i ∈ [0, RuneCount(s)]）。
+func byteAtRune(s string, i int) int {
+	at := 0
+	for ; i > 0 && at < len(s); i-- {
+		_, size := utf8.DecodeRuneInString(s[at:])
+		at += size
+	}
+	return at
 }
