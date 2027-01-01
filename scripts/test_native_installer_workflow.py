@@ -50,12 +50,12 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         text = self.text()
         self.assertIn('test "$(git rev-parse HEAD)" = "$RELEASE_SHA"', text)
         self.assertIn(
-            'python -I scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA"',
+            'python -I -X utf8 scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA"',
             text,
         )
         self.assertLess(
             text.index('validate-tag --tag "$RELEASE_TAG"'),
-            text.index("python -I scripts/installers.py --target all"),
+            text.index("python -I -X utf8 scripts/installers.py --target all"),
         )
 
     def test_installer_workflow_leaves_unit_checks_to_ci(self):
@@ -88,9 +88,9 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
 
     def test_complete_build_verifies_assets_and_checksums(self):
         text = self.text()
-        self.assertIn("python -I scripts/installers.py --target all --output-dir dist/installers", text)
+        self.assertIn("python -I -X utf8 scripts/installers.py --target all --output-dir dist/installers", text)
         self.assertIn(
-            "python -I scripts/github_release.py verify-assets --directory dist/installers", text
+            "python -I -X utf8 scripts/github_release.py verify-assets --directory dist/installers", text
         )
         self.assertIn("sha256sum --check SHA256SUMS.txt", text)
         self.assertLess(text.index("verify-assets --directory"), text.index("actions/upload-artifact@"))
