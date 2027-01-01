@@ -1,0 +1,39 @@
+# FeiCraft CHANGELOG 生成规则（由 scripts/changelog.py 以钉版 git-cliff 调用）。
+# 版式契约：每个版本段顶部必须是 `## vX.Y.Z` 标题，scripts/changelog.py 的 check/section 解析依赖该形态。
+
+[changelog]
+# 版本段模板：顶部 `## {{ version }}`；提交正文按解析分组列中文小节。
+body = '''## {{ version }}
+{% for group, commits in groups %}
+### {{ group }}
+{% for commit in commits %}
+- {{ commit.message | split(pat="\n") | first }}
+{% endfor %}
+{% endfor %}
+'''
+# 未随 tag 发布的提交默认标题映射为中文“未发布”段。
+[[changelog.postprocessors]]
+pattern = "(?m)^## [Uu]nreleased$"
+replace = "## 未发布"
+
+[git]
+# 遵循 Conventional Commits 前缀，同时兼容 `iter-NNN ...`、`...补修：...` 等中文提交风格。
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+protect_breaking_commits = true
+tag_pattern = "v[0-9]*"
+sort_commits = "oldest"
+commit_parsers = [
+  { message = "^feat", group = "功能" },
+  { message = "^fix", group = "修复" },
+  { message = "^docs", group = "文档" },
+  { message = "^refactor", group = "重构" },
+  { message = "^perf", group = "性能" },
+  { message = "^test", group = "测试" },
+  { message = "^release", skip = true },
+  { message = "补修", group = "修复" },
+  { message = "^iter-[0-9]+", group = "功能" },
+  { message = "^chore|^build|^ci", group = "其他" },
+  { message = ".*", group = "其他" },
+]

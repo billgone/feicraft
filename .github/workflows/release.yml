@@ -3,9 +3,14 @@ name: 发布
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
+      bump:
         required: true
-        type: string
+        default: fix
+        type: choice
+        options:
+          - major
+          - minor
+          - fix
       dry_run:
         required: true
         default: true
@@ -19,15 +24,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: feicraft-release-${{ inputs.release_tag }}
+  group: feicraft-release
   cancel-in-progress: false
 
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    outputs:
-      release_sha: ${{ steps.resolve.outputs.release_sha }}
-      release_tag: ${{ steps.resolve.outputs.release_tag }}
     steps:
       - name: 要求从默认分支触发
         env:
@@ -38,80 +40,149 @@ jobs:
             printf '错误：发布必须从默认分支 %s 手动触发，当前引用为 %s\n' "$DEFAULT_BRANCH" "$GITHUB_REF" >&2
             exit 1
           fi
-      - name: 解析远端标签对应提交
-        id: resolve
+
+  prepare:
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      release_tag: ${{ steps.finalize.outputs.release_tag || steps.plan.outputs.release_tag }}
+      release_sha: ${{ steps.finalize.outputs.release_sha || steps.plan.outputs.release_sha }}
+      version: ${{ steps.finalize.outputs.version || steps.plan.outputs.version }}
+    env:
+      BUMP: ${{ inputs.bump }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 检出默认分支完整历史
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 解析发布计划
+        id: plan
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            printf '错误：release_tag 必须匹配 vX.Y.Z，实际为 %s\n' "$RELEASE_TAG" >&2
-            exit 1
+          current=$(python -I scripts/release_prepare.py current-version)
+          printf '当前版本 v%s\n' "$current"
+          mode=fresh
+          planned_tag=""
+          planned_version=""
+          head_msg=$(git log -1 --pretty=%s HEAD)
+          if [[ "$head_msg" =~ ^release:\ v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)（ ]]; then
+            retry_tag="v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+            remote_sha=$(git ls-remote origin "refs/tags/$retry_tag" | awk '{print $1}')
+            head_sha=$(git rev-parse HEAD)
+            if [[ -z "$remote_sha" ]]; then
+              printf '错误：HEAD 为发布提交 %s，但远端缺少对应标签，拒绝续行\n' "$retry_tag" >&2
+              exit 1
+            fi
+            if [[ "$remote_sha" != "$head_sha" ]]; then
+              printf '错误：远端标签 %s 指向 %s，与 HEAD %s 不符，拒绝重试\n' "$retry_tag" "$remote_sha" "$head_sha" >&2
+              exit 1
+            fi
+            mode=retry
+            planned_tag="$retry_tag"
+            planned_version="${retry_tag#v}"
+            printf '检测到发布提交重试，续行 %s\n' "$retry_tag"
+          else
+            planned_version=$(python -I scripts/release_prepare.py plan --bump "$BUMP")
+            planned_tag="v$planned_version"
+            if git ls-remote --exit-code origin "refs/tags/$planned_tag" >/dev/null 2>&1; then
+              printf '错误：远端已存在标签 %s，拒绝发布；替换已发布内容必须使用新版本\n' "$planned_tag" >&2
+              exit 1
+            fi
+            printf '计划版本 %s（bump=%s）\n' "$planned_tag" "$BUMP"
           fi
-          repo="https://github.com/$REPOSITORY.git"
-          tag_ref="refs/tags/$RELEASE_TAG"
-          result=$(git ls-remote "$repo" "${tag_ref}^{}")
-          expected_ref="${tag_ref}^{}"
-          if [[ -z "$result" ]]; then
-            result=$(git ls-remote "$repo" "$tag_ref")
-            expected_ref="$tag_ref"
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            printf 'dry-run：不写入、不提交、不打标签；构建验收以当前版本 v%s 候选执行\n' "$current"
+            printf 'release_tag=v%s\n' "$current" >> "$GITHUB_OUTPUT"
+            printf 'release_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            printf 'version=%s\n' "$current" >> "$GITHUB_OUTPUT"
+            printf 'mode=dry-run\n' >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-          if [[ -z "$result" ]]; then
-            printf '错误：远端不存在标签 %s\n' "$RELEASE_TAG" >&2
-            exit 1
+          printf 'mode=%s\n' "$mode" >> "$GITHUB_OUTPUT"
+          printf 'planned_tag=%s\n' "$planned_tag" >> "$GITHUB_OUTPUT"
+          printf 'planned_version=%s\n' "$planned_version" >> "$GITHUB_OUTPUT"
+          if [[ "$mode" == "retry" ]]; then
+            printf 'release_tag=%s\n' "$planned_tag" >> "$GITHUB_OUTPUT"
+            printf 'release_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            printf 'version=%s\n' "$planned_version" >> "$GITHUB_OUTPUT"
           fi
-          mapfile -t matches <<< "$result"
-          if [[ ${#matches[@]} -ne 1 ]]; then
-            printf '错误：远端标签 %s 返回多个提交，拒绝发布\n' "$RELEASE_TAG" >&2
-            exit 1
-          fi
-          read -r sha resolved_ref extra <<< "${matches[0]}"
-          if [[ "$resolved_ref" != "$expected_ref" || -n "$extra" ]]; then
-            printf '错误：远端标签 %s 的返回格式非法\n' "$RELEASE_TAG" >&2
-            exit 1
-          fi
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            printf '错误：远端标签 %s 未解析为完整小写提交号\n' "$RELEASE_TAG" >&2
-            exit 1
-          fi
-          printf 'release_sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
-          printf 'release_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - name: 生成并校验 CHANGELOG
+        if: ${{ inputs.dry_run == false && steps.plan.outputs.mode == 'fresh' }}
+        env:
+          RELEASE_TAG: ${{ steps.plan.outputs.planned_tag }}
+        run: |
+          set -euo pipefail
+          python -I scripts/changelog.py generate --tag "$RELEASE_TAG" --output CHANGELOG.md --tools-dir dist/tools
+          python -I scripts/changelog.py check --tag "$RELEASE_TAG" --file CHANGELOG.md
+      - name: 升级版本号
+        if: ${{ inputs.dry_run == false && steps.plan.outputs.mode == 'fresh' }}
+        env:
+          VERSION: ${{ steps.plan.outputs.planned_version }}
+        run: |
+          set -euo pipefail
+          python -I scripts/release_prepare.py apply --version "$VERSION"
+      - name: 提交推送并打标签
+        id: finalize
+        if: ${{ inputs.dry_run == false && steps.plan.outputs.mode == 'fresh' }}
+        env:
+          VERSION: ${{ steps.plan.outputs.planned_version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md internal/app/app.go
+          git commit -m "release: v$VERSION（版本号与 CHANGELOG）"
+          header=$(python -I -c "import base64, os; print(base64.b64encode(('x-access-token:' + os.environ['GH_TOKEN']).encode()).decode())")
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $header"
+          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+          git tag "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+          git config --unset http.https://github.com/.extraheader
+          printf 'release_tag=v%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+          printf 'release_sha=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
 
   build-ci:
-    needs: validate
+    needs: [validate, prepare]
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
     with:
-      release_sha: ${{ needs.validate.outputs.release_sha }}
+      release_sha: ${{ needs.prepare.outputs.release_sha }}
 
   installers:
-    needs: [validate, build-ci]
+    needs: [prepare, build-ci]
     permissions:
       contents: read
     uses: ./.github/workflows/native-installers.yml
     with:
-      release_sha: ${{ needs.validate.outputs.release_sha }}
-      release_tag: ${{ needs.validate.outputs.release_tag }}
+      release_sha: ${{ needs.prepare.outputs.release_sha }}
+      release_tag: ${{ needs.prepare.outputs.release_tag }}
 
   publish:
-    needs: [validate, build-ci, installers]
+    needs: [validate, prepare, build-ci, installers]
     if: ${{ inputs.dry_run == false }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
       contents: write
     env:
-      RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
-      RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+      RELEASE_SHA: ${{ needs.prepare.outputs.release_sha }}
       PRERELEASE: ${{ inputs.prerelease }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: 检出发布提交
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ needs.validate.outputs.release_sha }}
+          ref: ${{ needs.prepare.outputs.release_sha }}
           persist-credentials: false
       - name: 复核标签版本与提交
         id: version
@@ -119,6 +190,10 @@ jobs:
           set -euo pipefail
           VERSION=$(python -I scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA")
           printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+      - name: 校验 CHANGELOG 含发布版本段
+        run: |
+          set -euo pipefail
+          python -I scripts/changelog.py check --tag "$RELEASE_TAG" --file CHANGELOG.md
       - name: 确认发布目录为空
         run: |
           set -euo pipefail
@@ -126,7 +201,7 @@ jobs:
       - name: 下载已验收产物
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: native-installers-${{ inputs.release_tag }}
+          name: native-installers-${{ needs.prepare.outputs.release_tag }}
           path: release-assets
       - name: 复验发布文件集合与哈希
         run: |
@@ -137,6 +212,11 @@ jobs:
         run: |
           set -euo pipefail
           python -I scripts/github_release.py notes --tag "$RELEASE_TAG" --commit "$RELEASE_SHA" --assets-dir release-assets --output release-notes.md
+      - name: 提取 CHANGELOG 发布版本段并合并进说明
+        run: |
+          set -euo pipefail
+          python -I scripts/changelog.py section --tag "$RELEASE_TAG" --file CHANGELOG.md --output changelog-section.md
+          cat changelog-section.md >> release-notes.md
       - name: 创建或上传 Release 资产
         env:
           VERSION: ${{ steps.version.outputs.version }}
