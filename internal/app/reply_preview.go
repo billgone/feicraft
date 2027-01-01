@@ -118,7 +118,7 @@ func quoteBar(c *ui.Context, summary replyQuoteSummary, onClick func()) {
 	text := replyQuoteText(summary)
 	ui.Row(c).FillWidth().Height(ReplyQuoteHeight).Label("回复引用头").Shrink(0).Children(func() {
 		button := ui.ButtonBase(c).FillWidth().Height(ReplyQuoteHeight).Padding(0).Radius(0).AlignItems(ui.Center).Justify(ui.Start).
-			Background(ui.Transparent).Shrink(0)
+			Background(ui.Transparent).Shrink(0).Cursor(ui.CursorPointer)
 		button.Children(func() {
 			// 完整文案保留为不可见文本节点供无障碍/回归断言；按钮本身不设
 			// Label，避免按钮标签替代子文本绘制。
@@ -170,7 +170,7 @@ func (s *messageListState) replyEntry(c *ui.Context, message coremodel.Message, 
 	}
 	row.Children(func() {
 		entry := ui.ButtonBase(c).Height(16).Gap(3).Padding(0).Radius(0).AlignItems(ui.Center).
-			Background(ui.Transparent).Shrink(0)
+			Background(ui.Transparent).Shrink(0).Cursor(ui.CursorPointer)
 		entry.Children(func() {
 			ui.Icon(c, IconNavMessage).FontSize(12).TextColor(entryColor).Label("回复入口图标")
 			ui.Text(c, fmt.Sprintf("%d 条回复", message.ReplyCount)).Height(16).

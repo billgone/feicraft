@@ -368,6 +368,37 @@ func TestReplyEntryAlignsWithContentColumnE2E(t *testing.T) {
 	}
 }
 
+// 官方 .message-meta-reply{cursor:pointer}（replyInThread 变体同）；回复
+// 引用头为官方可点击元素（打开详情页），按既有原则同为手型（链接预览卡
+// iter-024 补修先例）。
+func TestReplyEntryAndQuoteHoverCursorE2E(t *testing.T) {
+	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+	messages := []coremodel.Message{
+		{ID: "om_root", SenderID: "ou_a", SenderName: "张三", Text: "根消息", ReplyCount: 2, CreatedAt: bubbleNow},
+		{ID: "om_reply", RootID: "om_root", ParentID: "om_root", SenderID: "ou_b", SenderName: "李四", Text: "回复内容", CreatedAt: bubbleNow.Add(time.Minute)},
+	}
+	tester := replyPreviewTester(&state, messages)
+	tester.Frame()
+	entry, ok := tester.Access("根消息回复计数")
+	if !ok {
+		t.Fatalf("缺少回复入口: %v", tester.Texts())
+	}
+	tester.Move(entry.Bounds.X+10, entry.Bounds.Y+entry.Bounds.H/2)
+	tester.Frame()
+	if got := tester.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("回复入口悬停光标应为手型: %+v", got)
+	}
+	quote, ok := tester.Access("回复引用头")
+	if !ok {
+		t.Fatalf("缺少回复引用头: %v", tester.Texts())
+	}
+	tester.Move(quote.Bounds.X+quote.Bounds.W/2, quote.Bounds.Y+quote.Bounds.H/2)
+	tester.Frame()
+	if got := tester.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("回复引用头悬停光标应为手型: %+v", got)
+	}
+}
+
 func findBubbleContaining(tester *ui.Tester, text ui.Rect) *ui.AccessInfo {
 	for _, info := range tester.AccessAll() {
 		if info.Name == "消息气泡" && containsRect(info.Bounds, text) {
