@@ -126,6 +126,8 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         self.assertIn("if ($LASTEXITCODE -eq 0)", windows)
         self.assertIn("$upgradeIdentity.ProductCode", windows)
         self.assertIn("'not-installed'", windows)
+        # System.Version 没有 Patch 属性，升级版本号必须用 Build。
+        self.assertIn("($nextVersion.Build + 1)", windows)
 
     def test_native_checks_do_not_launch_real_gui_or_login(self):
         text = self.text()

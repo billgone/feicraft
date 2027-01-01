@@ -198,7 +198,9 @@ jobs:
             Invoke-MsiNoConsole @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log')
 
             $nextVersion = [version]$version
-            $nextText = '{0}.{1}.{2}' -f $nextVersion.Major, $nextVersion.Minor, ($nextVersion.Patch + 1)
+            # System.Version 无 Patch 属性（返回 $null，$null+1 恒为 1，
+            # 升级版本号恒等于原版本）；正确字段是 Build。
+            $nextText = '{0}.{1}.{2}' -f $nextVersion.Major, $nextVersion.Minor, ($nextVersion.Build + 1)
             $updated = Get-Content -Raw internal/app/app.go
             $updated = $updated -replace 'Version\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"', "Version = `"$nextText`""
             Set-Content -Encoding utf8 -LiteralPath internal/app/app.go -Value $updated
