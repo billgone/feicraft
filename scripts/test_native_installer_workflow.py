@@ -143,8 +143,13 @@ class NativeInstallerWorkflowTests(unittest.TestCase):
         self.assertIn("升级与卸载在应用关闭状态验收", text)
 
     def test_workflow_forces_utf8_python_stdio(self):
-        """Windows runner 默认 cp1252，中文输出必须以 PYTHONUTF8 兜底。"""
+        """Windows runner 默认 cp1252，中文输出必须以 UTF-8 模式兜底。
+
+        python -I 隔离模式隐含 -E，会忽略 PYTHONUTF8 环境变量，
+        因此调用必须显式携带 -X utf8。
+        """
         self.assertIn("PYTHONUTF8: '1'", self.text())
+        self.assertNotRegex(self.text(), r"python -I (?!-X utf8)")
 
 
 if __name__ == "__main__":

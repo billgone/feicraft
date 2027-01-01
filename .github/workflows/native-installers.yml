@@ -49,15 +49,15 @@ jobs:
           set -euo pipefail
           if [ -n "$RELEASE_TAG" ]; then
             test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
-            VERSION=$(python -I scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA")
+            VERSION=$(python -I -X utf8 scripts/github_release.py validate-tag --tag "$RELEASE_TAG" --commit "$RELEASE_SHA")
           else
-            VERSION=$(python -I -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path("scripts").resolve())); import build; print(build.app_version())')
+            VERSION=$(python -I -X utf8 -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path("scripts").resolve())); import build; print(build.app_version())')
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: 构建三平台安装器
-        run: python -I scripts/installers.py --target all --output-dir dist/installers
+        run: python -I -X utf8 scripts/installers.py --target all --output-dir dist/installers
       - name: 复核发布文件集合与哈希
-        run: python -I scripts/github_release.py verify-assets --directory dist/installers
+        run: python -I -X utf8 scripts/github_release.py verify-assets --directory dist/installers
       - name: 复核完整校验和
         working-directory: dist/installers
         run: sha256sum --check SHA256SUMS.txt
@@ -114,7 +114,7 @@ jobs:
           $msi = Join-Path $env:CANDIDATE_DIR "feicraft-$version-windows-amd64.msi"
           if (-not (Test-Path $msi)) { throw "缺少安装器：$msi" }
           function Read-MsiIdentity([string]$Path) {
-            $json = python -I -c "import json,sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import msi_reader; print(json.dumps(msi_reader.msi_identity(msi_reader.MsiPackage(Path(sys.argv[1])))))" $Path
+            $json = python -I -X utf8 -c "import json,sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import msi_reader; print(json.dumps(msi_reader.msi_identity(msi_reader.MsiPackage(Path(sys.argv[1])))))" $Path
             if ($LASTEXITCODE -ne 0) { throw "无法读取 MSI 身份：$Path" }
             return ($json | ConvertFrom-Json)
           }
@@ -146,7 +146,7 @@ jobs:
           try {
             Invoke-MsiNoConsole @('/i', "`"$msi`"", '/qn', '/norestart', '/L*v', 'install.log')
             $identity = Read-MsiIdentity $msi
-            $stateJson = python -I scripts/windows_msi_state.py query --product-code $identity.ProductCode
+            $stateJson = python -I -X utf8 scripts/windows_msi_state.py query --product-code $identity.ProductCode
             if ($LASTEXITCODE -ne 0) { throw '无法查询首次安装后的产品身份' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'installed' -or $state.package_code -ine $identity.PackageCode) {
@@ -170,7 +170,7 @@ jobs:
             }
             $helper = Join-Path $installDir 'feicraft-ca.exe'
             if (-not (Test-Path $helper)) { throw '安装后缺少无窗口维护 helper' }
-            python -I -c "import sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import installers; [installers.verify_pe_subsystem(Path(value)) for value in sys.argv[1:]]" $exe $helper
+            python -I -X utf8 -c "import sys; from pathlib import Path; sys.path.insert(0,str(Path('scripts').resolve())); import installers; [installers.verify_pe_subsystem(Path(value)) for value in sys.argv[1:]]" $exe $helper
             if ($LASTEXITCODE -ne 0) { throw 'GUI PE Subsystem 验收失败' }
             $postinstallLog = Join-Path $env:LOCALAPPDATA 'FeiCraft\postinstall.log'
             if (-not (Select-String -LiteralPath $postinstallLog -SimpleMatch 'helper action=NfpmPostInstall exit=0' -Quiet)) {
@@ -184,11 +184,11 @@ jobs:
             New-Item -ItemType Directory -Force -Path $output | Out-Null
             Copy-Item -Path (Join-Path $env:CANDIDATE_DIR '*') -Destination $output -Force
             $hashBefore = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
-            python -I scripts/installers.py --target windows --output-dir $output
+            python -I -X utf8 scripts/installers.py --target windows --output-dir $output
             if ($LASTEXITCODE -eq 0) { throw '同版本重建未被拒绝' }
             $hashAfter = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
             if ($hashAfter -ne $hashBefore) { throw '同版本重建修改了已验收的 MSI A' }
-            $stateJson = python -I scripts/windows_msi_state.py query --product-code $identity.ProductCode
+            $stateJson = python -I -X utf8 scripts/windows_msi_state.py query --product-code $identity.ProductCode
             if ($LASTEXITCODE -ne 0) { throw '无法查询同版本重建拒绝后的产品身份' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'installed' -or $state.package_code -ine $identity.PackageCode) {
@@ -202,7 +202,7 @@ jobs:
             $updated = Get-Content -Raw internal/app/app.go
             $updated = $updated -replace 'Version\s*=\s*"[0-9]+\.[0-9]+\.[0-9]+"', "Version = `"$nextText`""
             Set-Content -Encoding utf8 -LiteralPath internal/app/app.go -Value $updated
-            python -I scripts/installers.py --target windows --output-dir upgrade
+            python -I -X utf8 scripts/installers.py --target windows --output-dir upgrade
             if ($LASTEXITCODE -ne 0) { throw '升级包构建失败' }
             $upgradeMsi = Join-Path (Get-Location) "upgrade\feicraft-$nextText-windows-amd64.msi"
             $upgradeIdentity = Read-MsiIdentity $upgradeMsi
@@ -218,7 +218,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '升级后快捷方式 AUMID 验收失败' }
 
             Invoke-MsiNoConsole @('/x', "`"$($upgradeIdentity.ProductCode)`"", '/qn', '/norestart', '/L*v', 'uninstall.log')
-            $stateJson = python -I scripts/windows_msi_state.py query --product-code $upgradeIdentity.ProductCode
+            $stateJson = python -I -X utf8 scripts/windows_msi_state.py query --product-code $upgradeIdentity.ProductCode
             if ($LASTEXITCODE -ne 0) { throw '无法查询卸载后的产品状态' }
             $state = $stateJson | ConvertFrom-Json
             if ($state.status -ne 'not-installed') { throw ('卸载后产品仍处于登记状态：' + ($state | ConvertTo-Json -Compress)) }
