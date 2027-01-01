@@ -152,6 +152,8 @@ func quoteBar(c *ui.Context, summary replyQuoteSummary, onClick func()) {
 }
 
 // replyEntry 渲染根消息下方蓝色 N 条回复入口；0 隐藏，自己消息镜像右对齐。
+// 他人消息按官方 message-meta-reply 锚点缩进到内容列（与气泡/卡片左对齐），
+// 不落在头像列。
 func (s *messageListState) replyEntry(c *ui.Context, message coremodel.Message, self bool) {
 	if message.ReplyCount <= 0 {
 		return
@@ -164,7 +166,7 @@ func (s *messageListState) replyEntry(c *ui.Context, message coremodel.Message, 
 	if self {
 		row = row.Justify(ui.End).MarginLeft(4)
 	} else {
-		row = row.Justify(ui.Start).MarginRight(4)
+		row = row.Justify(ui.Start).MarginRight(4).MarginLeft(ReplyEntryContentIndent)
 	}
 	row.Children(func() {
 		entry := ui.ButtonBase(c).Height(16).Gap(3).Padding(0).Radius(0).AlignItems(ui.Center).

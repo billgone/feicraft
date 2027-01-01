@@ -275,7 +275,7 @@ func TestReplyEntryTopGapAndSelfMirrorE2E(t *testing.T) {
 	state := messageListState{chatID: "oc_1", selfID: "ou_me"}
 	messages := []coremodel.Message{
 		{ID: "om_other", SenderID: "ou_a", SenderName: "张三", Text: "他人根消息", ReplyCount: 1, CreatedAt: bubbleNow},
-		{ID: "om_self", SenderID: "ou_me", Text: "自己根消息", ReplyCount: 1, CreatedAt: bubbleNow.Add(time.Minute)},
+		{ID: "om_self", SenderID: "ou_me", Text: "自己根消息", ReplyCount: 2, CreatedAt: bubbleNow.Add(time.Minute)},
 	}
 	tester := replyPreviewTester(&state, messages)
 	tester.Frame()
@@ -302,8 +302,69 @@ func TestReplyEntryTopGapAndSelfMirrorE2E(t *testing.T) {
 	if d := selfEntry.Bounds.Y - selfBubble.Bounds.Y - selfBubble.Bounds.H; d < 7 || d > 9 {
 		t.Fatalf("自己回复入口上距应约 8 DIP: bubble=%+v entry=%+v delta=%v", selfBubble.Bounds, selfEntry.Bounds, d)
 	}
-	if selfEntry.Bounds.X <= otherEntry.Bounds.X || selfEntry.Bounds.X+selfEntry.Bounds.W <= otherEntry.Bounds.X+otherEntry.Bounds.W {
-		t.Fatalf("自己回复入口应镜像右对齐: other=%+v self=%+v", otherEntry.Bounds, selfEntry.Bounds)
+	// 自己入口镜像右对齐：入口行是 FillWidth，行 bounds 不反映可见位置，
+	// 用可区分的计数文案比较可见入口的实际 X（他人 1 条、自己 2 条）。
+	otherText, otherOk := tester.Find("1 条回复")
+	if !otherOk {
+		t.Fatalf("缺少他人回复入口文案: %v", tester.Texts())
+	}
+	selfText, selfOk := tester.Find("2 条回复")
+	if !selfOk {
+		t.Fatalf("缺少自己回复入口文案: %v", tester.Texts())
+	}
+	if selfText.X <= otherText.X {
+		t.Fatalf("自己回复入口应镜像右对齐: otherText=%+v selfText=%+v", otherText, selfText)
+	}
+}
+
+// 官方 message-meta-reply 渲染在内容列（与气泡/卡片同列，官方 CSS 仅
+// margin-top:8px/margin-right:4px，无自身缩进）；FeiCraft 曾把入口挂在
+// 整行下导致与头像列左对齐（真机截图对照：入口左缘 1340 vs 卡片左缘 1429）。
+func TestReplyEntryAlignsWithContentColumnE2E(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind coremodel.MessageKind
+		card bool
+	}{
+		{"文本气泡", coremodel.MessageKindText, false},
+		{"卡片", coremodel.MessageKindCard, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := messageListState{chatID: "oc_1", selfID: "ou_me"}
+			message := coremodel.Message{ID: "om_root", Kind: tc.kind, SenderID: "ou_a", SenderName: "张三", Text: "根消息", ReplyCount: 2, CreatedAt: bubbleNow}
+			if tc.card {
+				message.Card = &coremodel.CardView{Header: coremodel.CardHeader{Title: "根卡片"}}
+			}
+			tester := replyPreviewTester(&state, []coremodel.Message{message})
+			tester.Frame()
+			entry, ok := tester.Access("根消息回复计数")
+			if !ok {
+				t.Fatalf("%s 缺少回复入口: %v", tc.name, tester.Texts())
+			}
+			avatar, ok := tester.Access("张三的头像")
+			if !ok {
+				t.Fatalf("%s 缺少头像: %v", tc.name, tester.Texts())
+			}
+			// 内容列左缘 = 头像列（32 DIP）+ 行间隙 8 DIP；入口应落在这里
+			// 而不是行左缘（头像列起点）。
+			contentX := avatar.Bounds.X + avatar.Bounds.W + 8
+			if entry.Bounds.X != contentX {
+				t.Fatalf("%s 回复入口应与内容列左对齐: entry.X=%v want=%v (avatar=%+v)", tc.name, entry.Bounds.X, contentX, avatar.Bounds)
+			}
+			if tc.kind == coremodel.MessageKindText {
+				text, ok := tester.Find("根消息")
+				if !ok {
+					t.Fatalf("%s 缺少根消息文本: %v", tc.name, tester.Texts())
+				}
+				bubble := findBubbleContaining(tester, text)
+				if bubble == nil {
+					t.Fatalf("%s 缺少消息气泡: %v", tc.name, tester.Texts())
+				}
+				if entry.Bounds.X != bubble.Bounds.X {
+					t.Fatalf("%s 回复入口应与气泡左对齐: entry.X=%v bubble.X=%v", tc.name, entry.Bounds.X, bubble.Bounds.X)
+				}
+			}
+		})
 	}
 }
 

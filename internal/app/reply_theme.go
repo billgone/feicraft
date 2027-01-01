@@ -24,6 +24,10 @@ const (
 	ReplyQuoteBarRadius = float32(1)
 	ReplyQuoteNameInset = float32(6)
 	ReplyMetaTopGap     = float32(8)
+	// ReplyEntryContentIndent 他人回复入口相对行左缘的缩进：头像列 32 +
+	// 行间隙 8。官方 message-meta-reply 与气泡/卡片同处内容列（CSS 无自身
+	// 左缩进，锚点即内容列），入口不得落在头像列（iter-038 真机对照）。
+	ReplyEntryContentIndent = float32(DetailAvatarSize + 8)
 
 	ReplyQuoteTextDark    = "#A6A6A6"
 	ReplyQuoteBarDark     = "#5F5F5F"
