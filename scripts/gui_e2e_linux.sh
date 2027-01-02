@@ -15,6 +15,10 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 evidence="$work_dir/driver-evidence.jsonl"
 mkdir -p "$work_dir"
 
+# 驱动任何一步失败都要保证应用不留孤儿进程（iter-040 spike 二轮实证）。
+pid=""
+trap 'kill -KILL "${pid:-0}" 2>/dev/null || true' EXIT
+
 emit() {
   # $1 = 分类标签（可为空表示成功事实），$2 = 事实 JSON 正文（键值对片段）
   if [ -n "$1" ]; then
@@ -56,7 +60,8 @@ fi
 cat "$work_dir/wait-window.json" >> "$evidence"
 
 # 4. 窗口矩形与屏幕边界求交（矩形必须完整落在截图内）。
-rect=$(python3 -c 'import json; print(",".join(str(v) for v in json.load(open(sys.argv[1]))["rect"]))' "$work_dir/wait-window.json")
+# iter-040 spike 二轮实证：内联 -c 必须 import sys 才能用 sys.argv。
+rect=$(python3 -c 'import json,sys; print(",".join(str(v) for v in json.load(open(sys.argv[1]))["rect"]))' "$work_dir/wait-window.json")
 width=$(identify -format '%w' "$work_dir/baseline.png")
 height=$(identify -format '%h' "$work_dir/baseline.png")
 clamped=$(RECT="$rect" W="$width" H="$height" python3 -c '

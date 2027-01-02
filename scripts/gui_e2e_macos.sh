@@ -11,7 +11,12 @@ exe=${1:?用法：gui_e2e_macos.sh <exe-path> <work-dir>}
 work_dir=${2:?用法：gui_e2e_macos.sh <exe-path> <work-dir>}
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 evidence="$work_dir/driver-evidence.jsonl"
+probe_diag="$work_dir/probe-diag.log"
 mkdir -p "$work_dir"
+
+# 驱动任何一步失败都要保证应用不留孤儿进程（iter-040 spike 二轮实证）。
+pid=""
+trap 'kill -KILL "${pid:-0}" 2>/dev/null || true' EXIT
 
 emit() {
   # $1 = 分类标签（可为空表示成功事实），$2 = 事实 JSON 正文（键值对片段）
@@ -37,16 +42,18 @@ fi
 pid=$!
 emit '' "\"stage\":\"launch\",\"process_id\":$pid"
 
-# 3. 等待窗口 READY 并稳定保持 soak 时长。
+# 3. 等待窗口 READY 并稳定保持 soak 时长（探针诊断落 probe-diag.log）。
 set +e
 python3 -I -X utf8 "$script_dir/gui_e2e.py" wait-window \
-  --probe "bash \"$script_dir/gui_e2e_macos_probe.sh\" $pid" \
+  --probe "bash \"$script_dir/gui_e2e_macos_probe.sh\" $pid \"$probe_diag\"" \
   --deadline "${GUI_E2E_DEADLINE:-60}" --soak "${GUI_E2E_SOAK:-5}" --poll "${GUI_E2E_POLL:-1}" \
   > "$work_dir/wait-window.json" 2> "$work_dir/wait-window.err"
 wait_code=$?
 set -e
 if [ "$wait_code" -ne 0 ]; then
   cat "$work_dir/wait-window.json" >> "$evidence"
+  echo "--- probe diag on wait failure ---" >> "$evidence"
+  cat "$probe_diag" >> "$evidence" 2>/dev/null || true
   exit "$wait_code"
 fi
 cat "$work_dir/wait-window.json" >> "$evidence"
