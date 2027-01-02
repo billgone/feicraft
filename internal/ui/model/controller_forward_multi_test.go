@@ -539,3 +539,17 @@ func TestForwardTargetsUnsupportedAndFailurePaths(t *testing.T) {
 		t.Fatal("未知消息应显式拒绝")
 	}
 }
+
+func TestRecentForwardTargetsHydratesEmptyNames(t *testing.T) {
+	chat := newForwardGroupChat()
+	chat.recentTransmit = []feishu.RecentForwardTarget{{ID: "oc_hydrate", Kind: 1, Timestamp: 1}}
+	chat.chats = map[string]coremodel.ChatInfo{"oc_hydrate": {ID: "oc_hydrate", Name: "补全群", MemberCount: 7}}
+	c := multiForwardController(t, chat)
+	targets, err := c.RecentForwardTargets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Name != "补全群" || targets[0].MemberCount != 7 {
+		t.Fatalf("最近目标名称补全 = %+v", targets)
+	}
+}

@@ -225,6 +225,9 @@ func mergeForwardRecentOptions(remote []forwardOption, chats []uimodel.ChatEntry
 			}
 			option.bot = option.bot || chat.Bot
 		}
+		if strings.TrimSpace(option.name) == "" {
+			continue
+		}
 		out = append(out, option)
 	}
 	for _, chat := range chats {

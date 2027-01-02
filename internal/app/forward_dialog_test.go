@@ -246,3 +246,11 @@ func TestMergeForwardRecentOptionsFillsEmptyRemoteNames(t *testing.T) {
 		t.Fatalf("远端空名称未用本地资料补齐: %+v", got)
 	}
 }
+
+func TestMergeForwardRecentOptionsDropsUnresolvedEmptyNames(t *testing.T) {
+	remote := []forwardOption{{kind: forwardOptionChat, id: "oc_unknown", name: ""}}
+	got := mergeForwardRecentOptions(remote, nil)
+	if len(got) != 0 {
+		t.Fatalf("未解析空名称目标不应渲染: %+v", got)
+	}
+}

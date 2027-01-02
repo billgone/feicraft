@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 
+	"github.com/billgone/feicraft/internal/logging"
 	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
@@ -40,11 +42,38 @@ func (c *Controller) RecentForwardTargets(ctx context.Context) ([]ForwardTargetV
 		return nil, errors.New("最近访问加载失败")
 	}
 	combined := append(transmitted, visited...)
+	// HTTP 最近目标可能只返回 id；按 id 批量补查 cmd 64 会话资料，避免弹窗
+	// 出现空白名行。补查失败显式记录，未解析目标在下方过滤。
+	missing := make([]string, 0)
+	seenMissing := map[string]bool{}
+	for _, item := range combined {
+		if item.Kind == 1 && strings.TrimSpace(item.Name) == "" && item.ID != "" && !seenMissing[item.ID] {
+			seenMissing[item.ID] = true
+			missing = append(missing, item.ID)
+		}
+	}
+	if len(missing) > 0 {
+		infos, err := client.PullChats(ctx, missing)
+		if err != nil {
+			c.logger.Warn("最近目标会话资料补全失败", "component", "controller", "error", logging.RedactText(err.Error()))
+		} else {
+			byID := make(map[string]coremodel.ChatInfo, len(infos))
+			for _, info := range infos {
+				byID[info.ID] = info
+			}
+			for i := range combined {
+				if info, ok := byID[combined[i].ID]; ok {
+					combined[i].Name = info.Name
+					combined[i].MemberCount = info.MemberCount
+				}
+			}
+		}
+	}
 	sort.SliceStable(combined, func(i, j int) bool { return combined[i].Timestamp > combined[j].Timestamp })
 	seen := map[string]bool{}
 	out := make([]ForwardTargetView, 0, len(combined))
 	for _, item := range combined {
-		if item.ID == "" || seen[item.ID] {
+		if item.ID == "" || seen[item.ID] || strings.TrimSpace(item.Name) == "" {
 			continue
 		}
 		seen[item.ID] = true
