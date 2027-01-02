@@ -4,13 +4,20 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// 本文件是 iter-006 的自绘 SVG 图标集。全部图标按 24px 网格、描边 ≈1.8、
-// 圆头圆角自绘，几何近似即可，禁止从官方安装包提取任何素材（spec §5）。
+// 本文件包含两类 SVG：既有 24px 网格自绘图标，以及 iter-044 按用户精准复刻
+// 要求从官方 7.65.8 shipped chunk 提取的菜单图标。官方图标保留原始 viewBox 与
+// fill=currentColor，不额外套描边；来源见 docs/research/iter-044-message-menus-rea.md §6。
 // 图标颜色由 ui.Icon(...).TextColor(...) 注入 currentColor。
 
-// iconSVG 用统一规格包裹图标路径：24px 视口、1.8 描边、圆头圆角。
+// iconSVG 用统一规格包裹自绘图标：24px 视口、1.8 描边、圆头圆角。
 func iconSVG(body string) *ui.SVG {
 	const head = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">`
+	return ui.MustParseSVG([]byte(head + body + `</svg>`))
+}
+
+// officialIconSVG 原样承载官方 path；viewBox 由调用方提供。
+func officialIconSVG(viewBox, body string) *ui.SVG {
+	head := `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="` + viewBox + `" fill="none">`
 	return ui.MustParseSVG([]byte(head + body + `</svg>`))
 }
 
@@ -126,18 +133,18 @@ var (
 	IconTabCloud = iconSVG(`<path d="M6.8 17.5 A4 4 0 0 1 7.2 10.3 A5.2 5.2 0 0 1 17 9.2 A3.4 3.4 0 0 1 16.7 17.5 z"/>`)
 
 	// Composer 图标（spec §5：Aa/表情/@/截图/⊕/展开/发送/下拉箭头）。
-	IconComposeFont   = iconSVG(`<path d="M6.5 17 L10 7.5 L13.5 17"/><path d="M7.8 13.8 h4.4"/><path d="M17 17 c-1.3 0 -2.3 -0.9 -2.3 -2.2 s1 -2.2 2.3 -2.2 s2.3 0.9 2.3 2.2 V17"/>`)
-	IconComposeEmoji  = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M9 9.8 v0.2"/><path d="M15 9.8 v0.2"/><path d="M8.5 14 a4.5 4.5 0 0 0 7 0"/>`)
-	IconComposeAt     = IconGroupAt
-	IconComposeShot   = iconSVG(`<path d="M4 8 V6 a2 2 0 0 1 2 -2 h2"/><path d="M16 4 h2 a2 2 0 0 1 2 2 v2"/><path d="M20 16 v2 a2 2 0 0 1 -2 2 h-2"/><path d="M8 20 H6 a2 2 0 0 1 -2 -2 v-2"/><circle cx="12" cy="12" r="2.5"/>`)
+	IconComposeFont  = iconSVG(`<path d="M6.5 17 L10 7.5 L13.5 17"/><path d="M7.8 13.8 h4.4"/><path d="M17 17 c-1.3 0 -2.3 -0.9 -2.3 -2.2 s1 -2.2 2.3 -2.2 s2.3 0.9 2.3 2.2 V17"/>`)
+	IconComposeEmoji = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M9 9.8 v0.2"/><path d="M15 9.8 v0.2"/><path d="M8.5 14 a4.5 4.5 0 0 0 7 0"/>`)
+	IconComposeAt    = IconGroupAt
+	IconComposeShot  = iconSVG(`<path d="M4 8 V6 a2 2 0 0 1 2 -2 h2"/><path d="M16 4 h2 a2 2 0 0 1 2 2 v2"/><path d="M20 16 v2 a2 2 0 0 1 -2 2 h-2"/><path d="M8 20 H6 a2 2 0 0 1 -2 -2 v-2"/><circle cx="12" cy="12" r="2.5"/>`)
 	// IconComposeScissors 对应当前官方输入框的剪刀图标（自绘近似）。
 	IconComposeScissors = iconSVG(`<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8.2 8.5 L20 19"/><path d="M8.2 15.5 L20 5"/>`)
-	IconComposePlus   = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 8 v8"/><path d="M8 12 h8"/>`)
-	IconComposeExpand = iconSVG(`<path d="M14 4 h6 v6"/><path d="M20 4 l-6.5 6.5"/><path d="M10 20 H4 v-6"/><path d="M4 20 l6.5 -6.5"/>`)
-	IconSend          = iconSVG(`<path d="M20 4 L3.5 11 l6.7 2.3 L12.5 20 z"/><path d="M20 4 l-9.8 9.3"/>`)
-	IconChevronDown   = iconSVG(`<path d="M6.5 9.5 L12 15 l5.5 -5.5"/>`)
+	IconComposePlus     = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 8 v8"/><path d="M8 12 h8"/>`)
+	IconComposeExpand   = iconSVG(`<path d="M14 4 h6 v6"/><path d="M20 4 l-6.5 6.5"/><path d="M10 20 H4 v-6"/><path d="M4 20 l6.5 -6.5"/>`)
+	IconSend            = iconSVG(`<path d="M20 4 L3.5 11 l6.7 2.3 L12.5 20 z"/><path d="M20 4 l-9.8 9.3"/>`)
+	IconChevronDown     = iconSVG(`<path d="M6.5 9.5 L12 15 l5.5 -5.5"/>`)
 
-	// 输入框格式工具条九项动作（iter-045，24px 网格自绘）。
+	// 输入框格式工具栏九项动作（iter-045，24px 网格自绘）。
 	IconFormatBold      = iconSVG(`<path d="M7 4 h6 a4 4 0 0 1 0 8 H7 z"/><path d="M7 12 h7 a4 4 0 0 1 0 8 H7 z"/>`)
 	IconFormatStrike    = iconSVG(`<path d="M8 19 L11 5 h3 a3.5 3.5 0 0 1 0 7 H9"/><path d="M5 12 h14"/>`)
 	IconFormatItalic    = iconSVG(`<path d="M10 5 h7"/><path d="M7 19 h7"/><path d="M14 5 l-4 14"/>`)
@@ -187,6 +194,22 @@ var (
 	IconHoverMark    = iconSVG(`<rect x="4.5" y="5" width="15" height="14" rx="2.5"/><path d="M8.5 9.5 h7"/><path d="M8.5 13 h4.5"/>`)
 	IconHoverMore    = iconSVG(`<circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none"/>`)
 
+	// iter-044 官方消息菜单图标。path 直接取自 7.65.8 shipped chunk，来源与
+	// module/offset 见 docs/research/iter-044-message-menus-rea.md §6。
+	IconMenuReaction    = officialIconSVG("0 0 54 60", `<path d="M12.62-5.89v-2.49h-4.4v-4.37H5.73v4.37H1.34v2.49h4.39v4.4h2.49v-4.4h4.4zM23.15 0v-18.64h-2.67l-3.64 3.14v2.96l3.64-3.2V0h2.67z" fill="currentColor"/>`)
+	IconMenuReply       = officialIconSVG("0 0 24 24", `<path d="M6.5 9a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1h1a1 1 0 0 0 1-1v-1a1 1 0 0 0-1-1h-1Zm5 0a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1h1a1 1 0 0 0 1-1v-1a1 1 0 0 0-1-1h-1Zm4 1a1 1 0 0 1 1-1h1a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1v-1Z" fill="currentColor"/><path d="M23 4c0-1.1-.9-2-2-2H3c-1.1 0-2 .9-2 2v13.011c0 1.01.9 2 2 2h4.759L10.477 22c.505.502.84.631 1.523.7.414.007 1.05-.19 1.5-.7l2.741-2.989H21c1.1 0 2-.9 2-2V4ZM3 4h18v13.011h-5.5l-3.5 3.66-3.5-3.66H3V4Z" fill="currentColor"/>`)
+	IconMenuForward     = officialIconSVG("0 0 24 24", `<path d="m12.016 7.51-.01-4.093c-.002-.891 1.07-1.343 1.702-.714 2.167 2.161 5.869 5.855 7.923 7.916a1.948 1.948 0 0 1-.003 2.762c-2.044 2.05-5.75 5.75-7.92 7.915-.63.63-1.704.178-1.702-.714l.01-4.067h-1.028c-3.989 0-7.01.802-8.845 3.158-.372.478-1.143.18-1.143-.425v-.402c0-6.16 4.932-11.335 11.016-11.335Zm0 2.006c-3.945 0-7.602 2.923-8.514 6.348 2.048-1.225 5.581-1.36 8.488-1.36H14V18l5.74-5.29a1 1 0 0 0 .03-1.443L14 5.501v4l-1.984.015Z" fill="currentColor"/>`)
+	IconMenuMultiSelect = officialIconSVG("0 0 24 24", `<path d="M6.707 3.707a1 1 0 0 0-1.414-1.414L3 4.586l-.793-.793A1 1 0 0 0 .793 5.207l1.5 1.5a1 1 0 0 0 1.414 0l3-3ZM10 3a1 1 0 0 0 0 2h12a1 1 0 1 0 0-2H10Zm0 8a1 1 0 1 0 0 2h12a1 1 0 1 0 0-2H10Zm0 8a1 1 0 1 0 0 2h12a1 1 0 1 0 0-2H10Zm-3.293-.293a1 1 0 1 0-1.414-1.414L3 19.586l-.793-.793a1 1 0 0 0-1.414 1.414l1.5 1.5a1 1 0 0 0 1.414 0l3-3Zm0-8.914a1 1 0 0 1 0 1.414l-3 3a1 1 0 0 1-1.414 0l-1.5-1.5a1 1 0 1 1 1.414-1.414l.793.793 2.293-2.293a1 1 0 0 1 1.414 0Z" fill="currentColor"/>`)
+	IconMenuFlag        = officialIconSVG("0 0 24 24", `<path d="M5 15h15.415a1.5 1.5 0 0 0 1.303-2.244l-2.434-4.26a1 1 0 0 1 0-.992l2.434-4.26A1.5 1.5 0 0 0 20.415 1H5a2 2 0 0 0-2 2v19a1 1 0 0 0 2 .003V15Zm0-2V3h14.577c-.416.739-1.648 2.72-2.42 3.954a2.005 2.005 0 0 0-.017 2.103L19.53 13H5Z" fill="currentColor"/>`)
+	IconMenuPin         = officialIconSVG("0 0 24 24", `<path d="M6.32 1.5c-.625 0-1.022.478-1.022 1.03 0 .534.487.973 1.022.97l1.692.003v4.526c0 .134-.113.264-.208.36l-4.156 4.77a.508.508 0 0 0-.147.358l-.001.803a1 1 0 0 0 1.01 1.012l6.482.001.007 6.6a1 1 0 0 0 1 .998h.021a1 1 0 0 0 1-1v-6.597l6.48-.002c.55 0 1-.452.999-1.012l.001-.804a.51.51 0 0 0-.15-.36l-4.144-4.769c-.092-.092-.186-.221-.186-.356V3.505l1.69-.005c.71 0 1.024-.603 1.024-.98 0-.616-.484-1.02-1.024-1.02H6.32Zm3.737 2.002L14.06 3.5l.006 5.419 3.826 4.416-11.698-.003L10.06 8.9l-.003-5.398Z" fill="currentColor"/>`)
+	IconMenuCopyLink    = officialIconSVG("0 0 24 24", `<path d="M4.15 1.7h14.894a2 2 0 0 1 2 2v2.014h-2V3.7H4.15v14.895h2.543v2H4.15a2 2 0 0 1-2-2V3.7a2 2 0 0 1 2-2Zm17.57 5.954c1.9 1.594 2.296 4.415.703 6.313l-.443.528a1 1 0 1 1-1.532-1.286l.443-.528c.81-.965.687-2.536-.456-3.495-1.142-.959-2.71-.808-3.521.158l-2.487 2.963c-.638.761-.552 2.019.374 2.795l.675.567A1 1 0 1 1 14.19 17.2l-.675-.567c-1.683-1.412-2.04-3.919-.62-5.612l2.487-2.963c1.592-1.899 4.439-2 6.339-.405Zm-5.697 13.942c-1.593 1.898-4.44 1.999-6.34.404-1.9-1.594-2.294-4.415-.702-6.313l.443-.527a1 1 0 1 1 1.532 1.285l-.443.528c-.81.966-.687 2.537.456 3.495 1.143.96 2.711.808 3.521-.158l2.487-2.963c.639-.761.552-2.018-.373-2.795l-.676-.566a1 1 0 1 1 1.286-1.533l.675.567c1.683 1.412 2.04 3.92.62 5.613l-2.486 2.963Z" fill="currentColor"/>`)
+	IconMenuTranslate   = officialIconSVG("0 0 24 24", `<path d="M18.656 9.5h1.47a8.504 8.504 0 0 0-16.252 0H1.799c1.122-4.592 5.264-8 10.201-8 4.938 0 9.079 3.408 10.2 8h1.644a.16.16 0 0 1 .156.162.166.166 0 0 1-.046.115l-2.539 2.652a.226.226 0 0 1-.33 0l-2.54-2.652a.167.167 0 0 1 0-.23.152.152 0 0 1 .11-.047Zm-13.312 5h-1.47a8.504 8.504 0 0 0 16.252 0h2.075c-1.122 4.592-5.264 8-10.201 8s-9.079-3.408-10.2-8H.155a.152.152 0 0 1-.11-.048.168.168 0 0 1 0-.23l2.539-2.65a.226.226 0 0 1 .33 0l2.54 2.65a.169.169 0 0 1 .045.116.16.16 0 0 1-.156.162Z" fill="currentColor"/><path d="M13.015 7.5H11.01l-3.51 9h2.016l1.025-2.484H13.4l1.116 2.484H16.5l-3.485-9ZM12.93 12h-1.873l.958-2.52.915 2.52Z" fill="currentColor"/>`)
+	IconMenuDelete      = officialIconSVG("0 0 24 24", `<path d="M8 4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2h5a1 1 0 1 1 0 2h-1v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6H3a1 1 0 0 1 0-2h5ZM6 6v14h12V6H6Zm4 3a1 1 0 0 1 1 1v6a1 1 0 1 1-2 0v-6a1 1 0 0 1 1-1Zm4 0a1 1 0 0 1 1 1v6a1 1 0 1 1-2 0v-6a1 1 0 0 1 1-1Z" fill="currentColor"/>`)
+	IconMenuTodo        = officialIconSVG("0 0 24 24", `<path d="M20.2 3.63a1 1 0 0 0-1.415 0L6.05 16.367a1 1 0 0 0 0 1.414l2.83 2.829a1 1 0 0 0 1.414 0L23.028 7.873a1 1 0 0 0 0-1.414L20.2 3.631ZM4.636 7.88a1 1 0 0 0-1.414 0L.393 10.71a1 1 0 0 0 0 1.414l2.829 2.829a1 1 0 0 0 1.414 0l2.829-2.829a1 1 0 0 0 0-1.414L4.636 7.881Z" fill="currentColor"/>`)
+	IconMenuDeriveToDoc = officialIconSVG("0 0 24 24", `<path d="M4 3h12.595c.93 0 1.806.355 2.439.96A3.07 3.07 0 0 1 20 6.176V21H7.405a3.53 3.53 0 0 1-2.439-.96A3.068 3.068 0 0 1 4 17.823V3ZM3 1a1 1 0 0 0-1 1v15.823c0 1.373.57 2.69 1.583 3.66A5.529 5.529 0 0 0 7.405 23H21a1 1 0 0 0 1-1V6.176a5.07 5.07 0 0 0-1.583-3.66A5.53 5.53 0 0 0 16.595 1H3Z" fill="currentColor"/><path d="M6.75 8a1 1 0 0 1 1-1h8.5a1 1 0 1 1 0 2h-8.5a1 1 0 0 1-1-1Zm0 4a1 1 0 0 1 1-1h8.5a1 1 0 1 1 0 2h-8.5a1 1 0 0 1-1-1Zm0 4a1 1 0 0 1 1-1h4.5a1 1 0 1 1 0 2h-4.5a1 1 0 0 1-1-1Z" fill="currentColor"/>`)
+	IconMenuQuickApp    = officialIconSVG("0 0 24 24", `<path d="M4 2c-1.1 0-2 .9-2 2v5c0 1.1.9 2 2 2h5c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2H4Zm0 2h5v5H4V4Zm9 0c0-1.1.9-2 2-2h5c1.1 0 2 .9 2 2v5c0 1.1-.9 2-2 2h-5c-1.1 0-2-.9-2-2V4Zm7 0h-5v5h5V4Zm-7 11c0-1.1.9-2 2-2h5c1.1 0 2 .9 2 2v5c0 1.1-.9 2-2 2h-5c-1.1 0-2-.9-2-2v-5Zm7 0h-5v5h5v-5ZM2 15c0-1.1.9-2 2-2h5c1.1 0 2 .9 2 2v5c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2v-5Zm7 0H4v5h5v-5Z" fill="currentColor"/>`)
+	IconMenuViewInChat  = officialIconSVG("0 0 24 24", `<path d="m12.986 11-2.132-2.131a.996.996 0 0 1 .007-1.408.996.996 0 0 1 1.407-.007l4.207 4.207a.5.5 0 0 1 0 .707l-4.188 4.187a1 1 0 0 1-1.414-1.414L13.014 13H3a1 1 0 1 1 0-2h9.986ZM4 4v5H2V3.999C2 2.894 2.895 2 4 2h16a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5h2v5h16V4H4Z" fill="currentColor"/>`)
+
 	// iter-042 选择工具条图标（spec §5 口径：自绘近似，禁止提取官方素材；
 	// 按钮集合按官方 AI 划词工具栏照片+设置页 i18n 取证：AI 搜索/翻译/解释/
 	// 保存/复制，design/report 记录出处。官方图标为彩色系（AiSearchColorful
@@ -224,30 +247,30 @@ func allIcons() map[string]*ui.SVG {
 		"contacts.groups":       IconContactsGroups,
 		"contacts.helpdesk":     IconContactsHelpdesk,
 		// 分组面板图标（iter-017）。
-		"group.toggle-closed":  IconGroupToggleClosed,
-		"group.toggle-open":    IconGroupToggleOpen,
-		"group.gear":           IconGroupGear,
-		"group.chat":           IconGroupChat,
-		"group.unread":         IconGroupUnread,
-		"group.flag":           IconGroupFlag,
-		"group.at":             IconGroupAt,
-		"group.tag-arrow":      IconGroupTagArrow,
-		"group.p2p":            IconGroupP2P,
-		"group.members":        IconGroupMembers,
-		"group.cloud-doc":      IconGroupCloudDoc,
-		"group.topic":          IconGroupTopic,
-		"group.done":           IconGroupDone,
-		"file.cloudsync":       IconRailSync,
-		"tool.addmember":       IconAddMember,
-		"tool.calendar":        IconToolCalendar,
-		"tool.more":            IconToolMore,
-		"tab.file":             IconTabFile,
-		"tab.cloud":            IconTabCloud,
-		"compose.font":         IconComposeFont,
-		"compose.emoji":        IconComposeEmoji,
-		"compose.at":           IconComposeAt,
-		"compose.shot":         IconComposeShot,
-		"compose.scissors":     IconComposeScissors,
+		"group.toggle-closed":      IconGroupToggleClosed,
+		"group.toggle-open":        IconGroupToggleOpen,
+		"group.gear":               IconGroupGear,
+		"group.chat":               IconGroupChat,
+		"group.unread":             IconGroupUnread,
+		"group.flag":               IconGroupFlag,
+		"group.at":                 IconGroupAt,
+		"group.tag-arrow":          IconGroupTagArrow,
+		"group.p2p":                IconGroupP2P,
+		"group.members":            IconGroupMembers,
+		"group.cloud-doc":          IconGroupCloudDoc,
+		"group.topic":              IconGroupTopic,
+		"group.done":               IconGroupDone,
+		"file.cloudsync":           IconRailSync,
+		"tool.addmember":           IconAddMember,
+		"tool.calendar":            IconToolCalendar,
+		"tool.more":                IconToolMore,
+		"tab.file":                 IconTabFile,
+		"tab.cloud":                IconTabCloud,
+		"compose.font":             IconComposeFont,
+		"compose.emoji":            IconComposeEmoji,
+		"compose.at":               IconComposeAt,
+		"compose.shot":             IconComposeShot,
+		"compose.scissors":         IconComposeScissors,
 		"compose.format.bold":      IconFormatBold,
 		"compose.format.strike":    IconFormatStrike,
 		"compose.format.italic":    IconFormatItalic,
@@ -257,21 +280,34 @@ func allIcons() map[string]*ui.SVG {
 		"compose.format.quote":     IconFormatQuote,
 		"compose.format.link":      IconFormatLink,
 		"compose.format.codeblock": IconFormatCodeBlock,
-		"compose.plus":         IconComposePlus,
-		"compose.expand":       IconComposeExpand,
-		"compose.send":         IconSend,
-		"compose.chevron":      IconChevronDown,
-		"compose.badgechevron": IconBadgeChevron,
-		"status.readcheck":     IconReadCheck,
-		"status.sentcheck":     IconSentCheck,
-		"status.belloff":       IconBellOff,
-		"chat.folded":          IconFoldedTray,
-		"file.doc":             IconFileDoc,
-		"file.folder":          IconFileFolder,
-		"hover.like":           IconHoverLike,
-		"hover.quote":          IconHoverQuote,
-		"hover.forward":        IconHoverForward,
-		"hover.mark":           IconHoverMark,
-		"hover.more":           IconHoverMore,
+		"compose.plus":             IconComposePlus,
+		"compose.expand":           IconComposeExpand,
+		"compose.send":             IconSend,
+		"compose.chevron":          IconChevronDown,
+		"compose.badgechevron":     IconBadgeChevron,
+		"status.readcheck":         IconReadCheck,
+		"status.sentcheck":         IconSentCheck,
+		"status.belloff":           IconBellOff,
+		"chat.folded":              IconFoldedTray,
+		"file.doc":                 IconFileDoc,
+		"file.folder":              IconFileFolder,
+		"hover.like":               IconHoverLike,
+		"hover.quote":              IconHoverQuote,
+		"hover.forward":            IconHoverForward,
+		"hover.mark":               IconHoverMark,
+		"hover.more":               IconHoverMore,
+		"menu.reaction":            IconMenuReaction,
+		"menu.reply":               IconMenuReply,
+		"menu.forward":             IconMenuForward,
+		"menu.multi-select":        IconMenuMultiSelect,
+		"menu.flag":                IconMenuFlag,
+		"menu.pin":                 IconMenuPin,
+		"menu.copy-link":           IconMenuCopyLink,
+		"menu.translate":           IconMenuTranslate,
+		"menu.delete":              IconMenuDelete,
+		"menu.todo":                IconMenuTodo,
+		"menu.derive-doc":          IconMenuDeriveToDoc,
+		"menu.quick-app":           IconMenuQuickApp,
+		"menu.view-in-chat":        IconMenuViewInChat,
 	}
 }

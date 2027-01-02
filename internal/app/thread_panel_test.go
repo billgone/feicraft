@@ -263,9 +263,9 @@ func TestThreadPanelToolbarActionsAndRootReplyMetaReadOnly(t *testing.T) {
 	_ = meta
 }
 
-func TestThreadPanelMoreCopyAndReeditExplicitlyUnavailable(t *testing.T) {
+func TestThreadPanelMoreUsesOfficialMenuAndUnwiredFeedback(t *testing.T) {
 	state, actions := threadPanelFixture()
-	_, tester := newThreadPanelTester(t, state, actions)
+	a, tester := newThreadPanelTester(t, state, actions)
 	root, _ := tester.Find("根消息正文")
 	tester.Move(root.X+root.W/2, root.Y+root.H/2)
 	tester.Frame()
@@ -274,22 +274,20 @@ func TestThreadPanelMoreCopyAndReeditExplicitlyUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	info, ok := tester.Access("重新编辑（暂未接入）")
-	if !ok || !info.Disabled {
-		t.Fatalf("Reedit 应显式禁用: %+v", info)
+	for _, text := range []string{"多选", "标记", "Pin", "置顶消息", "复制消息链接", "翻译", "删除", "添加任务", "导出到文档", "快捷应用"} {
+		if !tester.HasText(text) {
+			t.Fatalf("线程 More 缺少官方项 %q: %v", text, tester.Texts())
+		}
 	}
-	tester.Move(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
-	tester.Advance(2 * time.Second)
-	tester.Frame()
-	if !tester.HasText("暂未接入") {
-		t.Fatalf("Reedit tooltip 应显示暂未接入: %v", tester.Texts())
+	if tester.HasText("复制文本") || tester.HasText("重新编辑（暂未接入）") {
+		t.Fatalf("线程 More 不应保留旧占位项: %v", tester.Texts())
 	}
-	if err := tester.Click("复制文本"); err != nil {
+	if err := tester.Click("快捷应用"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if tester.Clipboard() != "根消息正文" {
-		t.Fatalf("More 复制文本 = %q", tester.Clipboard())
+	if a.messageActions.notice != "快捷应用暂未接入" {
+		t.Fatalf("未接线项必须明确提示: %q", a.messageActions.notice)
 	}
 }
 

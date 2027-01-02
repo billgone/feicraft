@@ -108,12 +108,26 @@ const (
 	// 页 ::selection（暗 rgba(112,160,255,.3)/明 rgba(36,91,219,.3)）。
 	// 条目文字/图标复用 TextPrimary/TextSecondary（官方 --text-title/--icon-n1
 	// 的既有对应），悬停复用 HoverFill（官方 --fill-hover 同族）。
-	ColorSelBarBg     = "#292929"
-	ColorLightSelBarBg = "#FFFFFF"
-	ColorSelBarLine   = "#3D3D3D" // rgba(235,235,235,.15) 叠在 #292929 上的等效不透明近似
-	ColorLightSelBarLine = "#DEE0E3"
+	ColorSelBarBg          = "#292929"
+	ColorLightSelBarBg     = "#FFFFFF"
+	ColorSelBarLine        = "#3D3D3D" // rgba(235,235,235,.15) 叠在 #292929 上的等效不透明近似
+	ColorLightSelBarLine   = "#DEE0E3"
 	ColorSelHighlight      = "#70A0FF4D" // rgba(112,160,255,.3)
 	ColorLightSelHighlight = "#245BDB4D" // rgba(36,91,219,.3)
+
+	// iter-044 官方消息菜单（UD ud__menu-normal / message-menu）。
+	ColorMenuBg            = "#292929"
+	ColorLightMenuBg       = "#FFFFFF"
+	ColorMenuLine          = "#3D3D3D" // rgba(235,235,235,.15) 叠 #292929 的等效不透明近似
+	ColorLightMenuLine     = "#DEE0E3"
+	ColorMenuIcon          = "#A6A6A6"
+	ColorLightMenuIcon     = "#646A73"
+	ColorMenuHover         = "#383838"
+	ColorLightMenuHover    = "#EBECEF"
+	ColorMenuDisabled      = "#5F5F5F"
+	ColorLightMenuDisabled = "#BBBFC4"
+	ColorMenuDivider       = "#3D3D3D"
+	ColorLightMenuDivider  = "#E5E7EB"
 
 	// iter-015 整体缩放挡位指示器（官方真机截图实测 + 官方 theme.css --bg-tips
 	// token）：深色系 #505050（暗色实测 rgb(80,80,80)），浅色系 #1F2329
@@ -325,6 +339,12 @@ type palette struct {
 	SelBarBg           ui.Color // 选择浮动工具条底（iter-039，官方 --bg-float）
 	SelBarLine         ui.Color // 选择浮动工具条边框（iter-039，官方 --line-border-card）
 	SelHighlight       ui.Color // 文本选区高亮（iter-039，官方 picker ::selection）
+	MenuBg             ui.Color // 消息菜单底（iter-044，官方 --bg-float）
+	MenuLine           ui.Color // 消息菜单边框
+	MenuIcon           ui.Color // 消息菜单图标
+	MenuHover          ui.Color // 消息菜单 hover
+	MenuDisabled       ui.Color // 消息菜单 disabled
+	MenuDivider        ui.Color // 消息菜单 Divider
 }
 
 // avatarPaletteFor 按帧首主题单选作者板（§10/§11 四表）：官方深/浅色单例
@@ -392,6 +412,12 @@ var darkPalette = palette{
 	SelBarBg:           tokenColor(ColorSelBarBg),
 	SelBarLine:         tokenColor(ColorSelBarLine),
 	SelHighlight:       tokenColor(ColorSelHighlight),
+	MenuBg:             tokenColor(ColorMenuBg),
+	MenuLine:           tokenColor(ColorMenuLine),
+	MenuIcon:           tokenColor(ColorMenuIcon),
+	MenuHover:          tokenColor(ColorMenuHover),
+	MenuDisabled:       tokenColor(ColorMenuDisabled),
+	MenuDivider:        tokenColor(ColorMenuDivider),
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
@@ -449,6 +475,12 @@ var lightPalette = palette{
 	SelBarBg:           tokenColor(ColorLightSelBarBg),
 	SelBarLine:         tokenColor(ColorLightSelBarLine),
 	SelHighlight:       tokenColor(ColorLightSelHighlight),
+	MenuBg:             tokenColor(ColorLightMenuBg),
+	MenuLine:           tokenColor(ColorLightMenuLine),
+	MenuIcon:           tokenColor(ColorLightMenuIcon),
+	MenuHover:          tokenColor(ColorLightMenuHover),
+	MenuDisabled:       tokenColor(ColorLightMenuDisabled),
+	MenuDivider:        tokenColor(ColorLightMenuDivider),
 }
 
 // officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
@@ -508,6 +540,12 @@ var officialPalette = palette{
 	SelBarBg:           tokenColor(ColorSelBarBg),
 	SelBarLine:         tokenColor(ColorSelBarLine),
 	SelHighlight:       tokenColor(ColorSelHighlight),
+	MenuBg:             tokenColor(ColorMenuBg),
+	MenuLine:           tokenColor(ColorMenuLine),
+	MenuIcon:           tokenColor(ColorMenuIcon),
+	MenuHover:          tokenColor(ColorMenuHover),
+	MenuDisabled:       tokenColor(ColorMenuDisabled),
+	MenuDivider:        tokenColor(ColorMenuDivider),
 }
 
 // officialLightPalette 官方浅色令牌表（iter-008 §11 第五主题，推断设计待
@@ -569,6 +607,12 @@ var officialLightPalette = palette{
 	SelBarBg:           tokenColor(ColorLightSelBarBg),
 	SelBarLine:         tokenColor(ColorLightSelBarLine),
 	SelHighlight:       tokenColor(ColorLightSelHighlight),
+	MenuBg:             tokenColor(ColorLightMenuBg),
+	MenuLine:           tokenColor(ColorLightMenuLine),
+	MenuIcon:           tokenColor(ColorLightMenuIcon),
+	MenuHover:          tokenColor(ColorLightMenuHover),
+	MenuDisabled:       tokenColor(ColorLightMenuDisabled),
+	MenuDivider:        tokenColor(ColorLightMenuDivider),
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即

@@ -70,13 +70,19 @@ func replaceEmojiPlaceholders(text string) string {
 // 子图 24x24 DIP），未收录的占位回退 Unicode emoji 字符（系统字体），未收录
 // 且无映射保留原文本；http(s) 链接按官方样式以品牌蓝渲染并可点击经系统
 // 浏览器打开（官方窗口对照：URL 为蓝色可点击文本）。
+type bodyParagraphTracker func(ui.Element) ui.Element
+
 func renderBodyWithEmoji(c *ui.Context, text string, previews []coremodel.URLPreview) {
+	renderBodyWithEmojiTracked(c, text, previews, trackParagraph)
+}
+
+func renderBodyWithEmojiTracked(c *ui.Context, text string, previews []coremodel.URLPreview, track bodyParagraphTracker) {
 	if !hasInlineSpecial(text) {
-		trackParagraph(ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary))
+		track(ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 		return
 	}
 	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
-		renderInlineBody(c, text, previews)
+		renderInlineBodyTracked(c, text, previews, track)
 	})
 }
 
@@ -89,6 +95,10 @@ func hasInlineSpecial(text string) bool {
 // 蓝色链接按钮），供普通正文 Row.Wrap 与 @提及分段复用。未知 [占位] 与
 // 未收录表情保留原文本（可见错误态，不吞内容）。
 func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPreview) {
+	renderInlineBodyTracked(c, text, previews, trackParagraph)
+}
+
+func renderInlineBodyTracked(c *ui.Context, text string, previews []coremodel.URLPreview, track bodyParagraphTracker) {
 	for i := 0; i < len(text); {
 		if strings.HasPrefix(text[i:], "http://") || strings.HasPrefix(text[i:], "https://") {
 			end := i
@@ -120,7 +130,7 @@ func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPrevie
 					continue
 				}
 				if emoji, ok := emojiPlaceholders[name]; ok {
-					trackParagraph(ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary))
+					track(ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 					i += j + 1
 					continue
 				}
@@ -134,7 +144,7 @@ func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPrevie
 		}
 		segment := text[i:next]
 		if segment != "" {
-			trackParagraph(ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary))
+			track(ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 		}
 		i = next
 	}

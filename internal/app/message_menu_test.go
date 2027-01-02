@@ -65,11 +65,11 @@ func TestMessageMenuDynamicLabels(t *testing.T) {
 		{
 			name: "已标记已Pin已置顶已翻译且为线程根",
 			p: messageMenuPresentation{
-				Flagged:      true,
-				Pinned:       true,
-				Sticky:       true,
+				Flagged:     true,
+				Pinned:      true,
+				Sticky:      true,
 				Translation: messageTranslationShowing,
-				ThreadRoot:   true,
+				ThreadRoot:  true,
 			},
 			want: map[messageMenuActionID]string{
 				menuActionFlag:          "取消标记",

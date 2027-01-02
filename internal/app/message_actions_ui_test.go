@@ -369,8 +369,8 @@ func TestMessageActionsToolbarAccessibleRefreshAndOffline(t *testing.T) {
 	if _, ok := tester.AccessByRole(ui.RoleMenuButton, "更多"); !ok {
 		t.Fatalf("工具条缺少更多菜单按钮: %v", tester.Texts())
 	}
-	if info, _ := tester.AccessByRole(ui.RoleButton, "创建话题"); !info.Disabled {
-		t.Fatal("收藏应禁用")
+	if info, _ := tester.AccessByRole(ui.RoleButton, "创建话题"); info.Disabled {
+		t.Fatal("创建话题应接线到线程侧栏，不得禁用")
 	}
 	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return s.ActionStatus == "回应已刷新" })
 	like, _ := tester.AccessByRole(ui.RoleButton, "点赞")
@@ -634,31 +634,29 @@ func TestMessageActionsForwardDialogSearch(t *testing.T) {
 	}
 }
 
-func TestMessageActionsMoreCopyAndVisibleFeedback(t *testing.T) {
+func TestMessageActionsMoreOfficialItemsAndUnwiredFeedback(t *testing.T) {
 	client := newMessageActionsClient()
 	a, tester := newMessageActionsApp(t, client)
-	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "复制这段文本")
-	hoverActionsMessage(t, tester, "复制这段文本")
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "官方更多菜单")
+	hoverActionsMessage(t, tester, "官方更多菜单")
 	clickHoverMore(t, tester)
-	if !tester.HasText("复制文本") {
-		t.Fatalf("更多菜单缺少复制文本: %v", tester.Texts())
+	for _, text := range []string{"多选", "标记", "Pin", "置顶消息", "复制消息链接", "翻译", "删除", "添加任务", "导出到文档", "快捷应用"} {
+		if !tester.HasText(text) {
+			t.Fatalf("More 缺少官方项 %q: %v", text, tester.Texts())
+		}
 	}
-	if err := tester.Click("复制文本"); err != nil {
+	if tester.HasText("复制文本") {
+		t.Fatalf("官方 More 不应包含旧复制文本: %v", tester.Texts())
+	}
+	if err := tester.Click("添加任务"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if tester.Clipboard() != "复制这段文本" {
-		t.Fatalf("剪贴板内容 = %q", tester.Clipboard())
+	if !tester.HasText("添加任务暂未接入") {
+		t.Fatalf("未接线项必须明确提示: %v", tester.Texts())
 	}
-	if tester.HasText("复制文本") {
-		t.Fatal("复制后菜单应关闭")
-	}
-	if !tester.HasText("文本已复制") {
-		t.Fatalf("复制成功应有可见反馈: %v", tester.Texts())
-	}
-	_, _, _, _, _ = client.counts()
 	if pull, _, _, _, _ := client.counts(); pull != 1 {
-		t.Fatalf("首次悬停刷新之外，更多复制不应发网络请求，实际拉取 %d", pull)
+		t.Fatalf("首次悬停刷新之外，更多菜单不应发网络请求，实际拉取 %d", pull)
 	}
 	_ = a
 }

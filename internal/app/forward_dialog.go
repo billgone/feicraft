@@ -251,7 +251,7 @@ func (a *App) initForwardDialog() {
 func (a *App) openForwardNow(messageID string) {
 	a.initMessageActionsUI()
 	a.initForwardDialog()
-	a.messageActions.moreOpen = false
+	a.closeMessageMenus()
 	a.messageActions.notice = ""
 	a.messageActions.forwardDialog.reset(messageID, false)
 	a.messageActions.forwardDialog.multi = a.forwardMultiSelected()
@@ -263,7 +263,7 @@ func (a *App) openForwardNow(messageID string) {
 func (a *App) openThreadForwardNow(rootID string) {
 	a.initMessageActionsUI()
 	a.initForwardDialog()
-	a.messageActions.moreOpen = false
+	a.closeMessageMenus()
 	a.messageActions.notice = ""
 	a.messageActions.forwardDialog.reset(rootID, true)
 	a.messageActions.forwardDialog.multi = a.forwardMultiSelected()

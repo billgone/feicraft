@@ -37,14 +37,15 @@ type messageActionsUIState struct {
 	// 是最近一帧点赞按钮元素；reactionEmojiList 是选择器表情网格的滚动状态
 	// （与 composer 的 emojiList 分离）。PendingID/OpenAt/CloseAt 实现官方
 	// 300ms 进入延迟与 200ms 离开宽限，不依赖透明间隙桥。
-	reactionPickerOpen       bool
-	reactionPickerMessageID  string
-	reactionPickerPendingID  string
-	reactionPickerOpenAt     time.Time
-	reactionPickerCloseAt    time.Time
-	reactionPickerSuppressed bool
-	reactionLikeCell         ui.Element
-	reactionEmojiList        ui.ListState
+	reactionPickerOpen        bool
+	reactionPickerMessageID   string
+	reactionPickerFromContext bool
+	reactionPickerPendingID   string
+	reactionPickerOpenAt      time.Time
+	reactionPickerCloseAt     time.Time
+	reactionPickerSuppressed  bool
+	reactionLikeCell          ui.Element
+	reactionEmojiList         ui.ListState
 	// forwardDialog 是 iter-043 官方「转发」弹窗状态（forward_dialog.go）。
 	forwardDialog *forwardDialogState
 	// forwardGroup 是 iter-043「创建群组并转发」弹窗状态
@@ -57,9 +58,12 @@ type messageActionsUIState struct {
 	selectedMessages    map[string]bool
 	messageSelectChat   string
 	lastSelectedMessage string
-	moreOpen            bool
-	moreMessageID       string
-	moreText            string
+	// menuOpen/source/messageID/chatID 是 Hover More、普通右键与线程右键的
+	// 统一菜单状态；同一时刻只允许一个消息菜单打开。
+	menuOpen      bool
+	menuSource    messageMenuSource
+	menuMessageID string
+	menuChatID    string
 	// threadHovered 记录上一帧整个详情消息行的 hover，用于按需构建隐藏工具条。
 	threadHovered map[string]bool
 	notice        string
@@ -74,6 +78,7 @@ func (s *messageActionsUIState) cancelReactionPickerPending() {
 func (s *messageActionsUIState) closeReactionPicker() {
 	s.reactionPickerOpen = false
 	s.reactionPickerMessageID = ""
+	s.reactionPickerFromContext = false
 	s.cancelReactionPickerPending()
 	s.reactionPickerCloseAt = time.Time{}
 }
@@ -188,7 +193,7 @@ func (a *App) releaseReactionRequests(chatID string) {
 }
 
 func (a *App) beginReplyNow(messageID string) {
-	a.messageActions.moreOpen = false
+	a.closeMessageMenus()
 	a.messageActions.notice = ""
 	if err := a.controller.BeginReply(messageID); err != nil {
 		a.messageActions.notice = err.Error()
@@ -270,7 +275,7 @@ func (a *App) viewThreadMessageInChat(messageID string) {
 }
 
 func (a *App) copyMessageTextNow(c *ui.Context, text string) {
-	a.messageActions.moreOpen = false
+	a.closeMessageMenus()
 	if strings.TrimSpace(text) == "" {
 		return
 	}

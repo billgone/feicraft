@@ -136,6 +136,7 @@ func (a *App) threadRootMessage(c *ui.Context, state nativeState, thread *uimode
 		})
 		a.threadReplyMeta(c, message)
 	})
+	a.threadList.messageContextMenu(c, container, message)
 	if a.messageActions.threadHovered == nil {
 		a.messageActions.threadHovered = map[string]bool{}
 	}
@@ -170,7 +171,7 @@ func (a *App) threadMetadata(c *ui.Context, state nativeState, message coremodel
 			ui.Text(c, message.CreatedAt.Format("15:04")).FontSize(12).FixedLineHeight(20).Height(20).TextColor(pal(c).TextMuted).SingleLine()
 		})
 	})
-	if a.messageActions.threadHovered[message.ID] || (a.messageActions.moreOpen && a.messageActions.moreMessageID == message.ID) {
+	if a.messageActions.threadHovered[message.ID] || (a.messageActions.menuOpen && a.messageActions.menuSource == messageMenuSourceThread && a.messageActions.menuMessageID == message.ID) {
 		a.threadToolbar(c, state, message, actions, row)
 	}
 }
@@ -220,27 +221,13 @@ func (a *App) threadToolbar(c *ui.Context, state nativeState, message coremodel.
 				c.Invalidate()
 			}
 			hoverDivider(c)
-			open := a.messageActions.moreOpen && a.messageActions.moreMessageID == message.ID
+			open := a.messageActions.menuOpen && a.messageActions.menuSource == messageMenuSourceThread && a.messageActions.menuMessageID == message.ID
 			menu := ui.MenuBase(c, &open)
 			trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-More")
 			hoverToolbarButton(c, trigger, IconHoverMore, true, false)
 			hoverToolbarTooltip(c, trigger, "更多")
-			menu.Popup(func(panel ui.Element) {
-				panel.Padding(4).Radius(8).Background(pal(c).BgComposer).Border(1, pal(c).HoverLine)
-				text := messageListBody(message)
-				copy := menu.Item().Label("复制文本").Disabled(strings.TrimSpace(text) == "")
-				if copy.Clicked() {
-					a.copyMessageTextNow(c, text)
-				}
-				copy.Children(func() { ui.Text(c, "复制文本").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
-				reedit := menu.Item().Label("重新编辑（暂未接入）").Disabled(true)
-				reedit.Children(func() { ui.Text(c, "重新编辑（暂未接入）").FontSize(FontAux).TextColor(pal(c).TextMuted) })
-				hoverToolbarTooltip(c, reedit, "暂未接入")
-			})
-			if !a.messageActions.moreOpen || a.messageActions.moreMessageID == message.ID {
-				a.messageActions.moreOpen = open
-				a.messageActions.moreMessageID = message.ID
-			}
+			a.buildMessageMenuPopup(c, menu, messageMenuSourceThread, message, state)
+			a.bindMessageMenu(messageMenuSourceThread, message, &open)
 		})
 		// 仅在整条消息处于 hover 或 More 已展开时构建工具条，因此构建即可见；
 		// 若继续以 row.Hovered() 判定，指针悬停正文时会把已构建工具条再次隐藏。
@@ -333,6 +320,7 @@ func (a *App) threadReplyRow(c *ui.Context, state nativeState, message coremodel
 			a.threadRootReactionPill(c, state, message)
 		})
 	})
+	a.threadList.messageContextMenu(c, container, message)
 	if a.messageActions.threadHovered == nil {
 		a.messageActions.threadHovered = map[string]bool{}
 	}

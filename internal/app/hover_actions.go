@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	coremodel "github.com/billgone/feicraft/internal/model"
@@ -153,40 +152,32 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 			a.openForwardNow(messageID)
 		}
 		hoverDivider(c)
-		// 第四格官方语义为「创建话题」（2026-12-30 官方截图 tooltip 实证；
-		// 旧实现误标为收藏并提示协议未接入）。协议/话题面板尚未接入，保持
-		// 禁用但 tooltip 按官方文案显示。
-		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("创建话题").Disabled(true)
-		hoverToolbarButton(c, mark, IconHoverMark, false, false)
-		hoverToolbarTooltip(c, mark, "创建话题")
+		// 第四格官方语义为「创建话题」（REPLY_IN_THREAD），打开既有线程/话题
+		// 侧栏；线程根消息显示「查看话题」。不使用 cmd 1600。
+		threadLabel := "创建话题"
+		if message.RootID != "" && message.RootID == message.ID {
+			threadLabel = "查看话题"
+		}
+		mark := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label(threadLabel).
+			Disabled(!state.connected)
+		hoverToolbarButton(c, mark, IconMenuReply, state.connected, false)
+		hoverToolbarTooltip(c, mark, threadLabel)
+		if mark.Clicked() && a != nil {
+			a.openThreadNow(message.ID, "")
+		}
 		hoverDivider(c)
 		open := false
 		if a != nil {
-			open = a.messageActions.moreOpen && a.messageActions.moreMessageID == messageID
+			open = a.messageActions.menuOpen && a.messageActions.menuSource == messageMenuSourceMore && a.messageActions.menuMessageID == messageID
 		}
 		menu := ui.MenuBase(c, &open)
 		trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("更多")
 		hoverToolbarButton(c, trigger, IconHoverMore, true, false)
 		hoverToolbarTooltip(c, trigger, "更多")
 		if a != nil {
-			a.messageActions.moreOpen = open
-			a.messageActions.moreMessageID = messageID
-			a.messageActions.moreText = messageListBody(message)
+			a.buildMessageMenuPopup(c, menu, messageMenuSourceMore, message, state)
+			a.bindMessageMenu(messageMenuSourceMore, message, &open)
 		}
-		menu.Popup(func(panel ui.Element) {
-			panel.Padding(4).Radius(8).Background(pal(c).BgComposer).Border(1, pal(c).HoverLine)
-			text := messageListBody(message)
-			item := menu.Item().Label("复制文本").Disabled(strings.TrimSpace(text) == "")
-			if item.Clicked() && a != nil {
-				a.copyMessageTextNow(c, text)
-			}
-			item.Children(func() { ui.Text(c, "复制文本").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
-			multi := menu.Item().Label("多选")
-			if multi.Clicked() && a != nil {
-				a.enterMessageMultiSelectNow(messageID)
-			}
-			multi.Children(func() { ui.Text(c, "多选").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
-		})
 	})
 	return bar
 }

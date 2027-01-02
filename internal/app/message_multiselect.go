@@ -13,7 +13,7 @@ const messageMultiSelectMax = 100
 
 func (a *App) enterMessageMultiSelectNow(messageID string) {
 	a.initMessageActionsUI()
-	a.messageActions.moreOpen = false
+	a.closeMessageMenus()
 	a.messageActions.messageMultiSelect = true
 	a.messageActions.messageSelectChat = a.nativeState().activeChatID
 	a.messageActions.selectedMessages = map[string]bool{messageID: true}

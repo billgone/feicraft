@@ -288,8 +288,8 @@ func (s *messageListState) cardBodyWithLayout(c *ui.Context, message coremodel.M
 			}
 			// 样式与 theme 均无色时无渐变：横幅退卡体底色（确定性降态）。
 			banner.PaddingX(cardPaddingX).AlignItems(ui.Center).Children(func() {
-				trackParagraph(ui.Text(c, title).FontSize(cardTitleFontSize).FontWeight(cardTitleWeight).
-					TextColor(cardTitleColor(card, dark)))
+				s.messageParagraph(c, ui.Text(c, title).FontSize(cardTitleFontSize).FontWeight(cardTitleWeight).
+					TextColor(cardTitleColor(card, dark)), message)
 			})
 		}
 		if len(card.Body) > 0 {
@@ -304,7 +304,7 @@ func (s *messageListState) cardBodyWithLayout(c *ui.Context, message coremodel.M
 					}
 					// 正文 14px，颜色随现有正文令牌（实测 #EBEBEB）。
 					// 显式固定行高，避免不同系统字体度量改变官方卡片几何。
-					trackParagraph(ui.Text(c, segment.Text).FontSize(FontBody).FixedLineHeight(18.67).Height(18.67).TextColor(pal(c).TextPrimary))
+					s.messageParagraph(c, ui.Text(c, segment.Text).FontSize(FontBody).FixedLineHeight(18.67).Height(18.67).TextColor(pal(c).TextPrimary), message)
 				}
 			})
 		}

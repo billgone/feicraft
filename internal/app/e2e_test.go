@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/billgone/feicraft/internal/app"
 	"github.com/billgone/feicraft/internal/auth"
 	"github.com/billgone/feicraft/internal/feishu"
@@ -31,6 +30,7 @@ import (
 	"github.com/billgone/feicraft/internal/proto"
 	"github.com/billgone/feicraft/internal/store"
 	uimodel "github.com/billgone/feicraft/internal/ui/model"
+	"github.com/egoist/mygo/ui"
 	goproto "google.golang.org/protobuf/proto"
 )
 
@@ -1526,12 +1526,12 @@ func TestMessageActionsFakeGatewayE2E(t *testing.T) {
 	}
 	tester.ClickAt(bar.X+bar.W-17, bar.Y+bar.H/2)
 	tester.Frame()
-	if err := tester.Click("复制文本"); err != nil {
+	if err := tester.Click("添加任务"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if tester.Clipboard() != "网关动作文本" {
-		t.Fatalf("更多复制剪贴板 = %q", tester.Clipboard())
+	if !tester.HasText("添加任务暂未接入") {
+		t.Fatalf("未接线菜单项必须明确提示: %v", tester.Texts())
 	}
 	commands := waitGatewayCommand(t, g, "64")
 	if commands["24"] != 1 || commands["25"] != 1 || commands["26"] != 1 || commands["51"] != 1 || commands["5"] != 1 {

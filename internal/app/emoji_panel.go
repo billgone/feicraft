@@ -111,14 +111,12 @@ func emojiReactionKey(placeholder string) string {
 // 自动翻转）。点击项以面板 keyMap 键发送回应（ReactToMessageWith），不
 // 插入草稿。composer 表情面板行为不变。
 func (a *App) reactionPickerSheet(c *ui.Context, messageID string, panel ui.Element) {
-	panel.Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
+	panel.Width(345).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
 		Label("表情选择器").MarginTop(4)
 	panel.Children(func() {
 		ui.Text(c, "选择表情").FontSize(FontAux).TextColor(pal(c).TextMuted)
-		// 与 composer 面板同一数据源与网格布局（每行 9 个）；列表视口较
-		// composer（400）收紧为 240：面板锚定点赞按钮下方，视口过高会在
-		// 中小窗口触底被裁剪/翻转反盖工具条，收紧后常见窗口整面板落于
-		// 按钮下方不遮挡。
+		// 与 composer 面板同一数据源与网格布局（每行 9 个）；官方消息回应
+		// Popover 为 345×360，列表视口占 324 DIP。
 		names := emojiPanelNames()
 		rows := (len(names) + 8) / 9
 		ui.List(c, &a.messageActions.reactionEmojiList, rows, func(i int) {
@@ -137,7 +135,7 @@ func (a *App) reactionPickerSheet(c *ui.Context, messageID string, panel ui.Elem
 					})
 				}
 			})
-		}).Height(240)
+		}).Height(322)
 	})
 }
 

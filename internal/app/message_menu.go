@@ -45,11 +45,11 @@ const (
 // messageMenuPresentation 是菜单构建所需的纯展示状态；网络与持久化状态由
 // controller 投影，菜单模型不直接访问客户端。
 type messageMenuPresentation struct {
-	Flagged      bool
-	Pinned       bool
-	Sticky       bool
+	Flagged     bool
+	Pinned      bool
+	Sticky      bool
 	Translation messageTranslationDisplay
-	ThreadRoot   bool
+	ThreadRoot  bool
 }
 
 // messageMenuEntry 的 Icon 是官方图标资源 key，由 message_menu_ui.go 映射到

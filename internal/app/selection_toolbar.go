@@ -108,7 +108,7 @@ func selectionToolbarCopyNow(c *ui.Context, a *App, text string) {
 		if strings.TrimSpace(text) == "" {
 			return
 		}
-		a.messageActions.moreOpen = false
+		a.closeMessageMenus()
 		c.WriteClipboardThen(text, func(err error) {
 			if err != nil {
 				a.messageActions.notice = "复制失败，请重试"

@@ -312,11 +312,9 @@ func TestHeaderMoreAndMenuItemHover(t *testing.T) {
 	assertHoverSurface(t, menuTester, darkPalette, "测试菜单项", darkPalette.BgComposer)
 }
 
-// TestHoverToolbarCellsAccentHoverAndDisabledMark iter-024 R3 重写（2026-12-29
-// 官方截图裁决，取代 iter-013 的工具条 HoverFill 灰色悬停）：可用图标格
-// hover = Accent 填充 + 白色图标（TextOnTip）；禁用收藏格无 hover；工具条
-// 整体几何不变。原生 MenuBase.Item 不在覆盖范围内。
-func TestHoverToolbarCellsAccentHoverAndDisabledMark(t *testing.T) {
+// TestHoverToolbarCellsAccentHover 验证 iter-044 后五个可用图标格 hover
+// 均为 Accent 填充 + 白色图标，且整体几何不变。
+func TestHoverToolbarCellsAccentHover(t *testing.T) {
 	a := &App{}
 	state := nativeState{connected: true}
 	tester := newHoverSurfaceTester(func(c *ui.Context) {
@@ -326,7 +324,7 @@ func TestHoverToolbarCellsAccentHoverAndDisabledMark(t *testing.T) {
 	}, darkUITheme)
 	tester.Frame()
 	barBefore := hoverSurfaceAccess(t, tester, "消息操作").Bounds
-	for _, name := range []string{"点赞", "引用", "转发", "更多"} {
+	for _, name := range []string{"点赞", "引用", "转发", "创建话题", "更多"} {
 		cell := hoverSurfaceAccess(t, tester, name).Bounds
 		if n := countPixelsOfColor(tester.Image(), cell, darkPalette.Accent, 3); n >= 20 {
 			t.Fatalf("%q 默认不应出现 Accent 填充（匹配像素 = %d）", name, n)
@@ -364,9 +362,8 @@ func TestHoverToolbarCellsAccentHoverAndDisabledMark(t *testing.T) {
 		t.Fatalf("已回应点赞格非 hover 应保留 Accent 图标（匹配像素 = %d）", n)
 	}
 	if n := countPixelsOfColor(checked.Image(), like, darkPalette.TextOnTip, 12); n >= 5 {
-		t.Fatalf("已回应点赞格非 hover 图标不应是白色（匹配像素 = %d）", n)
+		t.Fatalf("已回应点赞格非 hover 图标不应为白色（TextOnTip，匹配像素 = %d）", n)
 	}
-	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "创建话题")
 }
 
 // TestForwardDialogRowHoverLayer 验证 iter-043 官方转发弹窗行悬停整行
