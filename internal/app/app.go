@@ -77,6 +77,9 @@ type App struct {
 	searchPane     *SearchPane
 	modules        *WebViewShell
 	now            func() time.Time
+	// selectionSaveChooser 是选择工具条「保存」的系统保存对话框边界
+	//（iter-042；nil 时视图层回退 mygo.Dialog.Save，测试注入假实现）。
+	selectionSaveChooser SaveChooser
 
 	waveMu      sync.Mutex
 	waveOptions Wave3Options

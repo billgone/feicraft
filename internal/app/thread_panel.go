@@ -179,66 +179,73 @@ func (a *App) threadMetadata(c *ui.Context, state nativeState, message coremodel
 // 不使用主消息列表的浮动 Overlay。官方直接动作为 Reaction/Forward/
 // ViewInChat/More；Reedit 明确置于 More 并标注暂未接入。
 func (a *App) threadToolbar(c *ui.Context, state nativeState, message coremodel.Message, actions threadPanelActions, row ui.Element) {
-	bar := ui.Row(c).Absolute().Top(4).Right(14).Height(hoverBarHeight).Radius(8).
-		Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).AlignItems(ui.Center).
-		Opacity(0).Label("线程消息操作")
-	bar.Children(func() {
-		reaction := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-Reaction").
-			Disabled(actions.Reaction == nil && !state.connected)
-		hoverToolbarButton(c, reaction, IconHoverLike, actions.Reaction != nil || state.connected, false)
-		hoverToolbarTooltip(c, reaction, "表态")
-		if reaction.Clicked() {
-			if actions.Reaction != nil {
-				actions.Reaction(message.ID)
-			} else {
-				a.reactToMessageNow(message.ID)
+	// iter-039 修正：bar 必须挂在 metadata row 内部（row.Children 尾部追加），
+	// 不能落在 container 的 content 之前——旧实现 bar 成了 container 的 idx1
+	// 子节点，hover 出现时把 content 列从 idx1 挤到 idx2，行内段落元素 ID
+	// 全部移位，文本选择端点失效即被框架清除（拖选释放即丢选区）。
+	var bar ui.Element
+	row.Children(func() {
+		bar = ui.Row(c).Absolute().Top(4).Right(14).Height(hoverBarHeight).Radius(8).
+			Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).AlignItems(ui.Center).
+			Opacity(0).Label("线程消息操作")
+		bar.Children(func() {
+			reaction := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-Reaction").
+				Disabled(actions.Reaction == nil && !state.connected)
+			hoverToolbarButton(c, reaction, IconHoverLike, actions.Reaction != nil || state.connected, false)
+			hoverToolbarTooltip(c, reaction, "表态")
+			if reaction.Clicked() {
+				if actions.Reaction != nil {
+					actions.Reaction(message.ID)
+				} else {
+					a.reactToMessageNow(message.ID)
+				}
+				c.Invalidate()
 			}
-			c.Invalidate()
-		}
-		hoverDivider(c)
-		forward := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-Forward").
-			Disabled(actions.ForwardMessage == nil)
-		hoverToolbarButton(c, forward, IconHoverForward, actions.ForwardMessage != nil, false)
-		hoverToolbarTooltip(c, forward, "转发")
-		if forward.Clicked() && actions.ForwardMessage != nil {
-			actions.ForwardMessage(message.ID)
-			c.Invalidate()
-		}
-		hoverDivider(c)
-		view := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-ViewInChat").
-			Disabled(actions.ViewInChat == nil)
-		hoverToolbarButton(c, view, IconHoverForward, actions.ViewInChat != nil, false)
-		hoverToolbarTooltip(c, view, "在会话中查看")
-		if view.Clicked() && actions.ViewInChat != nil {
-			actions.ViewInChat(message.ID)
-			c.Invalidate()
-		}
-		hoverDivider(c)
-		open := a.messageActions.moreOpen && a.messageActions.moreMessageID == message.ID
-		menu := ui.MenuBase(c, &open)
-		trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-More")
-		hoverToolbarButton(c, trigger, IconHoverMore, true, false)
-		hoverToolbarTooltip(c, trigger, "更多")
-		menu.Popup(func(panel ui.Element) {
-			panel.Padding(4).Radius(8).Background(pal(c).BgComposer).Border(1, pal(c).HoverLine)
-			text := messageListBody(message)
-			copy := menu.Item().Label("复制文本").Disabled(strings.TrimSpace(text) == "")
-			if copy.Clicked() {
-				a.copyMessageTextNow(c, text)
+			hoverDivider(c)
+			forward := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-Forward").
+				Disabled(actions.ForwardMessage == nil)
+			hoverToolbarButton(c, forward, IconHoverForward, actions.ForwardMessage != nil, false)
+			hoverToolbarTooltip(c, forward, "转发")
+			if forward.Clicked() && actions.ForwardMessage != nil {
+				actions.ForwardMessage(message.ID)
+				c.Invalidate()
 			}
-			copy.Children(func() { ui.Text(c, "复制文本").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
-			reedit := menu.Item().Label("重新编辑（暂未接入）").Disabled(true)
-			reedit.Children(func() { ui.Text(c, "重新编辑（暂未接入）").FontSize(FontAux).TextColor(pal(c).TextMuted) })
-			hoverToolbarTooltip(c, reedit, "暂未接入")
+			hoverDivider(c)
+			view := ui.ButtonBase(c).Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-ViewInChat").
+				Disabled(actions.ViewInChat == nil)
+			hoverToolbarButton(c, view, IconHoverForward, actions.ViewInChat != nil, false)
+			hoverToolbarTooltip(c, view, "在会话中查看")
+			if view.Clicked() && actions.ViewInChat != nil {
+				actions.ViewInChat(message.ID)
+				c.Invalidate()
+			}
+			hoverDivider(c)
+			open := a.messageActions.moreOpen && a.messageActions.moreMessageID == message.ID
+			menu := ui.MenuBase(c, &open)
+			trigger := menu.Trigger.Width(hoverCellSize).Height(hoverBarHeight).Center().Label("线程操作-More")
+			hoverToolbarButton(c, trigger, IconHoverMore, true, false)
+			hoverToolbarTooltip(c, trigger, "更多")
+			menu.Popup(func(panel ui.Element) {
+				panel.Padding(4).Radius(8).Background(pal(c).BgComposer).Border(1, pal(c).HoverLine)
+				text := messageListBody(message)
+				copy := menu.Item().Label("复制文本").Disabled(strings.TrimSpace(text) == "")
+				if copy.Clicked() {
+					a.copyMessageTextNow(c, text)
+				}
+				copy.Children(func() { ui.Text(c, "复制文本").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
+				reedit := menu.Item().Label("重新编辑（暂未接入）").Disabled(true)
+				reedit.Children(func() { ui.Text(c, "重新编辑（暂未接入）").FontSize(FontAux).TextColor(pal(c).TextMuted) })
+				hoverToolbarTooltip(c, reedit, "暂未接入")
+			})
+			if !a.messageActions.moreOpen || a.messageActions.moreMessageID == message.ID {
+				a.messageActions.moreOpen = open
+				a.messageActions.moreMessageID = message.ID
+			}
 		})
-		if !a.messageActions.moreOpen || a.messageActions.moreMessageID == message.ID {
-			a.messageActions.moreOpen = open
-			a.messageActions.moreMessageID = message.ID
-		}
+		// 仅在整条消息处于 hover 或 More 已展开时构建工具条，因此构建即可见；
+		// 若继续以 row.Hovered() 判定，指针悬停正文时会把已构建工具条再次隐藏。
+		bar.Opacity(1)
 	})
-	// 仅在整条消息处于 hover 或 More 已展开时构建工具条，因此构建即可见；
-	// 若继续以 row.Hovered() 判定，指针悬停正文时会把已构建工具条再次隐藏。
-	bar.Opacity(1)
 }
 
 func (a *App) threadBody(c *ui.Context, state nativeState, message coremodel.Message, key string) {
@@ -307,10 +314,13 @@ func (a *App) threadReplies(c *ui.Context, state nativeState, thread *uimodel.Th
 		}
 		// 定位目标时禁止 FollowEnd，否则列表会再次滚底覆盖 ScrollIntoView。
 		a.threadList.list.FollowEnd = thread.TargetReplyID == ""
-		ui.List(c, &a.threadList.list, len(replies), func(i int) {
+		// iter-042：回复列表整体可选（与主消息列表同机制），覆盖层在列表
+		// 构建后同 pass 弹出。
+		a.threadList.listEl = ui.List(c, &a.threadList.list, len(replies), func(i int) {
 			a.threadReplyRow(c, state, replies[i], keys[i], actions)
-		}).Grow(1)
+		}).Grow(1).Selectable().SelectionColor(pal(c).SelHighlight)
 	})
+	a.threadList.selectionToolbarOverlay(c)
 }
 
 func (a *App) threadReplyRow(c *ui.Context, state nativeState, message coremodel.Message, key string, actions threadPanelActions) {

@@ -166,6 +166,17 @@ var (
 	IconHoverForward = iconSVG(`<path d="M5.5 19.5 v-4 a5.5 5.5 0 0 1 5.5 -5.5 h7"/><path d="M14.5 6.5 L18 9.9 l-3.5 3.4"/>`)
 	IconHoverMark    = iconSVG(`<rect x="4.5" y="5" width="15" height="14" rx="2.5"/><path d="M8.5 9.5 h7"/><path d="M8.5 13 h4.5"/>`)
 	IconHoverMore    = iconSVG(`<circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.6" fill="currentColor" stroke="none"/>`)
+
+	// iter-042 选择工具条图标（spec §5 口径：自绘近似，禁止提取官方素材；
+	// 按钮集合按官方 AI 划词工具栏照片+设置页 i18n 取证：AI 搜索/翻译/解释/
+	// 保存/复制，design/report 记录出处。官方图标为彩色系（AiSearchColorful
+	// 紫/AiExplainColorful 绿），工具条内按照片呈单色描边，故按官方形态
+	// 自绘单色近似）。
+	IconSelCopy = iconSVG(`<rect x="9" y="9" width="10.5" height="10.5" rx="2"/><path d="M6.5 15 H5.5 A1.5 1.5 0 0 1 4 13.5 V5.5 A1.5 1.5 0 0 1 5.5 4 H13.5 A1.5 1.5 0 0 1 15 5.5 V6.5"/>`)
+	IconSelAiSearch = iconSVG(`<circle cx="10.5" cy="10.5" r="6"/><path d="M15.2 15.2 L20 20"/><path d="M18.5 3.5 v4 M16.5 5.5 h4" stroke-width="1.4"/>`)
+	IconSelTranslate = iconSVG(`<circle cx="12" cy="12" r="8.2"/><path d="M8.6 15.5 L11.4 8.5 L14.2 15.5"/><path d="M9.6 13.2 h3.6"/>`)
+	IconSelExplain = iconSVG(`<path d="M4.5 7 a2.5 2.5 0 0 1 2.5 -2.5 h10 a2.5 2.5 0 0 1 2.5 2.5 v6.5 a2.5 2.5 0 0 1 -2.5 2.5 h-6.2 l-3.6 3 v-3 H7 a2.5 2.5 0 0 1 -2.5 -2.5 z"/><path d="M10.6 9.6 a1.5 1.5 0 1 1 2.1 1.5 c-0.5 0.2 -0.7 0.5 -0.7 1 v0.2"/><path d="M12 14.6 v0.1"/>`)
+	IconSelSave = iconSVG(`<path d="M6.5 4.5 h11 v15 l-5.5 -4.2 -5.5 4.2 z"/>`)
 )
 
 // allIcons 汇集全部自绘图标，供锚定测试与渲染冒烟遍历。

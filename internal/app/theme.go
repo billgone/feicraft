@@ -101,6 +101,20 @@ const (
 	ColorHoverDivider = "#101010" // 格间分隔线（深于条底，避开图标混色）
 	ColorHoverTip     = "#3A3A3C" // 精确时间 tooltip 底（官方深色小气泡，双主题同值）
 
+	// iter-039 选择浮动工具条（官方 AI 划词工具栏复刻；证据
+	// docs/research/iter-039-selection-toolbar-rea.md §E：条底=官方浮层底
+	// --bg-float（暗 #292929/明 #FFFFFF），边框=--line-border-card（暗
+	// rgba(235,235,235,.15)/明 #DEE0E3）；选区高亮=官方 KnowledgeAITextPicker
+	// 页 ::selection（暗 rgba(112,160,255,.3)/明 rgba(36,91,219,.3)）。
+	// 条目文字/图标复用 TextPrimary/TextSecondary（官方 --text-title/--icon-n1
+	// 的既有对应），悬停复用 HoverFill（官方 --fill-hover 同族）。
+	ColorSelBarBg     = "#292929"
+	ColorLightSelBarBg = "#FFFFFF"
+	ColorSelBarLine   = "#3D3D3D" // rgba(235,235,235,.15) 叠在 #292929 上的等效不透明近似
+	ColorLightSelBarLine = "#DEE0E3"
+	ColorSelHighlight      = "#70A0FF4D" // rgba(112,160,255,.3)
+	ColorLightSelHighlight = "#245BDB4D" // rgba(36,91,219,.3)
+
 	// iter-015 整体缩放挡位指示器（官方真机截图实测 + 官方 theme.css --bg-tips
 	// token）：深色系 #505050（暗色实测 rgb(80,80,80)），浅色系 #1F2329
 	// （官方浅色 --bg-tips rgb(31,35,41)）；文本纯白双主题同值。
@@ -308,6 +322,9 @@ type palette struct {
 	ContactsPrimary    ui.Color // 通讯录主色（iter-019）
 	ContactsDepartment ui.Color // 通讯录部门紫（iter-019）
 	ContactsBorder     ui.Color // 通讯录分隔线（iter-019）
+	SelBarBg           ui.Color // 选择浮动工具条底（iter-039，官方 --bg-float）
+	SelBarLine         ui.Color // 选择浮动工具条边框（iter-039，官方 --line-border-card）
+	SelHighlight       ui.Color // 文本选区高亮（iter-039，官方 picker ::selection）
 }
 
 // avatarPaletteFor 按帧首主题单选作者板（§10/§11 四表）：官方深/浅色单例
@@ -372,6 +389,9 @@ var darkPalette = palette{
 	ContactsPrimary:    tokenColor(ColorContactsPrimary),
 	ContactsDepartment: tokenColor(ColorContactsDepartment),
 	ContactsBorder:     tokenColor(ColorContactsBorder),
+	SelBarBg:           tokenColor(ColorSelBarBg),
+	SelBarLine:         tokenColor(ColorSelBarLine),
+	SelHighlight:       tokenColor(ColorSelHighlight),
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
@@ -426,6 +446,9 @@ var lightPalette = palette{
 	ContactsPrimary:    tokenColor(ColorLightContactsPrimary),
 	ContactsDepartment: tokenColor(ColorLightContactsDepartment),
 	ContactsBorder:     tokenColor(ColorLightContactsBorder),
+	SelBarBg:           tokenColor(ColorLightSelBarBg),
+	SelBarLine:         tokenColor(ColorLightSelBarLine),
+	SelHighlight:       tokenColor(ColorLightSelHighlight),
 }
 
 // officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
@@ -482,6 +505,9 @@ var officialPalette = palette{
 	ContactsPrimary:    tokenColor(ColorContactsPrimary),
 	ContactsDepartment: tokenColor(ColorContactsDepartment),
 	ContactsBorder:     tokenColor(ColorContactsBorder),
+	SelBarBg:           tokenColor(ColorSelBarBg),
+	SelBarLine:         tokenColor(ColorSelBarLine),
+	SelHighlight:       tokenColor(ColorSelHighlight),
 }
 
 // officialLightPalette 官方浅色令牌表（iter-008 §11 第五主题，推断设计待
@@ -540,6 +566,9 @@ var officialLightPalette = palette{
 	ContactsPrimary:    tokenColor(ColorLightContactsPrimary),
 	ContactsDepartment: tokenColor(ColorLightContactsDepartment),
 	ContactsBorder:     tokenColor(ColorLightContactsBorder),
+	SelBarBg:           tokenColor(ColorLightSelBarBg),
+	SelBarLine:         tokenColor(ColorLightSelBarLine),
+	SelHighlight:       tokenColor(ColorLightSelHighlight),
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即

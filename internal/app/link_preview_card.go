@@ -91,7 +91,7 @@ func (s *messageListState) linkPreviewCard(c *ui.Context, message coremodel.Mess
 			ui.Box(c).FillWidth().Height(1).Background(pal(c).HoverLine)
 		})
 		ui.Row(c).FillWidth().Height(24).Gap(0).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, footer).FontSize(FontBody).FixedLineHeight(20).TextColor(pal(c).TextPrimary)
+			trackParagraph(ui.Text(c, footer).FontSize(FontBody).FixedLineHeight(20).TextColor(pal(c).TextPrimary))
 			ui.Box(c).Grow(1)
 			copyButton := ui.ButtonBase(c).Size(24, 24).Radius(6).Center().Shrink(0).Label("复制链接").Tooltip("复制链接").Cursor(ui.CursorPointer)
 			applyHoverBackground(c, copyButton, ui.Transparent, true)

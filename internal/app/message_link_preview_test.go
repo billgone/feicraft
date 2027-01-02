@@ -33,7 +33,10 @@ func TestMessageListRendersURLPreviewCardForHangPoint(t *testing.T) {
 	if !tester.HasText(link) {
 		t.Fatalf("链接预览卡应显示 URL 本身（不伪造标题）: %v", tester.Texts())
 	}
-	if err := tester.Click("链接预览"); err != nil {
+	// iter-042 起列表容器 Selectable：点击断言用真实交互元素 titleRow
+	// （"打开链接"），卡容器标签（"链接预览"）非交互，Tester 预检会把
+	// 可选列表误判为 receiver（flagSelectable 计入 interactive）。
+	if err := tester.Click("打开链接"); err != nil {
 		t.Fatalf("链接预览卡不可点击: %v", err)
 	}
 	tester.Frame()

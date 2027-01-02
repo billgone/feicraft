@@ -72,7 +72,7 @@ func replaceEmojiPlaceholders(text string) string {
 // 浏览器打开（官方窗口对照：URL 为蓝色可点击文本）。
 func renderBodyWithEmoji(c *ui.Context, text string, previews []coremodel.URLPreview) {
 	if !hasInlineSpecial(text) {
-		ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		trackParagraph(ui.Text(c, text).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 		return
 	}
 	ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
@@ -120,7 +120,7 @@ func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPrevie
 					continue
 				}
 				if emoji, ok := emojiPlaceholders[name]; ok {
-					ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+					trackParagraph(ui.Text(c, emoji).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 					i += j + 1
 					continue
 				}
@@ -134,7 +134,7 @@ func renderInlineBody(c *ui.Context, text string, previews []coremodel.URLPrevie
 		}
 		segment := text[i:next]
 		if segment != "" {
-			ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			trackParagraph(ui.Text(c, segment).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 		}
 		i = next
 	}

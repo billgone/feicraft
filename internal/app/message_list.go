@@ -244,6 +244,15 @@ type messageListState struct {
 	// 回应面板打开或处于 200ms 离开宽限时也保持，单指针同一时刻至多一个键。
 	hoverKeep string
 
+	// iter-042 选择浮动工具条：listEl 是本帧可选列表元素（SelectedTexts/
+	// Selecting/PointerPosition 的读取口，与覆盖层同 pass 内使用）。段落
+	// 登记表为包级 selPassParagraphs（同帧多个可选视图顺序共用，见
+	// selection_toolbar.go）。selectionActive 是上一帧工具条可见状态，
+	// 悬停工具条据它抑制（官方菜单期遮罩语义）；线程面板 state 共用同
+	// 一套字段。
+	listEl          ui.Element
+	selectionActive bool
+
 	labelMu        sync.Mutex
 	labelTexts     []string
 	labelSummary   string
@@ -428,6 +437,8 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	// 行滚出视口后锚点缺失即不再绘制覆盖层。
 	s.cardAnchor = ui.Element{}
 	s.cardAnchorSet = false
+	// 选择工具条追踪快照在本 pass 列表构建后刷新（见 beginSelectionTrack）。
+	_ = c
 	s.rebuildQuoteSummaries(messages)
 	if s.Media != nil {
 		s.Media.mu.Lock()
@@ -486,10 +497,17 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 			}
 			return labels[rows[i].index]
 		}
-		ui.List(c, &s.list, len(rows), func(i int) {
+		// iter-042：列表容器整体可选（官方 web 全文档文本可选择语义）；
+		// 控件内文本（按钮/提及芯片/pill/链接）由框架保持自身交互。选区
+		// 高亮按官方 picker ::selection 取色（SelHighlight，双主题）。
+		s.listEl = ui.List(c, &s.list, len(rows), func(i int) {
 			s.renderRow(c, rows[i], messages)
-		}).Grow(1).Padding(8).Gap(2)
+		}).Grow(1).Padding(8).Gap(2).Selectable().SelectionColor(pal(c).SelHighlight)
 	})
+	// 选择浮动工具条：覆盖层同 pass 读上一 commit 的选择快照，选中且非
+	// 拖选中时在选区首段附近弹出（段落登记表在行构建处经 trackParagraph
+	// 填充）。
+	s.selectionToolbarOverlay(c)
 	if s.Media != nil {
 		s.Media.previewDialog(c)
 	}
@@ -542,7 +560,7 @@ func (s *messageListState) linkPreviewRow(c *ui.Context, row displayRow, message
 		content := ui.Column(c).FillWidth().Gap(2)
 		content.Children(func() {
 			if row.header {
-				ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted)
+				trackParagraph(ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted))
 			}
 			s.replyQuote(c, message)
 			card = s.linkPreviewCard(c, message, preview, key)
@@ -567,7 +585,7 @@ func (s *messageListState) recallRow(c *ui.Context, message coremodel.Message) {
 		text = name + " 撤回了一条消息"
 	}
 	ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
-		ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted)
+		trackParagraph(ui.Text(c, text).FontSize(FontAux).TextColor(pal(c).TextMuted))
 	})
 }
 
@@ -580,7 +598,7 @@ func (s *messageListState) systemRow(c *ui.Context, row displayRow, message core
 	key := s.hoverKey(row, message)
 	if len(message.Mentions) == 0 {
 		ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
-			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted)
+			trackParagraph(ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted))
 		})
 		return
 	}
@@ -590,7 +608,7 @@ func (s *messageListState) systemRow(c *ui.Context, row displayRow, message core
 		// 原文渲染（AGENTS.md #19，与气泡正文同口径）。
 		appLogger.Error("系统消息分段与文本不一致", "message_id", message.ID)
 		ui.Column(c).FillWidth().Padding(6, 24).Center().Children(func() {
-			ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted)
+			trackParagraph(ui.Text(c, messageListBody(message)).FontSize(FontAux).TextColor(pal(c).TextMuted))
 		})
 		return
 	}
@@ -598,7 +616,7 @@ func (s *messageListState) systemRow(c *ui.Context, row displayRow, message core
 		ui.Row(c).Wrap().Gap(0).AlignItems(ui.Center).Children(func() {
 			for _, segment := range segments {
 				if segment.mention == nil {
-					ui.Text(c, segment.text).FontSize(FontAux).TextColor(pal(c).TextMuted)
+					trackParagraph(ui.Text(c, segment.text).FontSize(FontAux).TextColor(pal(c).TextMuted))
 					continue
 				}
 				// 传递提及在 Mentions 里的真实下标（段序号 ≠ 提及序号）。
@@ -613,7 +631,7 @@ func (s *messageListState) systemRow(c *ui.Context, row displayRow, message core
 func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []coremodel.Message) {
 	if row.separator {
 		ui.Column(c).FillWidth().Padding(10, 0, 4, 0).Center().Children(func() {
-			ui.Text(c, row.dateText).FontSize(FontAux).TextColor(pal(c).TextMuted)
+			trackParagraph(ui.Text(c, row.dateText).FontSize(FontAux).TextColor(pal(c).TextMuted))
 		})
 		return
 	}
@@ -681,6 +699,13 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		s.hoverKeep = ""
 		return
 	}
+	if s.selectionActive {
+		// 选择工具条可见（iter-039）：官方在菜单打开期间以全屏透明遮罩挡
+		// 列表 hover 交互（REA 证据 §B2）；对应实现为悬停工具条整帧抑制，
+		// 同时避免同帧双覆盖层吞选择工具条按钮点击（vendor 已知缺陷）。
+		s.hoverKeep = ""
+		return
+	}
 	bubbleHovered := bubble.Hovered()
 	menuOpen := s.app != nil && s.app.messageActions.moreOpen && s.app.messageActions.moreMessageID == key
 	if menuOpen {
@@ -694,7 +719,7 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		return
 	}
 	var actionState nativeState
-	if s.app != nil {
+	if s.app != nil && s.app.controller != nil {
 		actionState = s.app.nativeState()
 		s.app.refreshReactionsNow(message.ChatID, message.ID)
 	}
@@ -795,7 +820,7 @@ func (s *messageListState) otherMessageRow(c *ui.Context, message coremodel.Mess
 		}
 		ui.Column(c).MaxWidthPercent(84).Gap(2).Children(func() {
 			if header {
-				ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted)
+				trackParagraph(ui.Text(c, sender).FontSize(FontAux).TextColor(pal(c).TextMuted))
 			}
 			bubble = s.bubbleBody(c, message, false, key)
 		})
@@ -959,7 +984,7 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 			if segment.code {
 				codeCard(c, segment.lang, segment.body)
 			} else if strings.TrimSpace(segment.text) != "" {
-				ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+				trackParagraph(ui.Text(c, segment.text).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 			}
 		}
 		return
@@ -969,7 +994,7 @@ func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message,
 		// 正文与提及失配说明解码/持久化数据被破坏：显式 Error 后按原文渲染
 		// （AGENTS.md #19：错误快速暴露，不静默降级）。
 		appLogger.Error("提及分段与消息文本不一致", "message_id", message.ID)
-		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		trackParagraph(ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 		return
 	}
 	ui.Row(c).Wrap().Gap(0).FillWidth().AlignItems(ui.Center).Children(func() {
@@ -1105,19 +1130,19 @@ func codeCard(c *ui.Context, lang, code string) {
 		title = "代码"
 	}
 	ui.Column(c).FillWidth().Radius(RadiusCodeCard).Background(pal(c).BgCodeCard).Gap(0).Children(func() {
-		ui.Row(c).FillWidth().Padding(6, 10).Background(pal(c).BgCodeHeader).Children(func() {
-			ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(pal(c).TextOnCode)
-		})
-		ui.Column(c).FillWidth().Padding(8, 10).Gap(0).Children(func() {
-			lines := strings.Split(code, "\n")
-			for i, line := range lines {
-				line := line
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(pal(c).TextCodeLineNo).AlignSelf(ui.End)
-					codeLineRich(c, line)
-				})
-			}
-		})
+			ui.Row(c).FillWidth().Padding(6, 10).Background(pal(c).BgCodeHeader).Children(func() {
+				trackParagraph(ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(pal(c).TextOnCode))
+			})
+			ui.Column(c).FillWidth().Padding(8, 10).Gap(0).Children(func() {
+				lines := strings.Split(code, "\n")
+				for i, line := range lines {
+					line := line
+					ui.Row(c).Gap(8).Children(func() {
+						trackParagraph(ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(pal(c).TextCodeLineNo).AlignSelf(ui.End))
+						codeLineRich(c, line)
+					})
+				}
+			})
 	})
 }
 
@@ -1132,14 +1157,14 @@ func codeLineRich(c *ui.Context, line string) {
 	trimmed := strings.TrimSpace(line)
 	switch {
 	case strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";"):
-		ui.RichText(c, ui.Span{Text: line, Size: FontCode, Color: comment})
+		trackParagraph(ui.RichText(c, ui.Span{Text: line, Size: FontCode, Color: comment}))
 	case strings.Contains(line, "="):
 		idx := strings.Index(line, "=")
-		ui.RichText(c,
+		trackParagraph(ui.RichText(c,
 			ui.Span{Text: line[:idx], Size: FontCode, Color: keyColor},
-			ui.Span{Text: line[idx:], Size: FontCode, Color: base})
+			ui.Span{Text: line[idx:], Size: FontCode, Color: base}))
 	default:
-		ui.RichText(c, ui.Span{Text: line, Size: FontCode, Color: base})
+		trackParagraph(ui.RichText(c, ui.Span{Text: line, Size: FontCode, Color: base}))
 	}
 }
 
@@ -1339,11 +1364,11 @@ func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, s
 			if s.Media != nil {
 				s.Media.imageRow(c, message, s.Media.row(message))
 				if caption := imageCardCaption(message); caption != "" {
-					ui.Text(c, caption).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+					trackParagraph(ui.Text(c, caption).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 				}
 				return
 			}
-			ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			trackParagraph(ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 		})
 	}
 	// 图片卡气泡宽=紧凑卡宽+padding（官方紧凑卡 181，气泡只留 4px 边距），
@@ -1352,11 +1377,11 @@ func (s *messageListState) imageCard(c *ui.Context, message coremodel.Message, s
 		if s.Media != nil {
 			s.Media.imageRow(c, message, s.Media.row(message))
 			if caption := imageCardCaption(message); caption != "" {
-				ui.Text(c, caption).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+				trackParagraph(ui.Text(c, caption).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 			}
 			return
 		}
-		ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary)
+		trackParagraph(ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary))
 	})
 }
 
@@ -1406,7 +1431,7 @@ func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message, se
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, IconFileDoc).FontSize(24).TextColor(pal(c).TextPrimary)
 				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, fileCardName(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary).SingleLine()
+					trackParagraph(ui.Text(c, fileCardName(message)).FontSize(FontBody).TextColor(pal(c).TextPrimary).SingleLine())
 					hintColor := pal(c).AccentHover
 					if !hintAccent {
 						hintColor = pal(c).TextMuted
@@ -1414,7 +1439,7 @@ func (s *messageListState) fileCard(c *ui.Context, message coremodel.Message, se
 					if loadErr != nil {
 						hintColor = pal(c).Danger
 					}
-					ui.Text(c, hintText).FontSize(FontAux).TextColor(hintColor).SingleLine()
+					trackParagraph(ui.Text(c, hintText).FontSize(FontAux).TextColor(hintColor).SingleLine())
 				})
 				ui.Spacer(c)
 				if s.Media != nil {

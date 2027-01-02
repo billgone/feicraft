@@ -360,10 +360,12 @@ func avatarBoxWithURL(c *ui.Context, loader *avatarLoader, accountID, name, rawU
 	// 首字回退分支同样带 RoleImage + 标签：头像区无论是否有真实图片，无障碍
 	// 树与几何断言都以同一身份可访问（迭代 014 M2）。标签带"的头像"后缀与
 	// 发送者名文本区分（无障碍惯例，且不干扰按名字计数的既有断言）。
+	// 首字文本 Unselectable（iter-039）：官方头像为图片无文本，跨行选择
+	// 不应把占位字母混进剪贴板。
 	ui.Box(c).Size(size, size).Radius(radius).Background(avatarColor(c, name)).Center().Shrink(0).
 		Role(ui.RoleImage).Label(avatarAccessibleName(name)).Children(func() {
 		ui.Text(c, avatarInitialWithFallback(name, "友")).FontSize(size * 0.42).FontWeight(600).
-			TextColor(ui.RGB(255, 255, 255)).SingleLine()
+			TextColor(ui.RGB(255, 255, 255)).SingleLine().Unselectable()
 	})
 }
 
