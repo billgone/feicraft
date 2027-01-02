@@ -59,11 +59,17 @@ fi
 cat "$work_dir/wait-window.json" >> "$evidence"
 
 # 4. 矩形从屏幕点换算为截图像素（Retina 2x），并与屏幕边界求交。
-rect=$(python3 -c 'import json; print(",".join(str(v) for v in json.load(open(sys.argv[1]))["rect"]))' "$work_dir/wait-window.json")
+# iter-040 spike 三轮（linux）/四轮（macos）实证：内联 -c 必须 import sys。
+rect=$(python3 -c 'import json,sys; print(",".join(str(v) for v in json.load(open(sys.argv[1]))["rect"]))' "$work_dir/wait-window.json")
 pixel_width=$(sips -g pixelWidth "$work_dir/baseline.png" | awk '/pixelWidth/ {print $2}')
 pixel_height=$(sips -g pixelHeight "$work_dir/baseline.png" | awk '/pixelHeight/ {print $2}')
-screen_points=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var f = $.NSScreen.mainScreen.frame; f.width + "x" + f.height;') \
-  || die_env screen "NSScreen 屏幕点尺寸获取失败"
+# 屏幕点尺寸：JXA NSScreen 与 CGWindowList 同族桥接，有 SIGSEGV 前科
+# （四轮诊断实证），失败时回退 Finder desktop bounds AppleScript。
+screen_points=$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var f = $.NSScreen.mainScreen.frame; Math.round(f.size.width) + "x" + Math.round(f.size.height);' 2>"$work_dir/nsscreen.err") \
+  || screen_points=$(osascript -e 'tell application "Finder" to get bounds of window of desktop' 2>>"$work_dir/nsscreen.err") \
+  || die_env screen "屏幕点尺寸获取失败（NSScreen 与 Finder 均失败）：$(tail -n 3 "$work_dir/nsscreen.err" | tr '\n' ' ')"
+# 归一化为 WxH（Finder bounds 返回 "0, 0, 1920, 1080" 四元列表）。
+screen_points=$(python3 -c 'import sys; s=sys.argv[1].replace(" ",""); p=s.split(","); print(f"{p[-2]}x{p[-1]}" if len(p)>=4 else s)' "$screen_points") || die_env screen "屏幕点尺寸归一化失败：$screen_points"
 screen_w=${screen_points%x*}
 screen_h=${screen_points#*x}
 if [ -z "$pixel_width" ] || [ -z "$screen_w" ] || [ "$screen_w" -le 0 ]; then
