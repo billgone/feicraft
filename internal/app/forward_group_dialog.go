@@ -740,9 +740,21 @@ func (a *App) viewForwardMessageViewer(c *ui.Context, state nativeState) {
 	if group == nil || !group.messageViewerOpen {
 		return
 	}
-	open := &group.messageViewerOpen
-	ui.Modal(c, open, func() {
-		ui.Column(c).Size(700, 650).Background(forwardBg(c)).Radius(8).Label("消息详情").Children(func() {
+	windowWidth, windowHeight := c.Size()
+	// 官方 module 362883 定位公式：相对主窗口水平居中 700×650；若当前
+	// webview 是 messenger-modals，再整体右移一个弹窗宽度。FeiCraft 用
+	// Overlay 复刻，超出窗口直接裁剪，不改成居中 Modal。
+	x := (windowWidth-forwardGroupWidth)/2 + forwardGroupWidth
+	y := (windowHeight - 650) / 2
+	ui.Overlay(c, func() {
+		viewer := ui.Column(c).Size(700, 650).Background(forwardBg(c)).Radius(8).
+			Border(1, forwardBorderIdle(c)).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.35)).
+			Label("消息详情")
+		viewer.Absolute().Left(x).Top(y)
+		if viewer.OverlayShortcut(0, ui.KeyEscape) {
+			group.messageViewerOpen = false
+		}
+		viewer.Children(func() {
 			message, ok := a.forwardPreviewMessage()
 			if !ok {
 				ui.Text(c, "暂无消息预览").FontSize(FontBody).TextColor(forwardCount(c)).Padding(16)

@@ -497,9 +497,11 @@ func TestForwardGroupPendingMessagePreviewClickable(t *testing.T) {
 	if !tester.HasText("消息详情") {
 		t.Fatalf("待转发消息详情未打开: %v", tester.Texts())
 	}
-	if err := tester.Click("关闭消息详情"); err != nil {
-		t.Fatal(err)
+	viewer, _ := tester.Find("消息详情")
+	if viewer.X != 860 || viewer.Y != 175 || viewer.W != 140 || viewer.H != 650 {
+		t.Fatalf("官方消息详情右侧定位/窗口裁剪不符: %+v", viewer)
 	}
+	tester.TypeKey(0, ui.KeyEscape, "")
 	tester.Frame()
 	if a.messageActions.forwardGroup.messageViewerOpen {
 		t.Fatal("关闭按钮未关闭消息详情")
