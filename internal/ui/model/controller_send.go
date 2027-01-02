@@ -80,8 +80,13 @@ func (c *Controller) Send(ctx context.Context) error {
 		return errors.New("message text is required")
 	}
 	hasEmoji := containsEmojiPlaceholder(text, emojiKeys)
-	if reply != nil || hasEmoji {
+	markdown := feishu.HasMarkdownSyntax(text)
+	useExtended := reply != nil || hasEmoji || markdown
+	if useExtended {
 		if _, capable := client.(SendTextWithOptionsClient); !capable {
+			if markdown {
+				return errors.New("当前客户端不支持富文本消息")
+			}
 			if hasEmoji {
 				return errors.New("当前客户端不支持默认表情消息")
 			}
@@ -99,8 +104,8 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.changed()
 	var confirmedID string
 	var err error
-	if reply != nil || hasEmoji {
-		opts := feishu.SendTextOptions{EmojiKeys: emojiKeys}
+	if useExtended {
+		opts := feishu.SendTextOptions{EmojiKeys: emojiKeys, Markdown: markdown}
 		if reply != nil {
 			opts.Quote = true
 			opts.RootID = reply.RootID

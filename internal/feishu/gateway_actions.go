@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/billgone/feicraft/internal/model"
 	pbchats "github.com/billgone/feicraft/internal/pb/chats"
@@ -101,7 +102,7 @@ func (c *Client) SendTextWithOptions(ctx context.Context, chatID, text string, o
 	var rich *pbentities.RichText
 	if opts.Markdown {
 		messageType = pbentities.Message_POST
-		rich, err = markdownRichText(text, opts.AtUserIDs)
+		rich, err = markdownRichText(text, opts.AtUserIDs, opts.EmojiKeys)
 	} else {
 		elementID, idErr := randomID(10)
 		if idErr != nil {
@@ -727,10 +728,15 @@ func plainRichText(text, elementID string, atUserIDs []int64, emojiKeys map[stri
 }
 
 // markdownRichText 将常用 Markdown 块与行内语法转换为官方 RichText 树。
-// 当前支持标题、段落、无序/有序列表、引用、围栏代码、粗体、斜体、行内
-// 代码与链接；不支持的语法保留为文本，不静默丢弃正文。
-func markdownRichText(text string, atUserIDs []int64) (*pbentities.RichText, error) {
-	builder := &richTextBuilder{elements: map[string]*pbentities.RichTextElement{}}
+// 当前支持标题、段落、无序/有序列表、引用、围栏代码、粗体、斜体、下划线、
+// 删除线、行内代码、链接与默认表情；不支持的语法保留为文本，不静默丢弃正文。
+func markdownRichText(text string, atUserIDs []int64, emojiKeys map[string]string) (*pbentities.RichText, error) {
+	builder := &richTextBuilder{
+		elements:   map[string]*pbentities.RichTextElement{},
+		emojiKeys:  emojiKeys,
+		styleRefs:  map[string]*pbentities.RichTextElements_RichTextElementStyleRefs{},
+		styleIndex: map[string]int32{},
+	}
 	root := builder.add(pbentities.RichTextElement_DOCS, "", []byte{})
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for index := 0; index < len(lines); {
@@ -765,7 +771,11 @@ func markdownRichText(text string, atUserIDs []int64) (*pbentities.RichText, err
 			continue
 		}
 		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
-			list := builder.add(pbentities.RichTextElement_UL, root, nil)
+			property, err := goproto.Marshal(&pbentities.RichTextElement_ULProperty{Type: pbentities.RichTextElement_ULProperty_DISC.Enum()})
+			if err != nil {
+				return nil, err
+			}
+			list := builder.add(pbentities.RichTextElement_UL, root, property)
 			for index < len(lines) {
 				item := strings.TrimSpace(lines[index])
 				if !strings.HasPrefix(item, "- ") && !strings.HasPrefix(item, "* ") {
@@ -773,6 +783,26 @@ func markdownRichText(text string, atUserIDs []int64) (*pbentities.RichText, err
 				}
 				li := builder.add(pbentities.RichTextElement_LI, list, nil)
 				builder.addInlineChildren(li, strings.TrimSpace(item[2:]))
+				index++
+			}
+			continue
+		}
+		if _, ok := orderedListStart(trimmed); ok {
+			start, _ := orderedListStart(trimmed)
+			property, err := goproto.Marshal(&pbentities.RichTextElement_OLProperty{
+				Type: pbentities.RichTextElement_OLProperty_NUMBER.Enum(), Start: goproto.Int32(int32(start)),
+			})
+			if err != nil {
+				return nil, err
+			}
+			list := builder.add(pbentities.RichTextElement_OL, root, property)
+			for index < len(lines) {
+				item := strings.TrimSpace(lines[index])
+				if _, ok := orderedListStart(item); !ok {
+					break
+				}
+				li := builder.add(pbentities.RichTextElement_LI, list, nil)
+				builder.addInlineChildren(li, orderedListContent(item))
 				index++
 			}
 			continue
@@ -794,7 +824,10 @@ func markdownRichText(text string, atUserIDs []int64) (*pbentities.RichText, err
 	}
 	rich := &pbentities.RichText{
 		ElementIds: []string{root}, InnerText: goproto.String(text),
-		Elements: &pbentities.RichTextElements{Dictionary: builder.elements}, Version: goproto.Int32(1),
+		Elements: &pbentities.RichTextElements{
+			Dictionary: builder.elements, StyleRefs: builder.styleRefs, Styles: builder.styles,
+		},
+		Version: goproto.Int32(1),
 	}
 	for _, userID := range atUserIDs {
 		if userID <= 0 {
@@ -818,11 +851,18 @@ func markdownRichText(text string, atUserIDs []int64) (*pbentities.RichText, err
 }
 
 type richTextBuilder struct {
-	nextID   int
-	elements map[string]*pbentities.RichTextElement
+	nextID     int
+	elements   map[string]*pbentities.RichTextElement
+	emojiKeys  map[string]string
+	styles     []*pbentities.RichTextElements_RichTextStyle
+	styleRefs  map[string]*pbentities.RichTextElements_RichTextElementStyleRefs
+	styleIndex map[string]int32
 }
 
 func (b *richTextBuilder) add(tag pbentities.RichTextElement_Tag, parent string, property []byte) string {
+	if b.elements == nil {
+		b.elements = map[string]*pbentities.RichTextElement{}
+	}
 	b.nextID++
 	id := "md_" + strconv.Itoa(b.nextID)
 	if property == nil {
@@ -835,63 +875,160 @@ func (b *richTextBuilder) add(tag pbentities.RichTextElement_Tag, parent string,
 	return id
 }
 
+// wrap 用样式标签包住已有子元素，并保持父节点 child_ids 中只有一个位置。
+func (b *richTextBuilder) wrap(childID string, tag pbentities.RichTextElement_Tag, parent string) string {
+	wrapperID := b.add(tag, "", nil)
+	b.elements[wrapperID].ChildIds = []string{childID}
+	for index, id := range b.elements[parent].ChildIds {
+		if id == childID {
+			b.elements[parent].ChildIds[index] = wrapperID
+			break
+		}
+	}
+	return wrapperID
+}
+
+func (b *richTextBuilder) setStyle(elementID, name, value string) {
+	element := b.elements[elementID]
+	if element.Style[name] == value {
+		return
+	}
+	if element.Style == nil {
+		element.Style = map[string]string{}
+	}
+	element.Style[name] = value
+	if b.styleRefs == nil {
+		b.styleRefs = map[string]*pbentities.RichTextElements_RichTextElementStyleRefs{}
+	}
+	if b.styleIndex == nil {
+		b.styleIndex = map[string]int32{}
+	}
+	key := name + "\x00" + value
+	index, ok := b.styleIndex[key]
+	if !ok {
+		index = int32(len(b.styles))
+		b.styles = append(b.styles, &pbentities.RichTextElements_RichTextStyle{Name: goproto.String(name), Value: goproto.String(value)})
+		b.styleIndex[key] = index
+	}
+	refs := b.styleRefs[name]
+	if refs == nil {
+		refs = &pbentities.RichTextElements_RichTextElementStyleRefs{}
+		b.styleRefs[name] = refs
+	}
+	refs.StyleIds = append(refs.StyleIds, index)
+}
+
 func (b *richTextBuilder) addInlineChildren(parent, text string) {
 	for _, token := range inlineMarkdownTokens(text) {
-		if token.text == "" {
-			continue
-		}
-		if token.code {
-			property, _ := goproto.Marshal(&pbentities.RichTextElement_TextProperty{Content: goproto.String(token.text)})
-			element := b.add(pbentities.RichTextElement_CODE, parent, property)
-			b.elements[element].Style = map[string]string{"code": "true"}
-			continue
-		}
-		if token.link != "" {
-			property, _ := goproto.Marshal(&pbentities.RichTextElement_AnchorProperty{Href: goproto.String(token.link), Content: goproto.String(token.text)})
-			textID := b.add(pbentities.RichTextElement_TEXT, parent, property)
-			linkProperty, _ := goproto.Marshal(&pbentities.RichTextElement_AnchorProperty{Href: goproto.String(token.link)})
-			b.elements[textID].Tag = pbentities.RichTextElement_A.Enum()
-			b.elements[textID].Property = linkProperty
-			continue
-		}
-		tag := pbentities.RichTextElement_TEXT
-		if token.bold {
-			tag = pbentities.RichTextElement_B
-		} else if token.italic {
-			tag = pbentities.RichTextElement_I
-		}
+		b.addInlineToken(parent, token)
+	}
+}
+
+func (b *richTextBuilder) addInlineToken(parent string, token markdownToken) {
+	if token.text == "" {
+		return
+	}
+	if token.code {
 		property, _ := goproto.Marshal(&pbentities.RichTextElement_TextProperty{Content: goproto.String(token.text)})
-		element := b.add(tag, parent, property)
-		if token.bold && token.italic {
-			b.elements[element].Tag = pbentities.RichTextElement_B.Enum()
+		element := b.add(pbentities.RichTextElement_CODE, parent, property)
+		b.elements[element].Style = map[string]string{"code": "true"}
+		return
+	}
+	if token.link != "" {
+		linkProperty, _ := goproto.Marshal(&pbentities.RichTextElement_AnchorProperty{Href: goproto.String(token.link)})
+		b.add(pbentities.RichTextElement_A, parent, linkProperty)
+		return
+	}
+	for _, part := range splitMarkdownEmojiParts(token.text, b.emojiKeys) {
+		if part.emotionKey != "" {
+			property, _ := goproto.Marshal(&pbentities.RichTextElement_EmotionProperty{Key: goproto.String(part.emotionKey)})
+			b.add(pbentities.RichTextElement_EMOTION, parent, property)
+			continue
+		}
+		property, _ := goproto.Marshal(&pbentities.RichTextElement_TextProperty{Content: goproto.String(part.text)})
+		element := b.add(pbentities.RichTextElement_TEXT, parent, property)
+		if token.strikethrough {
+			b.setStyle(element, "-lark-textDecoration", "lineThrough")
+		}
+		if token.underline {
+			element = b.wrap(element, pbentities.RichTextElement_U, parent)
+		}
+		if token.italic {
+			element = b.wrap(element, pbentities.RichTextElement_I, parent)
+		}
+		if token.bold {
+			element = b.wrap(element, pbentities.RichTextElement_B, parent)
 		}
 	}
 }
 
+type markdownEmojiPart struct {
+	text       string
+	emotionKey string
+}
+
+func splitMarkdownEmojiParts(text string, keys map[string]string) []markdownEmojiPart {
+	if len(keys) == 0 {
+		return []markdownEmojiPart{{text: text}}
+	}
+	parts := make([]markdownEmojiPart, 0, 1)
+	start := 0
+	for i := 0; i < len(text); {
+		if text[i] == '[' {
+			if end := strings.IndexByte(text[i:], ']'); end > 1 {
+				if key := keys[text[i+1:i+end]]; key != "" {
+					if i > start {
+						parts = append(parts, markdownEmojiPart{text: text[start:i]})
+					}
+					parts = append(parts, markdownEmojiPart{emotionKey: key})
+					i += end + 1
+					start = i
+					continue
+				}
+			}
+		}
+		i++
+	}
+	if start < len(text) || len(parts) == 0 {
+		parts = append(parts, markdownEmojiPart{text: text[start:]})
+	}
+	return parts
+}
+
 type markdownToken struct {
-	text   string
-	bold   bool
-	italic bool
-	code   bool
-	link   string
+	text          string
+	bold          bool
+	italic        bool
+	underline     bool
+	strikethrough bool
+	code          bool
+	link          string
 }
 
 // inlineMarkdownTokens 以确定性扫描替代完整 CommonMark 实现；未闭合的
-// 标记按普通文本保留，避免内容丢失或无限循环。
+// 标记按普通文本保留，避免内容丢失或无限循环。样式标记可递归组合。
 func inlineMarkdownTokens(text string) []markdownToken {
+	return scanInlineMarkdown(text, markdownToken{})
+}
+
+func scanInlineMarkdown(text string, base markdownToken) []markdownToken {
 	var tokens []markdownToken
 	for len(text) > 0 {
 		candidates := []struct {
 			marker string
+			close  string
 			kind   string
-		}{{"**", "bold"}, {"__", "bold"}, {"*", "italic"}, {"_", "italic"}, {"`", "code"}, {"[", "link"}}
+		}{
+			{"**", "**", "bold"}, {"__", "__", "bold"}, {"~~", "~~", "strike"},
+			{"<u>", "</u>", "underline"}, {"*", "*", "italic"}, {"_", "_", "italic"},
+			{"`", "`", "code"}, {"[", "](", "link"},
+		}
 		matched := false
 		for _, candidate := range candidates {
 			if !strings.HasPrefix(text, candidate.marker) {
 				continue
 			}
 			remainder := text[len(candidate.marker):]
-			closeMarker := candidate.marker
 			if candidate.kind == "link" {
 				end := strings.Index(remainder, "](")
 				if end < 0 {
@@ -901,34 +1038,140 @@ func inlineMarkdownTokens(text string) []markdownToken {
 				if close < 0 {
 					continue
 				}
-				tokens = append(tokens, markdownToken{text: remainder[:end], link: remainder[end+2 : end+2+close]})
+				token := base
+				token.text = remainder[:end]
+				token.link = remainder[end+2 : end+2+close]
+				tokens = append(tokens, token)
 				text = remainder[end+2+close+1:]
 				matched = true
 				break
 			}
-			end := strings.Index(remainder, closeMarker)
+			end := strings.Index(remainder, candidate.close)
 			if end <= 0 {
 				continue
 			}
-			token := markdownToken{text: remainder[:end]}
+			inner := remainder[:end]
+			token := base
+			token.text = inner
 			switch candidate.kind {
 			case "bold":
 				token.bold = true
 			case "italic":
 				token.italic = true
+			case "underline":
+				token.underline = true
+			case "strike":
+				token.strikethrough = true
 			case "code":
 				token.code = true
+				tokens = append(tokens, token)
+				text = remainder[end+len(candidate.close):]
+				matched = true
+				continue
 			}
-			tokens = append(tokens, token)
-			text = remainder[end+len(closeMarker):]
+			tokens = append(tokens, scanInlineMarkdown(inner, token)...)
+			text = remainder[end+len(candidate.close):]
 			matched = true
 			break
 		}
 		if matched {
 			continue
 		}
-		tokens = append(tokens, markdownToken{text: text[:1]})
-		text = text[1:]
+		if text[0] == '[' {
+			if end := strings.IndexByte(text, ']'); end > 0 {
+				token := base
+				token.text = text[:end+1]
+				tokens = append(tokens, token)
+				text = text[end+1:]
+				continue
+			}
+		}
+		_, size := utf8.DecodeRuneInString(text)
+		token := base
+		token.text = text[:size]
+		tokens = append(tokens, token)
+		text = text[size:]
 	}
 	return tokens
+}
+
+func orderedListStart(line string) (int, bool) {
+	line = strings.TrimSpace(line)
+	index := 0
+	for index < len(line) && line[index] >= '0' && line[index] <= '9' {
+		index++
+	}
+	if index == 0 || index+1 >= len(line) || line[index] != '.' && line[index] != ')' ||
+		line[index+1] != ' ' && line[index+1] != '\t' {
+		return 0, false
+	}
+	number, err := strconv.Atoi(line[:index])
+	if err != nil || number < 1 || number > 999999999 {
+		return 0, false
+	}
+	return number, true
+}
+
+func orderedListContent(line string) string {
+	line = strings.TrimSpace(line)
+	index := 0
+	for index < len(line) && line[index] >= '0' && line[index] <= '9' {
+		index++
+	}
+	if index+1 >= len(line) {
+		return line
+	}
+	return strings.TrimSpace(line[index+1:])
+}
+
+// HasMarkdownSyntax 判断草稿是否应走 POST 富文本发送。检测范围与本地
+// markdownRichText 支持的交集一致，避免把普通文本误升级为 POST。
+func HasMarkdownSyntax(text string) bool {
+	if strings.Contains(text, "```") || strings.Contains(text, "](") {
+		return true
+	}
+	for _, pair := range [][2]string{{"**", "**"}, {"__", "__"}, {"~~", "~~"}, {"<u>", "</u>"}, {"`", "`"}} {
+		if strings.Contains(text, pair[0]) && strings.Contains(text, pair[1]) {
+			return true
+		}
+	}
+	if hasItalicMarkdown(text) {
+		return true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "> ") || strings.HasPrefix(trimmed, "- ") ||
+			strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, "+ ") ||
+			strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") {
+			return true
+		}
+		if _, ok := orderedListStart(trimmed); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasItalicMarkdown(text string) bool {
+	for offset := 0; offset < len(text); {
+		index := strings.IndexByte(text[offset:], '*')
+		if index < 0 {
+			return false
+		}
+		index += offset
+		if index+1 >= len(text) || text[index+1] == '*' || text[index+1] == ' ' || text[index+1] == '\t' {
+			offset = index + 1
+			continue
+		}
+		close := strings.IndexByte(text[index+1:], '*')
+		if close < 0 {
+			return false
+		}
+		close += index + 1
+		if close > index+1 && text[close-1] != ' ' && text[close-1] != '\t' && text[close-1] != '*' {
+			return true
+		}
+		offset = close + 1
+	}
+	return false
 }

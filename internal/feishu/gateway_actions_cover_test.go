@@ -323,7 +323,7 @@ func TestUploadPostFiltersScopedCookies(t *testing.T) {
 // 代码/链接与未闭合标记都必须进入元素树，正文不丢失；空链接文本不产元素。
 func TestMarkdownRichTextBlockAndInlineSyntax(t *testing.T) {
 	text := "# 一级\n## 二级\n### 三级\n段落 **粗** *斜* `行内`\n- 项一\n* 项二\n> 引用\n```go\ncode line\n```\ntail [](https://skip.example) [文本](https://link.example) un**closed *斜体未闭 [没有链接"
-	rich, err := markdownRichText(text, nil)
+	rich, err := markdownRichText(text, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

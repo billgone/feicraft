@@ -25,7 +25,7 @@ var composerIcons = []struct {
 	{name: "文字格式", icon: IconComposeFont},
 	{name: "表情", icon: IconComposeEmoji},
 	{name: "提及", icon: IconComposeAt},
-	{name: "截图", icon: IconComposeShot, badge: true},
+	{name: "截图", icon: IconComposeScissors, badge: true},
 	{name: "更多功能", icon: IconComposePlus},
 	{name: "展开", icon: IconComposeExpand},
 }
@@ -40,7 +40,8 @@ func composerSendIconColor(p palette, draft string) ui.Color {
 	return p.Accent
 }
 
-// viewComposer 渲染 composer 输入条。
+// viewComposer 渲染 composer 输入条。iter-045：非空草稿默认展开格式栏，
+// Aa 可手动收起；空草稿恢复官方单行收起态。
 func (a *App) viewComposer(c *ui.Context, state nativeState) {
 	name := activeChatName(state)
 	placeholder := "选择会话开始聊天"
@@ -50,71 +51,59 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 	draft := state.draft
 	sendable := !state.busy && state.connected && state.hasChat && strings.TrimSpace(draft) != ""
 	replying := state.activeReply != nil
+	if strings.TrimSpace(draft) == "" {
+		a.composerFormatOpen = false
+		a.composerFormatTouched = false
+		a.composerFormatMoreOpen = false
+	} else if !a.composerFormatTouched {
+		a.composerFormatOpen = true
+	}
 	composerColumn := ui.Column(c).FillWidth().Shrink(0).PaddingRight(ComposerInset).PaddingLeft(ComposerInset).Label("composer区域").Key("composer-emoji-anchor")
+	var input ui.Element
 	ui.Column(c).FillWidth().Shrink(0).PaddingTop(ComposerInset).PaddingBottom(ComposerInset).Children(func() {
 		composerColumn.Children(func() {
 			if reply := state.activeReply; reply != nil {
 				a.viewReplyBar(c, reply)
 			}
-			ui.Row(c).Height(ComposerBaseHeight).FillWidth().Radius(RadiusComposer).
-				Border(ComposerBorderSize, tokenColor(ComposerBorderDark)).Background(pal(c).BgComposer).
-				PaddingX(10).Gap(4).AlignItems(ui.Center).Label("消息输入区").Shrink(0).Children(func() {
-				input := ui.TextInputBase(c, &draft).Bind(&a.composerInputRef).Label("消息输入框").Grow(1).FillHeight().Placeholder(placeholder).
+			inputContent := func() {
+				input = ui.TextInputBase(c, &draft).Bind(&a.composerInputRef).Label("消息输入框").Grow(1).FillHeight().Placeholder(placeholder).
 					TextColor(ui.Transparent) // 文本透明：由富文本显示层渲染（表情图+文本混排）
 				if replying && input.Shortcut(0, ui.KeyEscape) {
 					a.cancelReplyNow()
 				}
-				// 富文本显示层（iter-023）：把 draft 按 [xxx] 拆分显示文本+表情图，
-				// IgnoreInput(true) 不拦截输入（TextInputBase 编辑功能保留）。
-				// PaddingX 与行 PaddingX 对齐（真实输入文本从行内容区起）；显示层
-				// 内部垂直居中（vendor layoutInput 把单行输入文本在其盒内居中，
-				// editor_layout.go）——二者缺失会让光标/选区落在可见文本下一行
-				// 偏右（用户截图实证）。
 				ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
 					renderComposerInput(c, draft, composerComposeOf(input))
 				})
 				if input.Changed() {
 					_ = a.controller.SetDraft(draft)
+					if strings.TrimSpace(draft) == "" {
+						a.composerFormatOpen = false
+						a.composerFormatTouched = false
+						a.composerFormatMoreOpen = false
+					} else if !a.composerFormatTouched {
+						a.composerFormatOpen = true
+					}
 				}
 				if input.Submitted() {
 					a.sendNow()
 				}
-				for _, item := range composerIcons {
-					if item.badge {
-						composerIconBadgeButton(c, item.name, item.icon)
-						continue
+			}
+			ui.Column(c).FillWidth().Radius(RadiusComposer).
+				Border(ComposerBorderSize, tokenColor(ComposerBorderDark)).Background(pal(c).BgComposer).
+				Label("消息输入区").Shrink(0).Children(func() {
+				ui.Row(c).Height(ComposerBaseHeight - 2*ComposerBorderSize).FillWidth().PaddingX(10).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					inputContent()
+					if !a.composerFormatOpen {
+						a.viewComposerMainToolbar(c, state, sendable)
 					}
-					if item.name == "表情" {
-						// 表情按钮接线（iter-023）：点击弹出表情选择器面板。
-						emojiBtn := ui.ButtonBase(c).Size(28, 28).Label("表情").Radius(6).Center().Shrink(0)
-						// 官方表情面板锚定按钮本身（bc→tc，offset[-10,-16]），
-						// 不锚定含回复条/状态区的整个 composer 容器。
-						a.emojiAnchor = emojiBtn
-						// 常态透明，hover 才显示 HoverFill；误把 HoverFill 当 base
-						// 会让按钮永久涂灰（既有截图角标像素测试据此暴露）。
-						applyHoverBackground(c, emojiBtn, ui.Transparent, true)
-						emojiBtn.Children(func() { ui.Icon(c, item.icon).FontSize(18).TextColor(pal(c).TextSecondary) })
-						if emojiBtn.Clicked() {
-							a.emojiPanelOpen = !a.emojiPanelOpen
-							c.Invalidate()
-						}
-						continue
-					}
-					composerIconButton(c, item.name, item.icon)
+				})
+				if a.composerFormatOpen {
+					ui.Row(c).Height(ComposerFormatHeight).FillWidth().PaddingX(10).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+						a.viewComposerFormatToolbar(c, input, draft)
+						ui.Box(c).Grow(1)
+						a.viewComposerMainToolbar(c, state, sendable)
+					})
 				}
-				// 发送钮（iter-009 C-2）：无底描边箭头，触区 28×28；色变在
-				// 图标 TextColor 不在底色；Disabled(!sendable) 语义保留。
-				send := ui.ButtonBase(c).Size(28, 28).Label("发送").Center().Shrink(0).Disabled(!sendable)
-				applyHoverBackground(c, send, ui.Transparent, sendable)
-				send.Children(func() { ui.Icon(c, IconSend).FontSize(18).TextColor(composerSendIconColor(pal(c), state.draft)) })
-				if send.Clicked() {
-					a.sendNow()
-				}
-				// 发送钮右侧 `│+∨` 下拉组占位（iter-009 C-1）：1px 中性分隔
-				// （HoverLine）+ ∨ 置灰占位，不接线（禁用故点击不可能发生）。
-				ui.Box(c).Size(1, 16).Background(pal(c).HoverLine).Shrink(0)
-				drop := ui.ButtonBase(c).Size(24, 24).Label("发送下拉").Radius(6).Center().Shrink(0).Disabled(true).Opacity(0.45)
-				drop.Children(func() { ui.Icon(c, IconChevronDown).FontSize(14).TextColor(pal(c).TextSecondary) })
 			})
 		})
 		ui.Row(c).Height(actionStatusHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
@@ -123,6 +112,7 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			}
 		})
 	})
+	a.composerContentWidth = composerColumn.Bounds().W
 	// 表情选择器面板（iter-023）：点击表情按钮弹出官方表情网格。
 	a.viewEmojiPanel(c, state)
 }

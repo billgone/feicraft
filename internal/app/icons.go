@@ -130,10 +130,23 @@ var (
 	IconComposeEmoji  = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M9 9.8 v0.2"/><path d="M15 9.8 v0.2"/><path d="M8.5 14 a4.5 4.5 0 0 0 7 0"/>`)
 	IconComposeAt     = IconGroupAt
 	IconComposeShot   = iconSVG(`<path d="M4 8 V6 a2 2 0 0 1 2 -2 h2"/><path d="M16 4 h2 a2 2 0 0 1 2 2 v2"/><path d="M20 16 v2 a2 2 0 0 1 -2 2 h-2"/><path d="M8 20 H6 a2 2 0 0 1 -2 -2 v-2"/><circle cx="12" cy="12" r="2.5"/>`)
+	// IconComposeScissors 对应当前官方输入框的剪刀图标（自绘近似）。
+	IconComposeScissors = iconSVG(`<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M8.2 8.5 L20 19"/><path d="M8.2 15.5 L20 5"/>`)
 	IconComposePlus   = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M12 8 v8"/><path d="M8 12 h8"/>`)
 	IconComposeExpand = iconSVG(`<path d="M14 4 h6 v6"/><path d="M20 4 l-6.5 6.5"/><path d="M10 20 H4 v-6"/><path d="M4 20 l6.5 -6.5"/>`)
 	IconSend          = iconSVG(`<path d="M20 4 L3.5 11 l6.7 2.3 L12.5 20 z"/><path d="M20 4 l-9.8 9.3"/>`)
 	IconChevronDown   = iconSVG(`<path d="M6.5 9.5 L12 15 l5.5 -5.5"/>`)
+
+	// 输入框格式工具条九项动作（iter-045，24px 网格自绘）。
+	IconFormatBold      = iconSVG(`<path d="M7 4 h6 a4 4 0 0 1 0 8 H7 z"/><path d="M7 12 h7 a4 4 0 0 1 0 8 H7 z"/>`)
+	IconFormatStrike    = iconSVG(`<path d="M8 19 L11 5 h3 a3.5 3.5 0 0 1 0 7 H9"/><path d="M5 12 h14"/>`)
+	IconFormatItalic    = iconSVG(`<path d="M10 5 h7"/><path d="M7 19 h7"/><path d="M14 5 l-4 14"/>`)
+	IconFormatUnderline = iconSVG(`<path d="M7 5 v6 a5 5 0 0 0 10 0 V5"/><path d="M5 20 h14"/>`)
+	IconFormatOrdered   = iconSVG(`<path d="M10 6 h11"/><path d="M10 12 h11"/><path d="M10 18 h11"/><path d="M3 5 h2 v5"/><path d="M3 10 h3"/><path d="M3 14 c0 -1.5 3 -1.5 3 0 c0 1 -3 1.5 -3 3 h3"/>`)
+	IconFormatBullet    = iconSVG(`<circle cx="4.5" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor" stroke="none"/><path d="M9 6 h11"/><path d="M9 12 h11"/><path d="M9 18 h11"/>`)
+	IconFormatQuote     = iconSVG(`<path d="M5 11 h4 v7 H4 v-6 a7 7 0 0 1 6 -6.8"/><path d="M15 11 h4 v7 h-5 v-6 a7 7 0 0 1 6 -6.8"/>`)
+	IconFormatLink      = iconSVG(`<path d="M10 14 l4 -4"/><path d="M8.5 15.5 l-1 1 a3.5 3.5 0 0 1 -5 -5 l3 -3 a3.5 3.5 0 0 1 5 0"/><path d="M15.5 8.5 l1 -1 a3.5 3.5 0 0 1 5 5 l-3 3 a3.5 3.5 0 0 1 -5 0"/>`)
+	IconFormatCodeBlock = iconSVG(`<path d="M9 4 H6 v16 h3"/><path d="M15 4 h3 v16 h-3"/><path d="M10 9 l-2 3 2 3"/><path d="M14 9 l2 3 -2 3"/>`)
 	// IconBadgeChevron 角标专用贴角小箭头（iter-009 C-3 截图右下角标）：
 	// 普通下拉箭头（IconChevronDown）墨迹居中，Absolute 右下锚定后视觉仍
 	// 偏上左；此件墨迹贴近视口右下，供角标右下角区定位。24px 网格 1.8 描
@@ -234,6 +247,16 @@ func allIcons() map[string]*ui.SVG {
 		"compose.emoji":        IconComposeEmoji,
 		"compose.at":           IconComposeAt,
 		"compose.shot":         IconComposeShot,
+		"compose.scissors":     IconComposeScissors,
+		"compose.format.bold":      IconFormatBold,
+		"compose.format.strike":    IconFormatStrike,
+		"compose.format.italic":    IconFormatItalic,
+		"compose.format.underline": IconFormatUnderline,
+		"compose.format.ordered":   IconFormatOrdered,
+		"compose.format.bullet":    IconFormatBullet,
+		"compose.format.quote":     IconFormatQuote,
+		"compose.format.link":      IconFormatLink,
+		"compose.format.codeblock": IconFormatCodeBlock,
 		"compose.plus":         IconComposePlus,
 		"compose.expand":       IconComposeExpand,
 		"compose.send":         IconSend,

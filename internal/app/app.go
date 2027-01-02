@@ -130,6 +130,13 @@ type App struct {
 	emojiAnchor    ui.Element
 	emojiList      ui.ListState
 
+	// composerFormatOpen/Touched 控制输入框格式工具栏（iter-045，仅视图线程）。
+	// 非空草稿默认展开；用户 Aa 手动切换后保持到草稿清空。
+	composerFormatOpen     bool
+	composerFormatTouched  bool
+	composerFormatMoreOpen bool
+	composerContentWidth   float32
+
 	// iter-025：主/详情页输入框焦点句柄，由动作线程请求聚焦。
 	composerInputRef   ui.Handle
 	threadInputRef     ui.Handle

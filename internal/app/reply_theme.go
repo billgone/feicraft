@@ -4,9 +4,10 @@ import "github.com/egoist/mygo/ui"
 
 // iter-025 官方截图/CSS 实测令牌：回复 composer、引用头、回复入口与详情页。
 const (
-	ComposerBaseHeight  = float32(46)
-	ComposerReplyHeight = float32(82)
-	ComposerBorderSize  = float32(1)
+	ComposerBaseHeight   = float32(46)
+	ComposerFormatHeight = float32(36)
+	ComposerReplyHeight  = float32(82)
+	ComposerBorderSize   = float32(1)
 
 	ReplyBarHeight            = float32(26)
 	ReplyBarTopPadding        = float32(10)
