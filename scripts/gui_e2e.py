@@ -35,6 +35,10 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
+# -I 隔离模式不把脚本目录加入 sys.path（iter-040 spike 实测），与仓库其它
+# 脚本同一约定（见 installers.py）：先显式插入脚本目录再导入兄弟模块。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import utf8_stdio
 
 LABEL_ENV_MISSING = "ENV_MISSING"

@@ -405,6 +405,20 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(code_got, code)
                 self.assertEqual(json.loads(out)["label"], label)
 
+    def test_cli_imports_resolve_under_isolated_mode(self):
+        """驱动脚本以 `python -I -X utf8 scripts/gui_e2e.py` 绝对路径调用（iter-040
+        spike 实测：-I 不把脚本目录加进 sys.path，兄弟模块 import 会炸）。
+        import 失败表现为 exit 1 + traceback；import 成功时 argparse 因缺
+        子命令报 usage 并 exit 2。"""
+        gui = Path(gui_e2e.__file__).resolve()
+        proc = subprocess.run(
+            [sys.executable, "-I", "-X", "utf8", str(gui)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        self.assertNotIn("Traceback", proc.stderr, f"隔离模式导入失败：{proc.stderr[:400]}")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("usage:", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
