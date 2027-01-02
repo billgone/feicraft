@@ -199,6 +199,29 @@ func forwardChatOptions(chats []uimodel.ChatEntry, contacts []forwardContact, qu
 	return options
 }
 
+// mergeForwardRecentOptions 形成官方“最近对话”：最近转发目标优先，随后
+// 补入本地 feed 最近会话（等价最近访问），按 id 去重。HTTP 最近访问命令
+// 可能只返回少量缓存目标，不能因此让弹窗空白。
+func mergeForwardRecentOptions(remote []forwardOption, chats []uimodel.ChatEntry) []forwardOption {
+	out := make([]forwardOption, 0, len(remote)+len(chats))
+	seen := make(map[string]bool, len(remote)+len(chats))
+	for _, option := range remote {
+		if option.id == "" || seen[option.id] {
+			continue
+		}
+		seen[option.id] = true
+		out = append(out, option)
+	}
+	for _, chat := range chats {
+		if chat.ID == "" || seen[chat.ID] {
+			continue
+		}
+		seen[chat.ID] = true
+		out = append(out, forwardOption{kind: forwardOptionChat, id: chat.ID, name: chat.Name, memberCount: chat.MemberCount, bot: chat.Bot})
+	}
+	return out
+}
+
 func (a *App) initForwardDialog() {
 	if a.messageActions.forwardDialog == nil {
 		a.messageActions.forwardDialog = &forwardDialogState{selected: map[string]bool{}}
@@ -563,8 +586,8 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 			options := forwardChatOptions(state.chats, dialog.contacts, dialog.query)
 			if strings.TrimSpace(dialog.query) != "" {
 				options = dialog.remoteOptions
-			} else if len(dialog.recentOptions) > 0 {
-				options = dialog.recentOptions
+			} else {
+				options = mergeForwardRecentOptions(dialog.recentOptions, state.chats)
 			}
 			if dialog.recentLoading {
 				ui.Text(c, "最近对话加载中…").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)

@@ -224,7 +224,16 @@ func TestForwardDialogUsesOfficialRecentTargets(t *testing.T) {
 	if !tester.HasText("转发目标 最近转发群") {
 		t.Fatalf("最近转发目标未合并: %v", tester.Texts())
 	}
-	if tester.HasText("转发目标 甲会话") {
-		t.Fatal("有官方最近目标时不应回退本地会话列表")
+	if !tester.HasText("转发目标 甲会话") {
+		t.Fatal("最近转发应与本地最近会话合并，不能只显示少量远端目标")
+	}
+}
+
+func TestMergeForwardRecentOptionsDeduplicates(t *testing.T) {
+	remote := []forwardOption{{kind: forwardOptionChat, id: "oc_a", name: "远端甲"}, {kind: forwardOptionContact, id: "ou_b", name: "联系人乙"}}
+	chats := []uimodel.ChatEntry{{ID: "oc_a", Name: "本地甲"}, {ID: "oc_c", Name: "本地丙"}}
+	got := mergeForwardRecentOptions(remote, chats)
+	if len(got) != 3 || got[0].id != "oc_a" || got[1].id != "ou_b" || got[2].id != "oc_c" {
+		t.Fatalf("最近对话合并去重 = %+v", got)
 	}
 }
