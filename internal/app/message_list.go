@@ -219,6 +219,9 @@ type messageListState struct {
 	threadPlain bool
 	app         *App
 	selected    int
+	// contextPartSeq 为每条消息在当前帧内的右键注册部分分配稳定序号，
+	// 避免正文段落与气泡容器同时继承同一全局 open 状态而弹出两组菜单。
+	contextPartSeq int
 
 	// profileResolver/ensureProfile/startP2PChat 是资料卡数据与动作钩子，
 	// 由 viewChatDetail 每帧从控制器/集成层注入；测试注入假实现
@@ -483,6 +486,7 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	s.cardAnchorSet = false
 	// 选择工具条追踪快照在本 pass 列表构建后刷新（见 beginSelectionTrack）。
 	_ = c
+	s.contextPartSeq = 0
 	s.rebuildQuoteSummaries(messages)
 	if s.Media != nil {
 		s.Media.mu.Lock()

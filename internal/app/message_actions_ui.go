@@ -64,6 +64,7 @@ type messageActionsUIState struct {
 	menuSource       messageMenuSource
 	menuMessageID    string
 	menuChatID       string
+	menuPart         string
 	confirm          *messageConfirmState
 	menuPending      map[string]bool
 	menuDone         map[string]chan messageMenuActionResult

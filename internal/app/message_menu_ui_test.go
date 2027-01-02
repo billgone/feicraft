@@ -46,6 +46,15 @@ func TestMessageMenuContextMenuAddsPrimaryActionsAndSuppressesHover(t *testing.T
 		"表情回复", "回复", "转发", "创建话题", "多选", "标记", "Pin", "置顶消息",
 		"复制消息链接", "翻译", "删除", "添加任务", "导出到文档", "快捷应用",
 	)
+	menuCount := 0
+	for _, info := range tester.AccessAll() {
+		if info.Role == ui.RoleMenu {
+			menuCount++
+		}
+	}
+	if menuCount != 1 {
+		t.Fatalf("一次右键只能生成一组上下文菜单，实际 %d 组: %v", menuCount, tester.Texts())
+	}
 	if tester.HasText("消息操作") {
 		t.Fatalf("右键菜单打开时 Hover 工具条应抑制: %v", tester.Texts())
 	}

@@ -21,6 +21,7 @@ func (a *App) closeMessageMenus() {
 	a.messageActions.menuOpen = false
 	a.messageActions.menuMessageID = ""
 	a.messageActions.menuChatID = ""
+	a.messageActions.menuPart = ""
 }
 
 func (a *App) openMessageMenu(source messageMenuSource, message coremodel.Message) {
@@ -55,14 +56,32 @@ func (s *messageListState) messageContextMenu(c *ui.Context, target ui.Element, 
 	if s.app.messageActions.messageMultiSelect && s.app.messageActions.messageSelectChat == s.chatID {
 		return
 	}
-	open := s.app.messageActions.menuOpen && s.app.messageActions.menuSource == messageMenuSourceContext && s.app.messageActions.menuMessageID == message.ID
+	s.contextPartSeq++
+	part := fmt.Sprintf("%s:%d", message.ID, s.contextPartSeq)
+	open := s.app.messageActions.menuOpen && s.app.messageActions.menuSource == messageMenuSourceContext &&
+		s.app.messageActions.menuMessageID == message.ID && s.app.messageActions.menuPart == part
 	menu := ui.ContextMenuBase(c, target, &open)
 	state := nativeState{}
 	if s.app.controller != nil {
 		state = s.app.nativeState()
 	}
 	s.app.buildMessageMenuPopup(c, menu, messageMenuSourceContext, message, state)
-	s.app.bindMessageMenu(messageMenuSourceContext, message, &open)
+	s.app.bindMessageContextMenu(message, part, &open)
+}
+
+func (a *App) bindMessageContextMenu(message coremodel.Message, part string, open *bool) {
+	if *open {
+		a.messageActions.menuOpen = true
+		a.messageActions.menuSource = messageMenuSourceContext
+		a.messageActions.menuMessageID = message.ID
+		a.messageActions.menuChatID = message.ChatID
+		a.messageActions.menuPart = part
+		return
+	}
+	if a.messageActions.menuOpen && a.messageActions.menuSource == messageMenuSourceContext &&
+		a.messageActions.menuMessageID == message.ID && a.messageActions.menuPart == part {
+		a.closeMessageMenus()
+	}
 }
 
 func (s *messageListState) messageParagraph(c *ui.Context, paragraph ui.Element, message coremodel.Message) ui.Element {
