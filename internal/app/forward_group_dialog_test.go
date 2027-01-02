@@ -19,11 +19,22 @@ import (
 // forwardGroupContactsService 是组织内联系人最小假服务。
 type forwardGroupContactsService struct {
 	contactsPaneService
-	people []contacts.Person
+	people          []contacts.Person
+	contactsCalls   int
+	departmentCalls int
 }
 
 func (s *forwardGroupContactsService) Contacts(context.Context, contacts.ContactsPageRequest) (contacts.ContactsPage, error) {
+	s.contactsCalls++
 	return contacts.ContactsPage{People: s.people}, nil
+}
+
+func (s *forwardGroupContactsService) VisibleDepartment(_ context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+	s.departmentCalls++
+	if request.DepartmentID != "0" {
+		return contacts.DepartmentPage{}, errors.New("unexpected department")
+	}
+	return contacts.DepartmentPage{Department: &contacts.Department{ID: "0", Name: "公司"}, People: s.people}, nil
 }
 
 // newForwardGroupApp 组装带联系人窗格的转发弹窗测试环境。
@@ -320,3 +331,28 @@ var (
 	_ = uimodel.State{}
 	_ = time.Now
 )
+
+// TestForwardPickContactsUsesVisibleDepartment 钉住真机缺陷：cmd 37 在真实
+// 网关返回 command:37 not found；转发联系人必须走已仲裁的可见部门命令
+// 1104013，而不是再次调用失效的 Contacts。
+func TestForwardPickContactsUsesVisibleDepartment(t *testing.T) {
+	service := &forwardGroupContactsService{people: []contacts.Person{{ID: "ou_a", Name: "陈斌"}}}
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{contacts: pane}
+	people, err := a.forwardPickContacts(context.Background(), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(people) != 1 || people[0].ID != "ou_a" {
+		t.Fatalf("部门联系人 = %+v", people)
+	}
+	if service.contactsCalls != 0 {
+		t.Fatalf("不得调用真实网关拒绝的 cmd 37，实际 %d 次", service.contactsCalls)
+	}
+	if service.departmentCalls != 1 {
+		t.Fatalf("应调用可见部门命令一次，实际 %d 次", service.departmentCalls)
+	}
+}
