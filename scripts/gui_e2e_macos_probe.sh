@@ -15,30 +15,39 @@ diag=${2:-/dev/null}
 err_cap=$(mktemp)
 cg_out=$(osascript -l JavaScript -e '
 ObjC.import("CoreGraphics");
-var out = [];
+var log = [];
+var result = "";
 try {
-  var arr = ObjC.deepUnwrap($.CFBridgingRelease($.CGWindowListCopyWindowInfo(1, 0))) || [];
+  var rel = $.CFBridgingRelease($.CGWindowListCopyWindowInfo(1, 0));
+  log.push("bridged");
+  var n = rel.count;
+  log.push("count=" + n);
+  var arr = ObjC.deepUnwrap(rel) || [];
+  log.push("unwrapped=" + arr.length);
   for (var i = 0; i < arr.length; i++) {
     var w = arr[i];
     var b = w.kCGWindowBounds;
     if (w.kCGWindowOwnerPID == '"$pid"' && w.kCGWindowLayer == 0 && b && b.Width > 0 && b.Height > 0) {
-      out.push("READY " + b.X + "," + b.Y + "," + b.Width + "," + b.Height);
+      result = "READY " + b.X + "," + b.Y + "," + b.Width + "," + b.Height;
+      break;
     }
   }
-  if (out.length === 0) {
+  if (!result) {
     var sample = [];
     for (var j = 0; j < Math.min(3, arr.length); j++) {
       sample.push(JSON.stringify({
         pid: arr[j].kCGWindowOwnerPID, layer: arr[j].kCGWindowLayer,
-        bounds: arr[j].kCGWindowBounds, name: arr[j].kCGWindowName || ""
+        bounds: arr[j].kCGWindowBounds
       }));
     }
-    out.push("DIAG cg_list_len=" + arr.length + " " + sample.join(" | "));
+    log.push("sample " + sample.join(" | "));
+    result = "DIAG " + log.join(" ");
   }
 } catch (e) {
-  out.push("DIAG cg_exception " + e.message);
+  log.push("exception " + e.message);
+  result = "DIAG " + log.join(" ");
 }
-out.join("\n");
+result;
 ' 2>"$err_cap")
 cg_rc=$?
 {
@@ -48,9 +57,12 @@ cg_rc=$?
 } >> "$diag" 2>/dev/null || true
 
 if [ "$cg_rc" -ne 0 ]; then
-  echo "CGWindowList 探针失败 rc=$cg_rc：$(cat "$err_cap")" >&2
-  rm -f "$err_cap"
-  exit 1  # gui_e2e → ENV_MISSING 快速红灯
+  {
+    echo "--- CGWindowList 基础设施失败 rc=${cg_rc}（三/四轮：osascript 可能 SIGSEGV），转 System Events 兜底"
+  } >> "$diag" 2>/dev/null || true
+  cg_failed=true
+else
+  cg_failed=false
 fi
 rm -f "$err_cap"
 
@@ -81,6 +93,12 @@ ready=$(printf '%s\n' "$se_out" | grep '^READY ' | head -n 1)
 if [ -n "$ready" ]; then
   echo "$ready"
   exit 0
+fi
+
+# 两条路径的基础设施都失败（区别于"窗口没出现"）→ 快速 ENV_MISSING 红灯。
+if [ "$cg_failed" = true ] && [ "$se_rc" -ne 0 ]; then
+  echo "CGWindowList(rc=${cg_rc}) 与 System Events(rc=${se_rc}) 均基础设施失败" >&2
+  exit 1
 fi
 
 if ! kill -0 "$pid" 2>/dev/null; then

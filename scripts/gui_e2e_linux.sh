@@ -36,7 +36,7 @@ die_env() {
 export DISPLAY="${DISPLAY:-:99}"
 
 # 1. 整屏基线截图（窗口未出现；守卫阶段按窗口矩形差分）。
-if ! import -window root "$work_dir/baseline.png" 2>"$work_dir/import-baseline.err"; then
+if ! import -window root "png24:$work_dir/baseline.png" 2>"$work_dir/import-baseline.err"; then
   die_env baseline "import 截图失败：$(tail -n 2 "$work_dir/import-baseline.err" | tr '\n' ' ')"
 fi
 
@@ -76,7 +76,7 @@ print(f"{x},{y},{w},{h}")
 ') || die_env clamp "窗口矩形 $rect 与屏幕 ${width}x${height} 无交集"
 
 # 5. 断言时刻整屏截图 + 窗口矩形差分守卫。
-if ! import -window root "$work_dir/after.png" 2>"$work_dir/import-after.err"; then
+if ! import -window root "png24:$work_dir/after.png" 2>"$work_dir/import-after.err"; then
   die_env after "import 截图失败：$(tail -n 2 "$work_dir/import-after.err" | tr '\n' ' ')"
 fi
 set +e
