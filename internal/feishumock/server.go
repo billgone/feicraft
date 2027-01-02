@@ -205,6 +205,7 @@ func (s *Server) Start() error {
 
 // Close 停止服务并释放监听；record 模式落盘 manifest。
 func (s *Server) Close() error {
+	cloudDocServers.Delete(s)
 	s.mu.Lock()
 	if !s.started {
 		s.mu.Unlock()
@@ -320,6 +321,7 @@ func (s *Server) Journal() []JournalEntry { return s.journ.snapshot() }
 
 // Reset 场景复位（保留 CA 与端口，不清空 journal 外的通信记录配置）。
 func (s *Server) Reset() {
+	cloudDocServers.Delete(s)
 	s.state.reset()
 	s.journ.reset()
 }

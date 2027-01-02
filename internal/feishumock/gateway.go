@@ -59,6 +59,13 @@ func (s *Server) handleGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handler, ok := gatewayCommands[packet.Command]
+	// 40102 同时被旧联系人 V2 搜索与 iter-048 云文档使用。联系人面会在
+	// installContactCommands 中覆盖注册表，因此云文档请求在分派时显式优先，
+	// 旧 SMART_SEARCH 请求仍保留原有处理器语义。
+	if packet.Command == cmdSearchCloudDocs && !isLegacyUniversalSearchV2Request(packet.Payload) {
+		handler = (*Server).cmdSearchCloudDocs
+		ok = true
+	}
 	if !ok && hook == nil {
 		s.journ.add(JournalEntry{Kind: KindHTTP, Dir: "in", Host: requestHost(r), Path: r.URL.Path,
 			Command: fmt.Sprint(packet.Command), Unmatched: "未注册命令"})
@@ -162,6 +169,7 @@ const (
 	cmdGetTempPreviewByBatch int32 = 1329
 	cmdRecentTransmitTargets int32 = 900009
 	cmdRecentVisitTargets    int32 = 900037
+	cmdSearchCloudDocs       int32 = 40102
 )
 
 // gatewayCommands 是网关命令注册表（M3b IM 核心；联系人/日历由 M3c 扩展）。
@@ -198,6 +206,7 @@ var gatewayCommands = map[int32]commandHandler{
 	cmdTranslateMessagesV3:         (*Server).cmdTranslateMessagesV3,
 	cmdRemoveMessagesUser:          (*Server).cmdRemoveMessagesFromUser,
 	cmdDeriveMessagesToDoc:         (*Server).cmdDeriveMessagesToDoc,
+	cmdSearchCloudDocs:             (*Server).cmdSearchCloudDocs,
 }
 
 // requireChat 校验会话存在；缺失按显式错误返回（禁静默兜底）。

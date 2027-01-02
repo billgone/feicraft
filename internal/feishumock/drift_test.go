@@ -257,6 +257,22 @@ func TestGatewayCommandsMatchProduction(t *testing.T) {
 	}
 }
 
+// TestCloudDocGatewayCommandRegisteredOnBothSides 钉住 iter-048：云文档协议
+// 必须使用 40102，且生产调用点与 Mock 注册表双向都存在该命令。
+func TestCloudDocGatewayCommandRegisteredOnBothSides(t *testing.T) {
+	const command int32 = 40102
+	used := productionGatewayCommands(t)
+	if len(used[command]) == 0 {
+		t.Fatalf("生产客户端未调用云文档命令 %d", command)
+	}
+	if _, err := New(Options{Name: "drift-cloud-doc"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := gatewayCommands[command]; !ok {
+		t.Fatalf("Mock 未注册云文档命令 %d", command)
+	}
+}
+
 func joinLines(items []string) string {
 	out := ""
 	for _, item := range items {

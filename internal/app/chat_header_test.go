@@ -32,7 +32,10 @@ func TestChatHeaderRendersTitleMemberCountAndTabs(t *testing.T) {
 	if _, ok := tester.Access("消息"); !ok {
 		t.Fatal("模块 tabs 缺少激活的\"消息\"")
 	}
-	for _, name := range []string{"文件", "云文档", "＋", "会话搜索", "音视频通话", "添加成员", "会话日历"} {
+	if info, ok := tester.Access("云文档"); !ok || info.Disabled {
+		t.Fatalf("云文档页签应可点击: ok=%v info=%+v", ok, info)
+	}
+	for _, name := range []string{"文件", "＋", "会话搜索", "音视频通话", "添加成员", "会话日历"} {
 		if info, ok := tester.Access(name); !ok || !info.Disabled {
 			t.Fatalf("占位模块 %q 应置灰不可点: ok=%v info=%+v", name, ok, info)
 		}

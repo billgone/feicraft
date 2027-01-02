@@ -108,8 +108,7 @@ func TestGroupPanelHeaderFidelityE2E(t *testing.T) {
 
 // TestHeaderTabsOfficialSkeletonE2E 验证 #10（AC-10）：详情页签 = 消息
 // （蓝胶囊激活）/文件（黄小图标）/云文档（蓝小图标）/＋，旧任务/群公告/
-// Pin 不再出现；文件/云文档/＋置灰占位——点击不可能发生故不跳转不弹层；
-// 彩色小图标入库（tab.file/tab.cloud）。
+// Pin 不再出现；云文档可点，文件/＋置灰占位；彩色小图标入库（tab.file/tab.cloud）。
 func TestHeaderTabsOfficialSkeletonE2E(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
@@ -132,11 +131,14 @@ func TestHeaderTabsOfficialSkeletonE2E(t *testing.T) {
 		}
 		lastX = info.Bounds.X
 	}
-	// 激活态：消息胶囊可用；文件/云文档/＋置灰不可点（骨架不跳转）。
+	// 激活态：消息胶囊可用；云文档可点，文件/＋置灰不可点。
 	if info, ok := tester.Access("消息"); !ok || info.Disabled {
 		t.Fatalf("页签\"消息\"应激活可点: ok=%v info=%+v", ok, info)
 	}
-	for _, name := range []string{"文件", "云文档", "＋"} {
+	if info, ok := tester.Access("云文档"); !ok || info.Disabled {
+		t.Fatalf("页签\"云文档\"应可点: ok=%v info=%+v", ok, info)
+	}
+	for _, name := range []string{"文件", "＋"} {
 		if info, ok := tester.Access(name); !ok || !info.Disabled {
 			t.Fatalf("页签占位 %q 应置灰不可点（点击不跳转/不弹层）: ok=%v info=%+v", name, ok, info)
 		}

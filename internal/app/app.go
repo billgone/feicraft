@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/billgone/feicraft/internal/clouddocs"
 	"github.com/billgone/feicraft/internal/tray"
 	uimodel "github.com/billgone/feicraft/internal/ui/model"
 
@@ -101,6 +102,14 @@ type App struct {
 
 	// headerMoreOpen 是详情头部"更多"菜单的展开状态（仅视图线程读写）。
 	headerMoreOpen bool
+
+	// iter-048：会话内云文档服务与 UI 状态。异步结果通过 cloudDocsMu 保护，
+	// 页签/查询按会话隔离；cloudDocsJump 可在测试中替换消息定位边界。
+	cloudDocsMu       sync.Mutex
+	cloudDocsService  CloudDocsService
+	cloudDocs         cloudDocsUIState
+	cloudDocsDebounce time.Duration
+	cloudDocsJump     func(clouddocs.CloudDoc)
 
 	// iter-017：会话分组面板内存态（仅视图线程读写，重启复位为收起+消息，
 	// 官方是否持久化未实证）。groupPanelOpen 面板展开态；groupFilter 当前
@@ -213,7 +222,7 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	}
 	a := &App{
 		config: normalized, controller: controller, runtime: defaultNativeRuntimeHooks(), zoom: 1, now: time.Now,
-		navWidth: NavWidth, chatColumnWidth: ChatListWidth,
+		navWidth: NavWidth, chatColumnWidth: ChatListWidth, cloudDocsDebounce: cloudDocsSearchDebounce,
 	}
 	a.avatars = newAvatarLoader(newHTTPSAvatarDownloader(http.DefaultClient))
 	a.login = controller.Login

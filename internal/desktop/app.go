@@ -234,6 +234,7 @@ func New(opts Options) (*App, error) {
 		return chatID, nil
 	})
 	shell.SetContactsService(contactService)
+	shell.SetCloudDocsService(&desktopCloudDocsGateway{inner: gateway})
 	if err := shell.SetCalendarService(&desktopCalendarGateway{inner: gateway}); err != nil {
 		_ = controller.Close()
 		if ownsStore {

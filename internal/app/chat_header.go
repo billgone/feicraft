@@ -11,8 +11,8 @@ import (
 
 // iter-006 T5：会话详情头部（需求 R5）。
 // 标题行：头像 32 + 标题 16 半粗 + 成员数 + 徽标 + 右侧工具图标；模块
-// tabs 行：iter-009 #10 起为官方静态默认集合（消息激活蓝胶囊 / 文件 /
-// 云文档 彩色小图标 / ＋），置灰占位不跳转，动态 ChatTab 与内容区非目标。
+// tabs 行：iter-009 #10 起为官方静态默认集合（消息 / 文件 / 云文档 / ＋）；
+// iter-048 将云文档接为可用页签，文件与＋仍为禁用占位，动态 ChatTab 管理非目标。
 // 工具区：iter-009 N-1 起补齐 5 枚（搜索/音视频/添加成员/日历·当天日期/
 // 更多），除"更多"外置灰占位；"更多"菜单 iter-020 M2 起按 REA 取证结构化
 // 复刻（用户裁决取代 iter-009 N-3 的空清单裁决）：锚定"更多"按钮下方右
@@ -34,7 +34,7 @@ type headerTab struct {
 }
 
 // headerTabs 官方静态默认集合与顺序（消息/文件/云文档/＋，spec §6）：
-// 仅"消息"激活蓝胶囊；文件/云文档/＋ 置灰占位——点击不跳转、＋不弹层。
+// 消息与云文档可切换；文件/＋ 仍为禁用占位。
 var headerTabs = []headerTab{
 	{name: "消息"},
 	{name: "文件", icon: IconTabFile, color: func(p palette) ui.Color { return p.TabFile }},
@@ -111,8 +111,17 @@ func chatHeaderDataFromEntry(entry uimodel.ChatEntry) chatHeaderData {
 	}
 }
 
-// viewChatHeader 渲染详情头部。
-func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
+// viewChatHeader 渲染详情头部；可选 activeChatID 供独立 UI 测试注入。
+func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData, activeChatID ...string) {
+	chatID := ""
+	if len(activeChatID) > 0 {
+		chatID = activeChatID[0]
+	} else if a.controller != nil {
+		if state := a.nativeState(); state.hasChat {
+			chatID = state.activeChatID
+		}
+	}
+	docsActive := a.cloudDocsTabActive(chatID)
 	ui.Column(c).FillWidth().Shrink(0).Gap(0).Padding(8, 12, 0, 12).Children(func() {
 		var more ui.Element
 		moreBuilt := false
@@ -132,9 +141,14 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 			// iter-044：存在 Pin 时显示官方顶部入口，点击打开右侧 Pin 面板。
 			if a.controller != nil {
 				if state := a.nativeState(); len(chatPinnedMessages(state, state.activeChatID)) > 0 {
-					pin := ui.ButtonBase(c).Size(28, 28).Label("Pin 消息").Tooltip("全部置顶").Radius(6).Center().Shrink(0)
+					pin := ui.ButtonBase(c).Height(28).PaddingX(8).Label("Pin 消息").Tooltip("全部置顶").Radius(6).Center().Shrink(0)
 					applyHoverBackground(c, pin, ui.Transparent, true)
-					pin.Children(func() { ui.Icon(c, IconMenuPin).FontSize(18).TextColor(pal(c).TextSecondary) })
+					pin.Children(func() {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, IconMenuPinFilled).FontSize(14).TextColor(pal(c).TextSecondary)
+							ui.Text(c, "Pin").FontSize(12).TextColor(pal(c).TextPrimary)
+						})
+					})
 					if pin.Clicked() {
 						a.openPinPanelNow(state.activeChatID)
 					}
@@ -154,15 +168,43 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 				a.invalidateWindow()
 			}
 		})
-		// 模块 tabs 行（iter-009 #10 官方静态骨架，AC-10）：消息蓝胶囊激活；
-		// 文件/云文档彩色小图标 + 文字、＋占位，均置灰不可点（不跳转/不弹层）。
+		// 模块 tabs 行：消息/云文档切换，文件与＋维持禁用占位。
 		ui.Row(c).Height(32).Gap(4).AlignItems(ui.Center).Children(func() {
 			for _, tab := range headerTabs {
 				tab := tab
-				if tab.name == "消息" {
-					ui.Box(c).Height(24).Radius(8).Background(pal(c).BgSelected).PaddingX(10).Center().Shrink(0).Children(func() {
-						ui.Text(c, tab.name).FontSize(FontTabs).FontWeight(600).TextColor(pal(c).TextPrimary)
+				if tab.name == "消息" || tab.name == "云文档" {
+					active := (tab.name == "云文档") == docsActive
+					button := ui.ButtonBase(c).Height(24).Radius(8).PaddingX(10).Center().Shrink(0).Label(tab.name)
+					if active {
+						button.Background(pal(c).BgSelected)
+					} else {
+						applyHoverBackground(c, button, ui.Transparent, true)
+					}
+					button.Children(func() {
+						ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+							if tab.icon != nil && tab.color != nil {
+								ui.Icon(c, tab.icon).FontSize(13).TextColor(tab.color(pal(c)))
+							}
+							ui.Text(c, tab.name).FontSize(FontTabs).FontWeight(func() int {
+								if active {
+									return 600
+								}
+								return 400
+							}()).TextColor(func() ui.Color {
+								if active {
+									return pal(c).TextPrimary
+								}
+								return pal(c).TextMuted
+							}())
+						})
 					})
+					if button.Clicked() {
+						if tab.name == "云文档" {
+							a.openCloudDocsNow(chatID)
+						} else {
+							a.switchMessageTabNow(chatID)
+						}
+					}
 					continue
 				}
 				ui.Box(c).Height(24).Radius(8).PaddingX(10).Center().Shrink(0).Disabled(true).Opacity(0.45).Children(func() {

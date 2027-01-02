@@ -124,6 +124,8 @@ func (a *App) viewChatDetailWithThread(c *ui.Context, state nativeState) {
 // 消息流容器在无活动会话时也保持挂载，保证消息摘要 live region 的节点
 // 位置稳定、消息变化始终可宣告。
 func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
+	a.syncCloudDocsContext(state)
+	docsActive := a.cloudDocsTabActive(state.activeChatID)
 	a.messageList.selfID = state.accountID
 	if a.messageList.selfID == "" {
 		a.messageList.selfID = a.controller.AccountID()
@@ -137,6 +139,8 @@ func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
 	a.messageList.avatars = a.avatarLoader()
 	a.messageList.app = a
 	a.messageList.reactions = projectMessageReactions(state.activeReactions)
+	a.messageList.pinnedMessages = state.pinnedMessages
+	a.messageList.pinInfos = state.pinInfos
 	// 迭代 014 M1/M3：资料卡与发送者别名钩子每帧从控制器注入。
 	a.messageList.profileResolver = func(userID string) profileCardData {
 		profile, ok := a.controller.ProfileOf(userID)
@@ -166,17 +170,17 @@ func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
 		// 头部与未登录提示为常驻槽位：登录状态切换不改变消息流容器的兄弟
 		// 结构，保证其内摘要 live region 的节点身份稳定、宣告可靠。
 		if state.hasChat && hasEntry {
-			a.viewChatHeader(c, chatHeaderDataFromEntry(entry))
+			a.viewChatHeader(c, chatHeaderDataFromEntry(entry), state.activeChatID)
 		} else {
 			ui.Row(c).Height(44).PaddingX(12).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Text(c, "选择一个会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary)
 			})
 		}
 		a.ensureChatPinInfoNow(state.activeChatID)
-		a.viewStickyBanner(c, state)
+		ui.Column(c).Shrink(0).Hidden(docsActive).Children(func() { a.viewStickyBanner(c, state) })
 		// 历史加载入口：是否还有更早位置由控制器判定；已到最早位置时加载为
 		// 无操作，避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
-		ui.Row(c).Height(28).Center().Shrink(0).Children(func() {
+		ui.Row(c).Height(28).Center().Shrink(0).Hidden(docsActive).Children(func() {
 			if ui.Button(c, "加载更早消息").Disabled(state.busy || !state.connected || !state.canLoadEarlier).Clicked() {
 				a.loadEarlierNow()
 			}
@@ -195,9 +199,14 @@ func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
 				}
 			}
 		})
-		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
-		a.viewComposer(c, state)
-		a.viewMessageActionOverlays(c, state)
-		a.viewPinPanel(c, state)
+		ui.Column(c).Grow(1).FillHeight().Shrink(1).Hidden(docsActive).Children(func() {
+			a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
+		})
+		ui.Column(c).Shrink(0).Hidden(docsActive).Children(func() { a.viewComposer(c, state) })
+		ui.Column(c).Grow(1).FillHeight().Shrink(1).Hidden(!docsActive).Children(func() { a.viewCloudDocs(c, state) })
+		if !docsActive {
+			a.viewMessageActionOverlays(c, state)
+			a.viewPinPanel(c, state)
+		}
 	})
 }
