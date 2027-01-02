@@ -118,13 +118,13 @@ func TestComposerLinkPopoverAppliesURLWithoutMarkers(t *testing.T) {
 	if err := tester.Click("链接地址"); err != nil {
 		t.Fatal(err)
 	}
-	tester.Type("https://example.test")
+	tester.Type("https://github.com")
 	if err := tester.Click("确定"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
 	state := a.Controller().State()
-	if state.Draft != "hello" || len(state.DraftModel.Styles) != 1 || state.DraftModel.Styles[0].LinkURL != "https://example.test" {
+	if state.Draft != "hello" || len(state.DraftModel.Styles) != 1 || state.DraftModel.Styles[0].LinkURL != "https://github.com" {
 		t.Fatalf("链接草稿 = %#v selection=%v url=%q err=%q open=%v", state.DraftModel, a.composerLinkSelection, a.composerLinkURL, a.composerLinkError, a.composerLinkOpen)
 	}
 }
