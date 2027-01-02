@@ -5,6 +5,11 @@ vendor/<模块路径>/ 目录下的 LICENSE 等文件中；安装器与发行包
 项目 LICENSE（MITNC-1.0）文件。
 
 模块                                           版本                                          许可证
+github.com/gen2brain/shm                  v0.1.0                                        BSD-3-Clause
+github.com/godbus/dbus/v5                  v5.1.0                                        BSD-2-Clause
+github.com/jezek/xgb                       v1.1.1                                        BSD-2-Clause
+github.com/kbinani/screenshot              v0.0.0-20250624051815-089614a94018            MIT
+github.com/lxn/win                         v0.0.0-20210218163916-a377121e959e            BSD-3-Clause
 github.com/dustin/go-humanize                  v1.1.0                                        MIT
 github.com/ebitengine/purego                   v0.11.1                                       Apache-2.0
 github.com/egoist/mygo                         v0.11.1                                       MIT

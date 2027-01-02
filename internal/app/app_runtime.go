@@ -44,11 +44,13 @@ type nativeWindow interface {
 // nativeRuntimeHooks 将 MyGo 全局运行时与原生工厂注入 App；生产使用真实
 // 实现，headless 测试可验证完整装配而不创建窗口或托盘。
 type nativeRuntimeHooks struct {
-	whenReady       func(func())
-	run             func() error
-	newWindow       func(mygo.WindowOptions) (*mygo.Window, nativeWindow)
-	newTray         func(tray.MyGoOptions) (tray.TrayController, error)
-	applyAppearance func(appearanceSetting)
+	whenReady          func(func())
+	run                func() error
+	newWindow          func(mygo.WindowOptions) (*mygo.Window, nativeWindow)
+	newTray            func(tray.MyGoOptions) (tray.TrayController, error)
+	applyAppearance    func(appearanceSetting)
+	registerShortcut   func(string, mygo.GlobalShortcutOptions, func()) error
+	unregisterShortcut func(string)
 }
 
 func defaultNativeRuntimeHooks() nativeRuntimeHooks {
@@ -63,6 +65,10 @@ func defaultNativeRuntimeHooks() nativeRuntimeHooks {
 			return tray.NewMyGo(options)
 		},
 		applyAppearance: applyNativeAppearance,
+		registerShortcut: func(accelerator string, options mygo.GlobalShortcutOptions, callback func()) error {
+			return mygo.GlobalShortcut.RegisterWith(accelerator, options, callback)
+		},
+		unregisterShortcut: mygo.GlobalShortcut.Unregister,
 	}
 }
 
@@ -105,6 +111,7 @@ func (a *App) hideWindow() {
 
 func (a *App) shutdown() {
 	a.closeOnce.Do(func() {
+		a.shutdownScreenshot()
 		_ = a.shutdownWave3()
 		// 退出前取消在途通知投递并排空队列，不再等待系统调用返回。
 		if service, ok := a.notifications.(interface{ Shutdown() }); ok {
@@ -183,6 +190,10 @@ func (a *App) Run() error {
 		windowOps.OnClosed(a.shutdown)
 		a.startTray()
 		a.restore()
+		if err := a.registerScreenshotShortcut(); err != nil {
+			slog.Warn("截图快捷键注册失败", "component", "app", "error", err)
+			a.controller.SetActionStatus("截图快捷键注册失败：" + err.Error())
+		}
 	})
 	return a.runtime.run()
 }

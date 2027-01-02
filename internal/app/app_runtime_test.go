@@ -67,6 +67,8 @@ func TestRunUsesNativeRuntimeHooks(t *testing.T) {
 	readyCalls := 0
 	appearanceCalls := 0
 	a.runtime.applyAppearance = func(appearanceSetting) { appearanceCalls++ }
+	a.runtime.registerShortcut = nil
+	a.runtime.unregisterShortcut = nil
 	a.runtime.whenReady = func(ready func()) { readyCalls++; ready() }
 	a.runtime.newWindow = func(options mygo.WindowOptions) (*mygo.Window, nativeWindow) {
 		if options.Title != AppName || options.Width != 960 || options.Height != 640 || options.StateKey != "main" {

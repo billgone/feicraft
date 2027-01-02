@@ -14,6 +14,7 @@
 - [存储规范](../docs/spec/storage.md)
 - [通知规范](../docs/spec/notifications.md)
 - [测试规范](../docs/spec/testing.md)
+- [截图规范](../docs/spec/screenshot.md)
 - [飞书 Mock 专项规范](../docs/spec/feishu-mock.md)
 - [迭代 001 实施计划](../docs/plan/iter-001-engineering-standardization.md)
 - [迭代 002 客户端完整性计划](../docs/plan/iter-002-client-completion.md)

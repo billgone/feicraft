@@ -112,7 +112,18 @@ func (a *App) sendNow() {
 		}
 		a.messageActions.notice = ""
 	}
+	source := a.controller.ComposerSource()
+	_, hasImage := a.controller.ImageDraftRevision(source)
 	go func() {
+		if hasImage {
+			if err := a.controller.SendImage(context.Background(), source); err != nil {
+				a.controller.SetActionStatus(err.Error())
+				if hadReply {
+					a.messageActions.noticeDone <- "发送失败，请重试"
+				}
+			}
+			return
+		}
 		if err := a.controller.Send(context.Background()); err != nil && hadReply {
 			a.messageActions.noticeDone <- "发送失败，请重试"
 		}
@@ -121,7 +132,11 @@ func (a *App) sendNow() {
 func (a *App) loadEarlierNow() {
 	go func() { _ = a.controller.LoadEarlierMessages(context.Background()) }()
 }
-func (a *App) signOutNow() { go func() { _ = a.controller.SignOut(context.Background()) }() }
+func (a *App) signOutNow() {
+	a.cancelScreenshot()
+	a.controller.ClearImageDrafts()
+	go func() { _ = a.controller.SignOut(context.Background()) }()
+}
 
 // selectChatNow 响应聊天列表点击，切换活动会话。
 func (a *App) selectChatNow(chatID string) {

@@ -277,23 +277,61 @@ func safeMediaFileName(name, kind, key string) string {
 	return name
 }
 
+// SendImageOptions 控制图片消息的引用/话题回复字段。
+type SendImageOptions struct {
+	RootID             string
+	ParentID           string
+	Quote              bool
+	IsThreadGroupTopic bool
+	ReplyInThread      *bool
+}
+
 // SendImage 使用上传 key 发送 IMAGE 消息；imageKey 与 cryptoToken 必须一致。
 func (c *Client) SendImage(ctx context.Context, chatID, imageKey string) (string, error) {
+	return c.SendImageWithOptions(ctx, chatID, imageKey, SendImageOptions{})
+}
+
+// SendImageWithOptions 发送 IMAGE 消息，并按需附加引用/话题回复字段。
+func (c *Client) SendImageWithOptions(ctx context.Context, chatID, imageKey string, opts SendImageOptions) (string, error) {
 	chatID, imageKey = strings.TrimSpace(chatID), strings.TrimSpace(imageKey)
 	if chatID == "" || !validUploadKey(imageKey) {
 		return "", errors.New("valid chat ID and image key are required")
+	}
+	rootID, parentID := strings.TrimSpace(opts.RootID), strings.TrimSpace(opts.ParentID)
+	if rootID == "" && parentID != "" {
+		return "", errors.New("root ID is required with a parent ID")
+	}
+	if opts.Quote && rootID == "" {
+		return "", errors.New("quote reply requires a root message ID")
+	}
+	if rootID != "" && parentID == "" {
+		parentID = rootID
 	}
 	requestCID, err := randomID(32)
 	if err != nil {
 		return "", err
 	}
-	response, err := c.gatewayProto(ctx, 5, &pbmessages.PutMessageRequest{
+	request := &pbmessages.PutMessageRequest{
 		Type: pbentities.Message_IMAGE.Enum(),
 		Content: &pbmessages.PutMessageRequest_Content{
 			ImageKey: goproto.String(imageKey), CryptoToken: goproto.String(imageKey),
 		},
-		ChatId: goproto.String(chatID), Cid: goproto.String(requestCID), IsNotified: goproto.Bool(true), Version: goproto.Int32(1),
-	}, &pbmessages.PutMessageResponse{})
+		ChatId:             goproto.String(chatID),
+		Cid:                goproto.String(requestCID),
+		IsNotified:         goproto.Bool(true),
+		Version:            goproto.Int32(1),
+		IsThreadGroupTopic: goproto.Bool(opts.IsThreadGroupTopic),
+	}
+	if rootID != "" {
+		request.RootId = goproto.String(rootID)
+		request.ParentId = goproto.String(parentID)
+		inThread := !opts.Quote && !opts.IsThreadGroupTopic
+		if opts.ReplyInThread != nil {
+			inThread = *opts.ReplyInThread
+		}
+		request.IsReplyInThread = goproto.Bool(inThread)
+	}
+	response, err := c.gatewayProto(ctx, 5, request, &pbmessages.PutMessageResponse{})
 	if err != nil {
 		return "", err
 	}

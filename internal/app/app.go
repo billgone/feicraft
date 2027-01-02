@@ -84,6 +84,11 @@ type App struct {
 	// selectionSaveChooser 是选择工具条「保存」的系统保存对话框边界
 	//（iter-042；nil 时视图层回退 mygo.Dialog.Save，测试注入假实现）。
 	selectionSaveChooser SaveChooser
+	// composerImages 缓存当前编辑器图片草稿的解码位图，避免每帧复制 PNG。
+	composerImages       screenshotComposerImageCache
+	screenshot           *ScreenshotService
+	screenshotShortcutMu sync.Mutex
+	screenshotShortcut   bool
 
 	waveMu      sync.Mutex
 	waveOptions Wave3Options
@@ -215,6 +220,10 @@ func NewWithController(cfg Config, controller *uimodel.Controller) (*App, error)
 	// 默认表情的显示与发送共用官方 i18n key 映射（iter-023）：
 	// 控制器据此把 [占位] 编成 TEXT 富文本中的 EMOTION 元素。
 	controller.SetEmojiKeyMap(emojiSpriteKeyMap())
+	a.screenshot, err = a.newScreenshotService()
+	if err != nil {
+		return nil, err
+	}
 	a.refresh(controller.State())
 	controller.SetChangeListener(a.refresh)
 	return a, nil
