@@ -205,11 +205,26 @@ func forwardChatOptions(chats []uimodel.ChatEntry, contacts []forwardContact, qu
 func mergeForwardRecentOptions(remote []forwardOption, chats []uimodel.ChatEntry) []forwardOption {
 	out := make([]forwardOption, 0, len(remote)+len(chats))
 	seen := make(map[string]bool, len(remote)+len(chats))
+	local := make(map[string]uimodel.ChatEntry, len(chats))
+	for _, chat := range chats {
+		local[chat.ID] = chat
+	}
 	for _, option := range remote {
 		if option.id == "" || seen[option.id] {
 			continue
 		}
 		seen[option.id] = true
+		// HTTP 最近目标可能只带 id、chat_map 未填充名称；同一会话必须用
+		// 本地 feed 资料补齐，不能因去重留下空白名。
+		if chat, ok := local[option.id]; ok {
+			if strings.TrimSpace(option.name) == "" {
+				option.name = chat.Name
+			}
+			if option.memberCount == 0 {
+				option.memberCount = chat.MemberCount
+			}
+			option.bot = option.bot || chat.Bot
+		}
 		out = append(out, option)
 	}
 	for _, chat := range chats {

@@ -237,3 +237,12 @@ func TestMergeForwardRecentOptionsDeduplicates(t *testing.T) {
 		t.Fatalf("最近对话合并去重 = %+v", got)
 	}
 }
+
+func TestMergeForwardRecentOptionsFillsEmptyRemoteNames(t *testing.T) {
+	remote := []forwardOption{{kind: forwardOptionChat, id: "oc_a", name: ""}}
+	chats := []uimodel.ChatEntry{{ID: "oc_a", Name: "研发群", MemberCount: 23, Bot: true}}
+	got := mergeForwardRecentOptions(remote, chats)
+	if len(got) != 1 || got[0].name != "研发群" || got[0].memberCount != 23 || !got[0].bot {
+		t.Fatalf("远端空名称未用本地资料补齐: %+v", got)
+	}
+}
