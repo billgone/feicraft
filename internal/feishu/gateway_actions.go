@@ -52,6 +52,7 @@ type SendTextOptions struct {
 	IsThreadGroupTopic bool
 	ReplyInThread      *bool
 	EmojiKeys          map[string]string
+	Draft              *model.ComposerDraft
 }
 
 // HistoryPage 保存按 position 升序排列的生成消息实体与分页元数据。
@@ -100,7 +101,10 @@ func (c *Client) SendTextWithOptions(ctx context.Context, chatID, text string, o
 	}
 	messageType := pbentities.Message_TEXT
 	var rich *pbentities.RichText
-	if opts.Markdown {
+	if opts.Draft != nil {
+		rich, err = composerDraftRichText(opts.Draft, opts.AtUserIDs, opts.EmojiKeys)
+		messageType = composerRichTextMessageType(rich)
+	} else if opts.Markdown {
 		messageType = pbentities.Message_POST
 		rich, err = markdownRichText(text, opts.AtUserIDs, opts.EmojiKeys)
 	} else {

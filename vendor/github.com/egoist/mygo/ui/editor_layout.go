@@ -195,6 +195,7 @@ func (e *node) paintInput(p *Painter) {
 		}
 	}
 	p.textForeground(l, ox, oy, ts.color, ts, sp)
+	ed.paintObjects(p, l, ox, oy)
 	if ed.compose != "" {
 		start := ed.caret
 		end := start + utf8.RuneCountInString(ed.compose)
@@ -265,15 +266,15 @@ func (ed *editor) spansOf(ranges []TextRange, start, end int) (string, *spanPain
 func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (string, *spanPaint) {
 	reach := len(ranges)
 	if !paint {
-		weighted := false
+		styled := false
 		for i, r := range ranges {
 			if r.Start >= end {
 				reach = i
 				break
 			}
-			weighted = weighted || r.Weight > 0 && max(r.Start, start) < min(r.End, end)
+			styled = styled || (r.Weight > 0 || r.Style&(TextBold|TextItalic) != 0 || r.PaddingStart > 0 || r.ObjectWidth > 0) && max(r.Start, start) < min(r.End, end)
 		}
-		if !weighted {
+		if !styled {
 			return "", nil
 		}
 	}
@@ -307,13 +308,24 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 				spans = append(spans, Span{})
 			}
 		}
-		styles = append(styles, text.Span{End: to, Weight: r.Weight})
+		weight := r.Weight
+		if r.Style&TextBold != 0 {
+			weight = 700
+		}
+		styles = append(styles, text.Span{
+			End: to, Weight: weight, Italic: r.Style&TextItalic != 0, PaddingStart: r.PaddingStart,
+			ObjectWidth: r.ObjectWidth, ObjectHeight: r.ObjectHeight, ObjectDescent: r.ObjectDescent,
+		})
 		if paint {
-			spans = append(spans, Span{Color: r.Color, Weight: r.Weight})
+			spans = append(spans, Span{
+				Color: r.Color, Weight: weight, Italic: r.Style&TextItalic != 0,
+				Underline: r.Style&TextUnderline != 0, Strikethrough: r.Style&TextStrikethrough != 0,
+				Background: r.Background, PaddingStart: r.PaddingStart,
+			})
 		}
 		at = to
 	}
-	weighted, colored := false, false
+	weighted, paints := false, false
 	for _, r := range ranges[:reach] {
 		if r.Start >= end {
 			break
@@ -328,8 +340,8 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 		} else {
 			add(local(from, true), local(to, false), r)
 		}
-		weighted = weighted || r.Weight > 0
-		colored = colored || r.Color.A > 0
+		weighted = weighted || r.Weight > 0 || r.Style&(TextBold|TextItalic) != 0 || r.PaddingStart > 0 || r.ObjectWidth > 0
+		paints = paints || r.Color.A > 0 || r.Background.A > 0 || r.Style&(TextUnderline|TextStrikethrough) != 0
 	}
 	key := ""
 	if weighted {
@@ -338,10 +350,35 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 	var sp *spanPaint
 	if paint {
 		ed.paintStyles, ed.paintSpans = styles, spans
-		if colored {
+		if paints {
 			ed.painted = spanPaint{spans: spans, styles: styles}
 			sp = &ed.painted
 		}
 	}
 	return key, sp
+}
+
+// paintObjects draws application-owned inline objects after the glyphs.
+func (ed *editor) paintObjects(p *Painter, l *text.Layout, ox, oy float32) {
+	if l == nil {
+		return
+	}
+	for lineIndex := range l.Lines {
+		line := &l.Lines[lineIndex]
+		for _, glyph := range line.Glyphs {
+			if !glyph.Object {
+				continue
+			}
+			for _, attribute := range ed.attributes {
+				if attribute.Object == nil || attribute.Start > glyph.Cluster || attribute.End <= glyph.Cluster {
+					continue
+				}
+				height := attribute.ObjectHeight
+				descent := attribute.ObjectDescent
+				rect := Rect{X: ox + glyph.X, Y: oy + line.Baseline - height, W: glyph.Advance, H: height + descent}
+				attribute.Object(p, rect)
+				break
+			}
+		}
+	}
 }

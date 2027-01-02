@@ -143,8 +143,7 @@ func (a *App) reactionPickerSheet(c *ui.Context, messageID string, panel ui.Elem
 // 24x24 DIP，点击插入 [name] 占位到输入框，iter-023 行为不变）。
 func (a *App) emojiPanelItem(c *ui.Context, state nativeState, name string) {
 	a.emojiPanelItemPick(c, name, func(c *ui.Context, name string) {
-		// 插入表情占位到输入框（[name] 格式，与飞书 TEXT 表情占位一致）。
-		a.controller.SetDraft(state.draft + "[" + name + "]")
+		a.insertComposerEmojiNow(name, emojiReactionKey(name))
 		a.emojiPanelOpen = false
 		c.Invalidate()
 	})

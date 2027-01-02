@@ -83,6 +83,10 @@ type editor struct {
 	ranges []TextRange
 	apart  bool
 	merge  rangeMerge
+	// attributes and blocks are the persistent attributed-editor document.
+	// They follow text edits and take part in undo/redo.
+	attributes []TextRange
+	blocks     []TextBlockRange
 	// paintStyles, paintSpans and painted hold what rangeSpans returns to
 	// paint a text, used again for the next: painting keeps none.
 	paintStyles []text.Span
@@ -128,10 +132,66 @@ func (ed *editor) edit(a, z int, s string) {
 	// An edit ends the drag of a press: a pointer still down would take the
 	// caret back to it, and the next key would land there or replace what it selects.
 	ed.dragging = false
+	inserted := utf8.RuneCountInString(s)
 	first, old, after := ed.buf.replace(a, z, s)
+	ed.shiftAttributes(a, z, inserted)
 	if ed.area != nil {
 		ed.area.edited(&ed.buf, first, old, after)
 	}
+}
+
+func (ed *editor) shiftAttributes(start, end, inserted int) {
+	delta := inserted - (end - start)
+	for i := range ed.attributes {
+		ed.attributes[i] = shiftTextRange(ed.attributes[i], start, end, delta)
+	}
+	ed.attributes = normalizeTextRanges(ed.attributes, ed.buf.n)
+	for i := range ed.blocks {
+		if start == end && inserted > 0 && start == ed.blocks[i].End {
+			ed.blocks[i].End += inserted
+			continue
+		}
+		ed.blocks[i] = shiftTextBlockRange(ed.blocks[i], start, end, delta)
+	}
+	ed.blocks = normalizeTextBlocks(ed.blocks, ed.buf.n)
+}
+
+func shiftTextRange(r TextRange, start, end, delta int) TextRange {
+	if end <= start {
+		switch {
+		case start <= r.Start:
+			r.Start += delta
+			r.End += delta
+		case start < r.End:
+			r.End += delta
+		}
+		return r
+	}
+	if r.End <= start {
+		return r
+	}
+	if r.Start >= end {
+		r.Start += delta
+		r.End += delta
+		return r
+	}
+	newStart := r.Start
+	if newStart > start {
+		newStart = start
+	}
+	newEnd := r.End + delta
+	if newEnd <= newStart {
+		r.End = r.Start
+		return r
+	}
+	r.Start, r.End = newStart, newEnd
+	return r
+}
+
+func shiftTextBlockRange(b TextBlockRange, start, end, delta int) TextBlockRange {
+	shifted := shiftTextRange(TextRange{Start: b.Start, End: b.End}, start, end, delta)
+	b.Start, b.End = shifted.Start, shifted.End
+	return b
 }
 
 // editorOptions are the options of a text input that its fluent methods

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,10 +22,12 @@ type change struct {
 // typing in a row, and where the caret and the selection were before and
 // after them.
 type undoStep struct {
-	changes                         []change
-	caret, anchor                   int
-	caretAfter, anchorAfter         int
-	selectionBefore, selectionAfter editorSelection
+	changes                           []change
+	caret, anchor                     int
+	caretAfter, anchorAfter           int
+	selectionBefore, selectionAfter   editorSelection
+	attributesBefore, attributesAfter []TextRange
+	blocksBefore, blocksAfter         []TextBlockRange
 }
 
 // before returns the text before the step's changes, from the text after
@@ -50,7 +53,7 @@ func (s *undoStep) unchanged() bool {
 			return false
 		}
 	}
-	return true
+	return textRangesEqual(s.attributesBefore, s.attributesAfter) && slices.Equal(s.blocksBefore, s.blocksAfter)
 }
 
 // setText gives the editor a text the app set. Undoing the last step takes
@@ -85,7 +88,11 @@ func (ed *editor) record(typing bool) {
 		ed.lastEdit = now
 		return
 	}
-	ed.undo = append(ed.undo, undoStep{caret: ed.caret, anchor: ed.anchor, selectionBefore: ed.editorSelection.clone()})
+	ed.undo = append(ed.undo, undoStep{
+		caret: ed.caret, anchor: ed.anchor, selectionBefore: ed.editorSelection.clone(),
+		attributesBefore: cloneTextRanges(ed.attributes), attributesAfter: cloneTextRanges(ed.attributes),
+		blocksBefore: cloneTextBlocks(ed.blocks), blocksAfter: cloneTextBlocks(ed.blocks),
+	})
 	if len(ed.undo) > 200 {
 		ed.undo[0] = undoStep{}
 		ed.undo = ed.undo[1:]
@@ -94,6 +101,23 @@ func (ed *editor) record(typing bool) {
 	ed.redo = ed.redo[:0]
 	ed.coalesce = typing
 	ed.lastEdit = now
+}
+
+// recordFormat starts an undo step for an attribute-only edit.
+func (ed *editor) recordFormat(beforeAttributes []TextRange, beforeBlocks []TextBlockRange) {
+	ed.undo = append(ed.undo, undoStep{
+		caret: ed.caret, anchor: ed.anchor,
+		selectionBefore:  ed.editorSelection.clone(),
+		attributesBefore: beforeAttributes, attributesAfter: cloneTextRanges(ed.attributes),
+		blocksBefore: beforeBlocks, blocksAfter: cloneTextBlocks(ed.blocks),
+	})
+	if len(ed.undo) > 200 {
+		ed.undo[0] = undoStep{}
+		ed.undo = ed.undo[1:]
+	}
+	clear(ed.redo)
+	ed.redo = ed.redo[:0]
+	ed.coalesce = false
 }
 
 // lineBreaks turns the line breaks of s that are not a newline, \r\n and a
@@ -157,8 +181,11 @@ func (ed *editor) replace(start, end int, s string) {
 	ed.caretAffinity, ed.anchorAffinity = text.Downstream, text.Downstream
 	ed.visualSelection, ed.selected = false, nil
 	if n := len(ed.undo); n > 0 {
-		ed.undo[n-1].caretAfter, ed.undo[n-1].anchorAfter = ed.caret, ed.anchor
-		ed.undo[n-1].selectionAfter = ed.editorSelection.clone()
+		step := &ed.undo[n-1]
+		step.caretAfter, step.anchorAfter = ed.caret, ed.anchor
+		step.selectionAfter = ed.editorSelection.clone()
+		step.attributesAfter = cloneTextRanges(ed.attributes)
+		step.blocksAfter = cloneTextBlocks(ed.blocks)
 	}
 }
 
@@ -214,6 +241,8 @@ func (ed *editor) takeBack(redo bool) {
 		}
 		ed.caret, ed.anchor = step.caretAfter, step.anchorAfter
 		ed.editorSelection = step.selectionAfter.clone()
+		ed.attributes = cloneTextRanges(step.attributesAfter)
+		ed.blocks = cloneTextBlocks(step.blocksAfter)
 	} else {
 		for i := len(step.changes) - 1; i >= 0; i-- {
 			c := step.changes[i]
@@ -221,7 +250,11 @@ func (ed *editor) takeBack(redo bool) {
 		}
 		ed.caret, ed.anchor = step.caret, step.anchor
 		ed.editorSelection = step.selectionBefore.clone()
+		ed.attributes = cloneTextRanges(step.attributesBefore)
+		ed.blocks = cloneTextBlocks(step.blocksBefore)
 	}
+	ed.ranges = append(ed.ranges[:0], ed.attributes...)
+	ed.apart = false
 	*to = append(*to, step)
 	ed.coalesce = false
 	if ed.area != nil {

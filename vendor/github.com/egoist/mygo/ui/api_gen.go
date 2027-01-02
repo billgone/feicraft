@@ -8714,6 +8714,48 @@ func (_handle Element) TextRanges(ranges ...TextRange) Element {
 	return wrapElement(_node.TextRanges(ranges...))
 }
 
+// SetAttributes replaces the persistent inline attributes of an attributed text area.
+func (_handle Element) SetAttributes(ranges ...TextRange) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.SetAttributes(ranges...))
+}
+
+// Attributes returns a copy of the persistent inline attributes.
+func (_handle Element) Attributes() []TextRange {
+	_node := _handle.node()
+	if _node == nil {
+		return nil
+	}
+	return _node.Attributes()
+}
+
+// SetBlocks replaces the persistent block attributes of an attributed text area.
+func (_handle Element) SetBlocks(blocks ...TextBlockRange) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	_node.markStateRead()
+	return wrapElement(_node.SetBlocks(blocks...))
+}
+
+// Blocks returns a copy of the persistent block attributes.
+func (_handle Element) Blocks() []TextBlockRange {
+	_node := _handle.node()
+	if _node == nil {
+		return nil
+	}
+	return _node.Blocks()
+}
+
 // TextSelection returns the selection of a text input as offsets in runes
 // into its text, the caret where start equals end, as the app reads it to
 // complete the word being typed.

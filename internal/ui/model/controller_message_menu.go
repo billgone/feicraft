@@ -983,13 +983,16 @@ func (c *Controller) removeMessageFromMemoryLocked(rec *chatRecord, removed core
 	delete(c.stickyPins, messageID)
 	delete(c.translations, messageID)
 	delete(c.replyDrafts, chatID+"/"+messageID)
+	delete(c.replyDraftModels, chatID+"/"+messageID)
 	delete(c.threadDrafts, chatID+"/"+messageID)
+	delete(c.threadDraftModels, chatID+"/"+messageID)
 	if reply := c.replies[chatID]; reply != nil && reply.MessageID == messageID {
 		delete(c.replies, chatID)
 	}
 	if c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == messageID {
 		c.state.ActiveReply = nil
 		c.state.Draft = c.drafts[chatID]
+		c.state.DraftModel = composerDraftOrPlain(c.draftModels[chatID], c.state.Draft)
 	}
 	if thread := c.state.ActiveThread; thread != nil && thread.ChatID == chatID {
 		referencesRemoved := thread.RootID == messageID || thread.TargetReplyID == messageID

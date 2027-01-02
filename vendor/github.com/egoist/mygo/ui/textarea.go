@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -570,6 +571,9 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 		y := oy + float32(a.hs.top(i)-a.scroll)
 		start, end := b.start(i), b.end(i)
 		_, sp := ed.rangeSpans(start, end)
+		if block := ed.blockAt(start); block != nil {
+			block.paint(p, e, ed, start, ox, y, l, ts)
+		}
 		p.textBackgrounds(l, ox, y, ts, sp)
 		if focused {
 			for _, selected := range ed.selectedRanges() {
@@ -584,6 +588,7 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 			}
 		}
 		p.textForeground(l, ox, y, ts.color, ts, sp)
+		ed.paintObjects(p, l, ox, y)
 		if ed.compose != "" && b.para(ed.caret) == i {
 			c := ed.caret - start
 			for _, r := range l.Selection(c, c+utf8.RuneCountInString(ed.compose)) {
@@ -605,5 +610,43 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 		if phase < 30*time.Second {
 			e.c.After(blink - phase%blink)
 		}
+	}
+}
+
+func (ed *editor) blockAt(offset int) *TextBlockRange {
+	for i := range ed.blocks {
+		if ed.blocks[i].Start <= offset && offset < ed.blocks[i].End {
+			return &ed.blocks[i]
+		}
+	}
+	return nil
+}
+
+func (b *TextBlockRange) paint(p *Painter, e *node, ed *editor, start int, ox, oy float32, l *text.Layout, ts textStyle) {
+	if b.Background.A > 0 {
+		p.Fill(Rect{X: ox, Y: oy, W: e.contentBox().W, H: l.Height}, b.Background, 0)
+	}
+	switch b.Kind {
+	case TextBlockQuote:
+		color := b.Accent
+		if color.A == 0 {
+			color = ts.color
+		}
+		p.Fill(Rect{X: ox, Y: oy, W: 2, H: l.Height}, color, 0)
+	case TextBlockOrderedList, TextBlockBulletList:
+		prefix := "•"
+		if b.Kind == TextBlockOrderedList {
+			item := b.ListStart
+			if item <= 0 {
+				item = 1
+			}
+			item += strings.Count(ed.buf.slice(b.Start, start), "\n")
+			prefix = strconv.Itoa(item) + "."
+		}
+		color := b.Accent
+		if color.A == 0 {
+			color = ts.color
+		}
+		p.Text(ox+2, oy, prefix, ts.size, color)
 	}
 }

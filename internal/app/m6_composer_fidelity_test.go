@@ -207,12 +207,9 @@ func TestComposerScreenshotCornerBadgeE2E(t *testing.T) {
 	}
 }
 
-// TestComposerOverlayAlignsWithInputCaret 钉住输入框富文本显示层与真实
-// TextInputBase 的几何对齐（用户截图缺陷：可见文本"你好"在顶部，光标/
-// 选区落在下一行偏右——覆盖层从行顶/行左起，而真实输入文本在行
-// PaddingX(10) 后并垂直居中）。断言：显示层文本矩形与输入框 a11y 矩形
-// 垂直中心相等、左缘相等（误差 ≤2 DIP），即光标落在可见文本末尾。
-func TestComposerOverlayAlignsWithInputCaret(t *testing.T) {
+// TestComposerNativeInputVisibleText 验证 iter-046 使用原生 TextArea 显示
+// 草稿，不再依赖透明输入+自绘文本覆盖层；无障碍值与可见输入保持一致。
+func TestComposerNativeInputVisibleText(t *testing.T) {
 	a, err := New(Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -220,20 +217,14 @@ func TestComposerOverlayAlignsWithInputCaret(t *testing.T) {
 	defer a.Controller().Close()
 	tester := m6ComposerTester(t, a, "你好")
 	tester.Frame()
-	input, ok := tester.Find("消息输入框")
+	input, ok := tester.Access("消息输入框")
 	if !ok {
-		t.Fatalf("composer 缺少输入框: %v", tester.Texts())
+		t.Fatalf("composer 缺少原生输入框: %v", tester.Texts())
 	}
-	text, ok := tester.Find("你好")
-	if !ok {
-		t.Fatalf("显示层缺少草稿文本: %v", tester.Texts())
+	if input.Value != "你好" {
+		t.Fatalf("原生输入值 = %q, want 你好", input.Value)
 	}
-	textCenter := text.Y + text.H/2
-	inputCenter := input.Y + input.H/2
-	if d := textCenter - inputCenter; d < -2 || d > 2 {
-		t.Fatalf("显示文本应与输入文本垂直居中对齐（光标行一致）: 偏移 %.1f DIP（text %+v input %+v）", d, text, input)
-	}
-	if d := text.X - input.X; d < -2 || d > 2 {
-		t.Fatalf("显示文本左缘应与输入文本左缘对齐: 偏移 %.1f DIP（text.X=%.1f input.X=%.1f）", d, text.X, input.X)
+	if input.Bounds.H != ComposerBaseHeight-2*ComposerBorderSize {
+		t.Fatalf("原生输入内容盒高 = %v, want %v", input.Bounds.H, ComposerBaseHeight-2*ComposerBorderSize)
 	}
 }

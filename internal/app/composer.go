@@ -49,7 +49,8 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 		placeholder = "发送给 " + name
 	}
 	draft := state.draft
-	sendable := !state.busy && state.connected && state.hasChat && strings.TrimSpace(draft) != ""
+	hasImage := a.composerImagePresent()
+	sendable := !state.busy && state.connected && state.hasChat && (strings.TrimSpace(draft) != "" || hasImage)
 	replying := state.activeReply != nil
 	if strings.TrimSpace(draft) == "" {
 		a.composerFormatOpen = false
@@ -66,16 +67,23 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 				a.viewReplyBar(c, reply)
 			}
 			inputContent := func() {
-				input = ui.TextInputBase(c, &draft).Bind(&a.composerInputRef).Label("消息输入框").Grow(1).FillHeight().Placeholder(placeholder).
-					TextColor(ui.Transparent) // 文本透明：由富文本显示层渲染（表情图+文本混排）
+				input = ui.TextAreaBase(c, &draft).Lines(1, 8).Bind(&a.composerInputRef).Label("消息输入框").Grow(1).FillHeight().Placeholder(placeholder).
+					FontSize(FontBody).TextColor(pal(c).TextPrimary)
+				applyComposerDraftToInput(c, input, nativeComposerDraft(state))
+				a.composerComposition, _ = input.Composition()
+				input.OnTextKey(func(key ui.TextKey) bool {
+					if key.Key == ui.KeyEnter && key.Mods == 0 && !key.Composing() && !a.composerInBlock() {
+						a.sendNow()
+						return true
+					}
+					return false
+				})
 				if replying && input.Shortcut(0, ui.KeyEscape) {
 					a.cancelReplyNow()
 				}
-				ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
-					renderComposerInput(c, draft, composerComposeOf(input))
-				})
 				if input.Changed() {
-					_ = a.controller.SetDraft(draft)
+					next := composerDraftFromInput(input, nativeComposerDraft(state), draft)
+					_ = a.controller.SetComposerDraft(next)
 					if strings.TrimSpace(draft) == "" {
 						a.composerFormatOpen = false
 						a.composerFormatTouched = false
@@ -91,7 +99,9 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 			ui.Column(c).FillWidth().Radius(RadiusComposer).
 				Border(ComposerBorderSize, tokenColor(ComposerBorderDark)).Background(pal(c).BgComposer).
 				Label("消息输入区").Shrink(0).Children(func() {
+				a.viewComposerImage(c)
 				ui.Row(c).Height(ComposerBaseHeight - 2*ComposerBorderSize).FillWidth().PaddingX(10).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+
 					inputContent()
 					if !a.composerFormatOpen {
 						a.viewComposerMainToolbar(c, state, sendable)
@@ -105,6 +115,7 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 					})
 				}
 			})
+			a.viewComposerLinkPopover(c)
 		})
 		ui.Row(c).Height(actionStatusHeight).FillWidth().PaddingX(4).AlignItems(ui.Center).Children(func() {
 			if status := a.actionStatusText(state); status != "" {

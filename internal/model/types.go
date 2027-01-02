@@ -141,6 +141,8 @@ type Message struct {
 	// （既有行为）并经 proto.CardDecodeFailed 上报；随 content_json 持久化，
 	// 旧消息回退空。
 	Card *CardView `json:"card,omitempty"`
+	// ComposerDraft 保留本地发送的 WYSIWYG 属性，供回显与气泡渲染。
+	ComposerDraft *ComposerDraft `json:"composer_draft,omitempty"`
 }
 
 // URLPreview 是一个链接预览挂点（entities.UrlPreviewHangPoint：url=1、

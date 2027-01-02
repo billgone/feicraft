@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	coremodel "github.com/billgone/feicraft/internal/model"
@@ -37,17 +38,18 @@ func imePinyinRegion(input ui.Rect) ui.Rect {
 // assertComposerComposingPinyin 断言组合期间覆盖层在插入位渲染拼音：覆盖层
 // 文本含拼音串（label 级证据），且输入框内拼音区有足够墨迹（像素级证据，
 // 防"渲染了但透明"回归——本缺陷正是透明所致）。
-func assertComposerComposingPinyin(t *testing.T, tester *ui.Tester, bg ui.Color) {
+func assertComposerComposingPinyin(t *testing.T, a *App, tester *ui.Tester, bg ui.Color) {
 	t.Helper()
-	if !tester.HasText("ni'hao") {
-		t.Fatalf("组合期间覆盖层应显示拼音 ni'hao: %v", tester.Texts())
+	composition := a.composerComposition
+	if !strings.Contains(composition, "ni'hao") {
+		t.Fatalf("组合期间原生输入法串应包含拼音 ni'hao: %q", composition)
 	}
-	input, ok := tester.Find("消息输入框")
+	input, ok := tester.Access("消息输入框")
 	if !ok {
 		t.Fatalf("composer 缺少输入框: %v", tester.Texts())
 	}
-	if n := countNonBackgroundPixels(tester.Image(), imePinyinRegion(input), bg); n < 60 {
-		t.Fatalf("拼音应可见渲染（墨迹像素 %d < 60，覆盖层可能仍在画透明文本）", n)
+	if n := countNonBackgroundPixels(tester.Image(), imePinyinRegion(input.Bounds), bg); n < 60 {
+		t.Fatalf("拼音应可见渲染（墨迹像素 %d < 60）", n)
 	}
 }
 
@@ -66,7 +68,7 @@ func TestComposerIMEShowsPinyinWhileComposingDark(t *testing.T) {
 	}
 	tester.Compose("ni'hao", 6)
 	tester.Frame()
-	assertComposerComposingPinyin(t, tester, darkPalette.BgComposer)
+	assertComposerComposingPinyin(t, a, tester, darkPalette.BgComposer)
 }
 
 // TestComposerIMEShowsPinyinWhileComposingLight 亮色主题：同上（用户要求
@@ -84,7 +86,7 @@ func TestComposerIMEShowsPinyinWhileComposingLight(t *testing.T) {
 	}
 	tester.Compose("ni'hao", 6)
 	tester.Frame()
-	assertComposerComposingPinyin(t, tester, lightPalette.BgComposer)
+	assertComposerComposingPinyin(t, a, tester, lightPalette.BgComposer)
 }
 
 // TestComposerIMEComposeAtMidCaret 组合插入位正确：draft "ab"、光标移到 1
@@ -103,20 +105,9 @@ func TestComposerIMEComposeAtMidCaret(t *testing.T) {
 	tester.TypeKey(0, ui.KeyLeft, "")
 	tester.Compose("ni'hao", 6)
 	tester.Frame()
-	idx := func(s string) int {
-		for i, text := range tester.Texts() {
-			if text == s {
-				return i
-			}
-		}
-		return -1
-	}
-	atA, atPinyin, atB := idx("a"), idx("ni'hao"), idx("b")
-	if atA < 0 || atPinyin < 0 || atB < 0 {
-		t.Fatalf("中途组合应拆分为 a/ni'hao/b 三段: %v", tester.Texts())
-	}
-	if !(atA < atPinyin && atPinyin < atB) {
-		t.Fatalf("拼音应渲染在插入位（a=%d ni'hao=%d b=%d）", atA, atPinyin, atB)
+	composition := a.composerComposition
+	if composition != "ni'hao" {
+		t.Fatalf("中途组合原生输入法串 = %q, want ni'hao", composition)
 	}
 }
 
@@ -155,14 +146,15 @@ func TestComposerIMECommitReplacesPinyin(t *testing.T) {
 	}
 	tester.Compose("ni'hao", 6)
 	tester.Frame()
-	assertComposerComposingPinyin(t, tester, lightPalette.BgComposer)
+	assertComposerComposingPinyin(t, a, tester, lightPalette.BgComposer)
 	tester.Type("你好")
 	waitMessageListState(t, tester, controller, func(s uimodel.State) bool { return s.Draft == "你好" })
-	if !tester.HasText("你好") {
-		t.Fatalf("提交后覆盖层应显示汉字 你好: %v", tester.Texts())
+	input, ok := tester.Access("消息输入框")
+	if !ok || input.Value != "你好" {
+		t.Fatalf("提交后原生输入值 = %#v, want 你好", input)
 	}
-	if tester.HasText("ni'hao") {
-		t.Fatalf("提交后拼音应消失: %v", tester.Texts())
+	if a.composerComposition != "" {
+		t.Fatalf("提交后拼音应消失: %q", a.composerComposition)
 	}
 }
 
@@ -177,7 +169,7 @@ func TestThreadComposerIMEShowsPinyin(t *testing.T) {
 	}
 	tester.Compose("ni", 2)
 	tester.Frame()
-	if !tester.HasText("ni") {
-		t.Fatalf("thread composer 组合期间应显示拼音 ni: %v", tester.Texts())
+	if a.threadComposition != "ni" {
+		t.Fatalf("thread composer 组合期间应显示拼音 ni: %q", a.threadComposition)
 	}
 }

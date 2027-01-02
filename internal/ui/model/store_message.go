@@ -32,6 +32,7 @@ type storedMessageContent struct {
 	Card *coremodel.CardView `json:"card,omitempty"`
 	// URLPreviews 是链接预览挂点投影（iter-023 方案 C）；旧消息回退空。
 	URLPreviews []coremodel.URLPreview `json:"url_previews,omitempty"`
+	ComposerDraft *coremodel.ComposerDraft `json:"composer_draft,omitempty"`
 }
 
 // storedMessageMedia 只保存非秘密媒体展示元数据；下载凭据不得进入此结构。
@@ -53,7 +54,7 @@ func storedMessageContentBytes(message coremodel.Message) ([]byte, error) {
 		SenderName: message.SenderName, SenderAvatar: message.SenderAvatar,
 		Reactions: message.Reactions, SelfReactionTypes: message.SelfReactionTypes, ReactionsKnown: message.ReactionsKnown,
 		Mentions: message.Mentions, SystemEvent: message.SystemEvent, Card: message.Card,
-		URLPreviews: message.URLPreviews,
+		URLPreviews: message.URLPreviews, ComposerDraft: message.ComposerDraft,
 	})
 }
 
@@ -113,6 +114,7 @@ func messageFromStore(row store.Message) (coremodel.Message, error) {
 		message.SystemEvent = content.SystemEvent
 		message.Card = content.Card
 		message.URLPreviews = content.URLPreviews
+		message.ComposerDraft = content.ComposerDraft
 	}
 	if row.MediaJSON != "" {
 		var media storedMessageMedia

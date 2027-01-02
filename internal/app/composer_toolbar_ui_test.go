@@ -75,8 +75,12 @@ func TestComposerFormatToolbarStatesE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if got := a.Controller().State().Draft; got != "**hello**" {
-		t.Fatalf("加粗后草稿 = %q, want **hello**", got)
+	state := a.Controller().State()
+	if state.Draft != "hello" {
+		t.Fatalf("加粗后可见文本 = %q, want hello", state.Draft)
+	}
+	if len(state.DraftModel.Styles) != 1 || !state.DraftModel.Styles[0].Bold {
+		t.Fatalf("加粗后样式 = %#v", state.DraftModel.Styles)
 	}
 	if err := tester.Click("消息输入框"); err != nil {
 		t.Fatal(err)
@@ -88,6 +92,40 @@ func TestComposerFormatToolbarStatesE2E(t *testing.T) {
 	tester.Frame()
 	if tester.HasText("加粗") {
 		t.Fatal("清空草稿后应重置为收起态")
+	}
+}
+
+func TestComposerLinkPopoverAppliesURLWithoutMarkers(t *testing.T) {
+	a, tester := composerToolbarTester(t, 660)
+	if err := tester.Click("消息输入框"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("hello")
+	tester.Frame()
+	tester.Frame()
+	if err := tester.Click("消息输入框"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(ui.Ctrl, ui.KeyA)
+	tester.Frame()
+	if err := tester.Click("插入链接"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("链接地址") {
+		t.Fatalf("链接浮层未打开: %v", tester.Texts())
+	}
+	if err := tester.Click("链接地址"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("https://example.test")
+	if err := tester.Click("确定"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	state := a.Controller().State()
+	if state.Draft != "hello" || len(state.DraftModel.Styles) != 1 || state.DraftModel.Styles[0].LinkURL != "https://example.test" {
+		t.Fatalf("链接草稿 = %#v selection=%v url=%q err=%q open=%v", state.DraftModel, a.composerLinkSelection, a.composerLinkURL, a.composerLinkError, a.composerLinkOpen)
 	}
 }
 

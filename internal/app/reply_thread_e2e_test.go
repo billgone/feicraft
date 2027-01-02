@@ -433,8 +433,9 @@ func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 		return s.ActiveThread == nil && s.Draft == replyThreadMainDraft && s.ActiveReply == nil
 	})
 	tester.Frame()
-	if !tester.HasText(replyThreadMainDraft) {
-		t.Fatalf("关闭详情后主 composer 草稿未保留: %v", tester.Texts())
+	composerInput, ok := tester.Access("消息输入框")
+	if !ok || composerInput.Value != replyThreadMainDraft {
+		t.Fatalf("关闭详情后主 composer 草稿未保留: %#v", composerInput)
 	}
 
 	// 最终网关计数只断言本场景关键命令，避免会话名/回应自动刷新等异步请求耦合。

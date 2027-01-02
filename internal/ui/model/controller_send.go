@@ -12,24 +12,36 @@ import (
 	"github.com/billgone/feicraft/internal/store"
 )
 
-// SetDraft updates the native composer.
+// SetDraft updates the native composer with plain text.
 func (c *Controller) SetDraft(text string) error {
+	return c.SetComposerDraft(coremodel.ComposerDraft{Text: text})
+}
+
+// SetComposerDraft updates the native composer with a structured WYSIWYG draft.
+func (c *Controller) SetComposerDraft(draft coremodel.ComposerDraft) error {
+	draft.Normalize()
 	c.mu.Lock()
-	c.state.Draft = text
+	c.draftRevision++
+	draft.Revision = c.draftRevision
+	c.state.Draft = draft.Text
+	c.state.DraftModel = draft.Clone()
 	chatID := c.state.ActiveChatID
 	if reply := c.state.ActiveReply; reply != nil && chatID != "" {
 		key := chatID + "/" + reply.MessageID
-		if text == "" {
+		if draft.IsEmpty() {
 			delete(c.replyDrafts, key)
+			delete(c.replyDraftModels, key)
 		} else {
-			c.replyDrafts[key] = text
+			c.replyDrafts[key] = draft.Text
+			c.replyDraftModels[key] = draft.Clone()
 		}
 	} else if chatID != "" {
-		// 草稿跟随会话：空草稿删除键，避免每访问一个会话留下永久空项。
-		if text == "" {
+		if draft.IsEmpty() {
 			delete(c.drafts, chatID)
+			delete(c.draftModels, chatID)
 		} else {
-			c.drafts[chatID] = text
+			c.drafts[chatID] = draft.Text
+			c.draftModels[chatID] = draft.Clone()
 		}
 	}
 	c.commitLocked()
@@ -69,6 +81,11 @@ func (c *Controller) Send(ctx context.Context) error {
 	chatID := c.state.ActiveChatID
 	accountID, generation := c.accountID, c.generation
 	text := strings.TrimSpace(c.state.Draft)
+	draft := c.state.DraftModel.Clone()
+	if draft.Text != c.state.Draft {
+		draft = coremodel.ComposerDraft{Text: c.state.Draft}
+	}
+	draftRevision := draft.Revision
 	reply := c.state.ActiveReply
 	emojiKeys := c.emojiKeys
 	connected := client != nil && client.State() == coremodel.Connected && chatID != ""
@@ -80,11 +97,11 @@ func (c *Controller) Send(ctx context.Context) error {
 		return errors.New("message text is required")
 	}
 	hasEmoji := containsEmojiPlaceholder(text, emojiKeys)
-	markdown := feishu.HasMarkdownSyntax(text)
-	useExtended := reply != nil || hasEmoji || markdown
+	structured := draft.HasFormatting() || len(draft.Entities) > 0
+	useExtended := reply != nil || hasEmoji || structured
 	if useExtended {
 		if _, capable := client.(SendTextWithOptionsClient); !capable {
-			if markdown {
+			if structured {
 				return errors.New("当前客户端不支持富文本消息")
 			}
 			if hasEmoji {
@@ -105,7 +122,10 @@ func (c *Controller) Send(ctx context.Context) error {
 	var confirmedID string
 	var err error
 	if useExtended {
-		opts := feishu.SendTextOptions{EmojiKeys: emojiKeys, Markdown: markdown}
+		opts := feishu.SendTextOptions{EmojiKeys: emojiKeys}
+		if structured {
+			opts.Draft = &draft
+		}
 		if reply != nil {
 			opts.Quote = true
 			opts.RootID = reply.RootID
@@ -158,8 +178,11 @@ func (c *Controller) Send(ctx context.Context) error {
 	c.mu.Unlock()
 
 	outgoing := coremodel.Message{
-		ID: confirmedID, ChatID: chatID, SenderID: accountID, SenderName: "You", Text: text, CreatedAt: time.Now().UTC(),
+		ID: confirmedID, ChatID: chatID, SenderID: accountID, SenderName: "You", Text: draft.PlainText(), CreatedAt: time.Now().UTC(),
 		ChatType: chatType, Position: position, Status: coremodel.MessageStatusNormal, Kind: coremodel.MessageKindText,
+	}
+	if structured {
+		outgoing.ComposerDraft = &draft
 	}
 	if outgoing.ChatType == coremodel.ChatTypeP2P {
 		outgoing.P2P = true
@@ -250,16 +273,23 @@ func (c *Controller) Send(ctx context.Context) error {
 	}
 	if reply != nil {
 		rootToPersist, _ = c.bumpRootReplyCountLocked(chatID, outgoing.RootID, 1)
-		// 仅清理本次发送目标；发送期间用户已切换到另一目标时不破坏新草稿。
-		delete(c.replyDrafts, chatID+"/"+reply.MessageID)
+		// 仅清理本次发送目标且草稿未被继续编辑时；发送期间的新编辑必须保留。
+		key := chatID + "/" + reply.MessageID
+		if current, ok := c.replyDraftModels[key]; !ok || current.Revision == draftRevision {
+			delete(c.replyDrafts, key)
+			delete(c.replyDraftModels, key)
+		}
 	}
-	if activeChat {
+	if activeChat && c.state.DraftModel.Revision == draftRevision {
 		c.state.Draft = ""
+		c.state.DraftModel = coremodel.ComposerDraft{}
 		delete(c.drafts, chatID)
+		delete(c.draftModels, chatID)
 		if reply != nil && c.state.ActiveReply != nil && c.state.ActiveReply.MessageID == reply.MessageID {
 			c.state.ActiveReply = nil
 			delete(c.replies, chatID)
 			c.state.Draft = c.drafts[chatID]
+			c.state.DraftModel = composerDraftOrPlain(c.draftModels[chatID], c.state.Draft)
 		}
 	}
 	c.state.Busy = false

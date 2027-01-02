@@ -140,6 +140,14 @@ type App struct {
 	composerFormatTouched  bool
 	composerFormatMoreOpen bool
 	composerContentWidth   float32
+	composerComposition    string
+	threadComposition      string
+	composerLinkOpen       bool
+	composerLinkURL        string
+	composerLinkError      string
+	composerLinkSelection  [2]int
+	composerLinkAnchorRef  ui.Handle
+	composerLinkInputRef   ui.Handle
 
 	// iter-025：主/详情页输入框焦点句柄，由动作线程请求聚焦。
 	composerInputRef   ui.Handle

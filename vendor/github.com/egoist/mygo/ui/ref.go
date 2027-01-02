@@ -13,6 +13,16 @@ type handleState struct {
 	bindings               []*refState
 	pending, pendingSelect bool
 	options                FocusOptions
+	pendingSelection       bool
+	selectionStart         int
+	selectionEnd           int
+	selectionUntil         uint64
+	compositionText        string
+	compositionCaret       int
+	pendingReplace         bool
+	replaceStart           int
+	replaceEnd             int
+	replaceText            string
 }
 
 type refState struct {
@@ -154,6 +164,21 @@ func (e Element) Bind(r *Handle) Element {
 		panic("ui: Handle bound to two controls in one build")
 	}
 	b.element = e
+	epoch := b.window.runtime().epoch
+	if r.state.pendingSelection && epoch <= r.state.selectionUntil {
+		e.SetTextSelection(r.state.selectionStart, r.state.selectionEnd)
+		if epoch >= r.state.selectionUntil {
+			r.state.pendingSelection = false
+		}
+	}
+	if n := e.node(); n != nil && n.st.editor != nil {
+		if r.state.pendingReplace {
+			n.ReplaceText(r.state.replaceStart, r.state.replaceEnd, r.state.replaceText)
+			r.state.pendingReplace = false
+		}
+		r.state.selectionStart, r.state.selectionEnd = n.TextSelection()
+		r.state.compositionText, r.state.compositionCaret = n.Composition()
+	}
 	return e
 }
 
@@ -179,7 +204,7 @@ func (r Handle) Focused(c *Context) bool {
 func (r Handle) FocusWithin(c *Context) bool {
 	rt := c.runtime()
 	b := (&r).binding(rt, false)
-	if b == nil || b.closed || b.id == 0 {
+	if b == nil || b.closed || b.id == 0 || rt.focused != b.focusID {
 		return false
 	}
 	rt.withinRead = true
@@ -193,6 +218,62 @@ func (r Handle) FocusWithin(c *Context) bool {
 	}
 	return false
 }
+
+// TextSelection returns the bound text input's committed rune selection.
+func (r Handle) TextSelection() (start, end int) {
+	if r.state == nil {
+		return 0, 0
+	}
+	return r.state.selectionStart, r.state.selectionEnd
+}
+
+// SetTextSelection selects runes of the bound text input.
+func (r *Handle) SetTextSelection(start, end int) {
+	if r == nil {
+		return
+	}
+	state := r.init()
+	state.pendingSelection = true
+	state.selectionStart, state.selectionEnd = start, end
+	state.selectionUntil = 3
+	for _, b := range state.bindings {
+		if !b.closed {
+			state.selectionUntil = b.window.runtime().epoch + 3
+			break
+		}
+	}
+	for _, b := range state.bindings {
+		if !b.closed {
+			b.window.runtime().requestFrame()
+			break
+		}
+	}
+}
+
+// ReplaceText replaces a rune range of the bound text input.
+func (r *Handle) ReplaceText(start, end int, text string) {
+	if r == nil {
+		return
+	}
+	state := r.init()
+	state.pendingReplace = true
+	state.replaceStart, state.replaceEnd, state.replaceText = start, end, text
+	for _, b := range state.bindings {
+		if !b.closed {
+			b.window.runtime().requestFrame()
+			break
+		}
+	}
+}
+
+// Composition returns the bound input's current marked text and caret.
+func (r Handle) Composition() (string, int) {
+	if r.state == nil {
+		return "", 0
+	}
+	return r.state.compositionText, r.state.compositionCaret
+}
+
 
 func (c *Context) Focused(ref Handle) bool     { return ref.Focused(c) }
 func (c *Context) FocusWithin(ref Handle) bool { return ref.FocusWithin(c) }

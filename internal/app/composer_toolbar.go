@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/billgone/feicraft/internal/model"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -299,10 +300,61 @@ func (a *App) viewComposerFormatToolbar(c *ui.Context, input ui.Element, draft s
 	}
 }
 
+func composerFormatStyleKind(kind composerFormatKind) (model.ComposerStyleKind, bool) {
+	switch kind {
+	case composerFormatBold:
+		return model.ComposerStyleBold, true
+	case composerFormatStrike:
+		return model.ComposerStyleStrikethrough, true
+	case composerFormatItalic:
+		return model.ComposerStyleItalic, true
+	case composerFormatUnderline:
+		return model.ComposerStyleUnderline, true
+	case composerFormatInlineCode:
+		return model.ComposerStyleInlineCode, true
+	case composerFormatLink:
+		return model.ComposerStyleLink, true
+	default:
+		return 0, false
+	}
+}
+
+func composerFormatBlockKind(kind composerFormatKind) (model.ComposerBlockKind, bool) {
+	switch kind {
+	case composerFormatOrderedList:
+		return model.ComposerBlockOrderedList, true
+	case composerFormatBulletList:
+		return model.ComposerBlockBulletList, true
+	case composerFormatQuote:
+		return model.ComposerBlockQuote, true
+	case composerFormatCodeBlock:
+		return model.ComposerBlockCode, true
+	default:
+		return model.ComposerBlockParagraph, false
+	}
+}
+
+func (a *App) composerFormatActive(kind composerFormatKind) bool {
+	if a.controller == nil {
+		return false
+	}
+	start, end := a.composerInputRef.TextSelection()
+	draft := a.Controller().State().DraftModel
+	if style, ok := composerFormatStyleKind(kind); ok {
+		return draft.StyleActive(start, end, style)
+	}
+	if block, ok := composerFormatBlockKind(kind); ok {
+		return draft.BlockActive(start, end, block)
+	}
+	return false
+}
+
 func (a *App) viewComposerFormatButton(c *ui.Context, input ui.Element, draft string, item composerFormatItem) {
-	start, end := input.TextSelection()
-	active := composerFormatActive(draft, start, end, item.kind)
+	active := a.composerFormatActive(item.kind)
 	button := ui.ButtonBase(c).Size(composerFormatButtonSize, composerFormatButtonSize).Label(item.label).Radius(6).Center().Shrink(0)
+	if item.kind == composerFormatLink {
+		button.Bind(&a.composerLinkAnchorRef)
+	}
 	background, color := ui.Transparent, pal(c).TextSecondary
 	if active {
 		background, color = pal(c).BgSelected, pal(c).Accent
@@ -311,7 +363,11 @@ func (a *App) viewComposerFormatButton(c *ui.Context, input ui.Element, draft st
 	button.Children(func() { ui.Icon(c, item.icon).FontSize(18).TextColor(color) })
 	hoverToolbarTooltip(c, button, item.label)
 	if button.Clicked() {
-		a.applyComposerFormatNow(c, input, draft, item.kind)
+		if item.kind == composerFormatLink {
+			a.openComposerLinkPopover(c)
+		} else {
+			a.applyComposerFormatKindNow(item.kind)
+		}
 	}
 }
 
@@ -320,6 +376,12 @@ func (a *App) viewComposerFormatMore(c *ui.Context, input ui.Element, draft stri
 	menu := ui.MenuBase(c, &open)
 	a.composerFormatMoreOpen = open
 	trigger := menu.Trigger.Size(composerFormatButtonSize, composerFormatButtonSize).Label("更多格式").Radius(6).Center().Shrink(0)
+	for _, item := range items {
+		if item.kind == composerFormatLink {
+			trigger.Bind(&a.composerLinkAnchorRef)
+			break
+		}
+	}
 	applyHoverBackground(c, trigger, ui.Transparent, true)
 	trigger.Children(func() { ui.Icon(c, IconHoverMore).FontSize(18).TextColor(pal(c).TextSecondary) })
 	hoverToolbarTooltip(c, trigger, "更多格式")
@@ -334,20 +396,37 @@ func (a *App) viewComposerFormatMore(c *ui.Context, input ui.Element, draft stri
 				})
 			})
 			if menuItem.Clicked() {
-				a.applyComposerFormatNow(c, input, draft, item.kind)
+				if item.kind == composerFormatLink {
+					a.openComposerLinkPopover(c)
+				} else {
+					a.applyComposerFormatKindNow(item.kind)
+				}
 			}
 		}
 	})
 }
 
-func (a *App) applyComposerFormatNow(c *ui.Context, input ui.Element, draft string, kind composerFormatKind) {
-	start, end := input.TextSelection()
-	next, newStart, newEnd := applyComposerFormat(draft, start, end, kind)
-	input.ReplaceText(start, end, next)
-	input.SetTextSelection(newStart, newEnd)
-	_ = a.controller.SetDraft(next)
-	a.composerInputRef.Focus(c)
-	c.Invalidate()
+func (a *App) applyComposerFormatKindNow(kind composerFormatKind) {
+	if style, ok := composerFormatStyleKind(kind); ok {
+		if kind == composerFormatLink {
+			a.applyComposerLinkNow()
+			return
+		}
+		a.applyComposerStyleNow(style)
+		return
+	}
+	if block, ok := composerFormatBlockKind(kind); ok {
+		a.applyComposerBlockNow(block)
+	}
+}
+
+func (a *App) applyComposerLinkNow() {
+	start, end := a.composerInputRef.TextSelection()
+	draft := a.Controller().State().DraftModel
+	draft.SetLinkURL(start, end, "https://")
+	_ = a.Controller().SetComposerDraft(draft)
+	a.composerInputRef.SetTextSelection(start, end)
+	a.composerInputRef.Focus()
 }
 
 // viewComposerMainToolbar 渲染 Aa、表情、@、截图、更多、展开与发送组。
@@ -382,13 +461,25 @@ func (a *App) viewComposerMainToolbar(c *ui.Context, state nativeState, sendable
 	}
 
 	composerIconButton(c, "提及", IconComposeAt)
-	composerIconBadgeButton(c, "截图", IconComposeScissors)
+	shot := ui.ButtonBase(c).Size(28, 28).Label("截图").Radius(6).Center().Shrink(0)
+	applyHoverBackground(c, shot, ui.Transparent, true)
+	shot.Children(func() {
+		ui.Icon(c, IconComposeScissors).FontSize(16).TextColor(pal(c).TextSecondary)
+		ui.Icon(c, IconBadgeChevron).FontSize(12).TextColor(pal(c).TextMuted).Absolute().Right(0).Bottom(0)
+	})
+	if shot.Clicked() {
+		a.startScreenshot(shot.ClickModifiers()&ui.Shift != 0)
+	}
 	composerIconButton(c, "更多功能", IconComposePlus)
 	composerIconButton(c, "展开", IconComposeExpand)
 
 	send := ui.ButtonBase(c).Size(28, 28).Label("发送").Center().Shrink(0).Disabled(!sendable)
 	applyHoverBackground(c, send, ui.Transparent, sendable)
-	send.Children(func() { ui.Icon(c, IconSend).FontSize(18).TextColor(composerSendIconColor(pal(c), state.draft)) })
+	sendColor := composerSendIconColor(pal(c), state.draft)
+	if a.composerImagePresent() {
+		sendColor = pal(c).Accent
+	}
+	send.Children(func() { ui.Icon(c, IconSend).FontSize(18).TextColor(sendColor) })
 	if send.Clicked() {
 		a.sendNow()
 	}

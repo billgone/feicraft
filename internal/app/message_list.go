@@ -1060,6 +1060,10 @@ func bubbleBackground(c *ui.Context, self bool, message coremodel.Message) ui.Co
 // 有 @提及按段渲染——普通段 TextPrimary、AT 段品牌蓝高亮可点击（命中
 // specialMentionTargets 的特殊目标仅高亮，M1）。
 func (s *messageListState) bodyContent(c *ui.Context, message coremodel.Message, key string) {
+	if message.ComposerDraft != nil {
+		renderStructuredMessageBody(c, message.ComposerDraft)
+		return
+	}
 	text := message.Text
 	track := func(paragraph ui.Element) ui.Element { return s.messageParagraph(c, paragraph, message) }
 	if len(message.Mentions) == 0 {

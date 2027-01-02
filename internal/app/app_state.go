@@ -18,6 +18,7 @@ type nativeState struct {
 	messageRows    []model.Message
 	activeChatID   string
 	draft          string
+	draftModel     model.ComposerDraft
 	busy           bool
 	signedIn       bool
 	connected      bool
@@ -103,6 +104,7 @@ func (a *App) refresh(state uimodel.State) {
 func (a *App) projectState(state uimodel.State) nativeState {
 	return nativeState{
 		status: state.Status, identity: state.Identity, messages: state.Transcript, draft: state.Draft,
+		draftModel: state.DraftModel,
 		selfAvatarURL: state.SelfAvatarURL, selfAvatarKey: state.SelfAvatarKey, accountID: a.controller.AccountID(),
 		messageRows: a.controller.ChatMessages(state.ActiveChatID), activeChatID: state.ActiveChatID,
 		busy: state.Busy, signedIn: state.SignedIn,

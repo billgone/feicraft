@@ -338,26 +338,35 @@ func (a *App) threadPanelComposer(c *ui.Context, state nativeState, thread *uimo
 		ui.Row(c).FillWidth().Height(ComposerBaseHeight).Radius(RadiusComposer).
 			Border(ComposerBorderSize, threadComposerBorder(c)).Background(pal(c).BgComposer).
 			PaddingX(10).Gap(4).AlignItems(ui.Center).Label("线程消息输入区").Children(func() {
-			input := ui.TextInputBase(c, &draft).Bind(&a.threadInputRef).Label("线程回复输入框").Grow(1).FillHeight().Placeholder(placeholder).
-				TextColor(ui.Transparent) // 与主 composer 一致：由富文本显示层绘制文字/表情。
-			ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).PaddingX(10).IgnoreInput(true).Children(func() {
-				renderComposerInput(c, draft, composerComposeOf(input))
+			input := ui.TextAreaBase(c, &draft).Lines(1, 8).Bind(&a.threadInputRef).Label("线程回复输入框").Grow(1).FillHeight().Placeholder(placeholder).
+				FontSize(FontBody).TextColor(pal(c).TextPrimary)
+			previous := thread.DraftModel
+			if previous.Text != thread.Draft {
+				previous = coremodel.ComposerDraft{Text: thread.Draft}
+			}
+			applyComposerDraftToInput(c, input, previous)
+			a.threadComposition, _ = input.Composition()
+			input.OnTextKey(func(key ui.TextKey) bool {
+				if key.Key == ui.KeyEnter && key.Mods == 0 && !key.Composing() && !a.threadInBlock() && actions.Send != nil {
+					actions.Send()
+					c.Invalidate()
+					return true
+				}
+				return false
 			})
 			if input.Shortcut(0, ui.KeyEscape) && actions.Close != nil {
 				actions.Close()
 				c.Invalidate()
 			}
 			if input.Changed() {
+				next := composerDraftFromInput(input, previous, draft)
 				thread.Draft = draft
-				if actions.SetDraft != nil {
+				thread.DraftModel = next
+				if a.controller != nil {
+					_ = a.controller.SetThreadComposerDraft(next)
+				} else if actions.SetDraft != nil {
 					actions.SetDraft(draft)
-				} else if a.controller != nil {
-					_ = a.controller.SetThreadDraft(draft)
 				}
-			}
-			if input.Submitted() && actions.Send != nil {
-				actions.Send()
-				c.Invalidate()
 			}
 			// 官方图标行完整保留；面板内尚未接线的动作显式禁用并给 tooltip，
 			// 不因窄面板而静默消失。

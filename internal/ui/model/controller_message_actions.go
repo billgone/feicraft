@@ -60,8 +60,10 @@ func (c *Controller) BeginReply(messageID string) error {
 		key := rec.chatID + "/" + previous.MessageID
 		if c.state.Draft == "" {
 			delete(c.replyDrafts, key)
+			delete(c.replyDraftModels, key)
 		} else {
 			c.replyDrafts[key] = c.state.Draft
+			c.replyDraftModels[key] = c.state.DraftModel.Clone()
 		}
 	}
 	c.state.ActiveReply = &ReplyReference{MessageID: messageID, RootID: rootID, SenderName: name, Text: text, ThreadID: message.ThreadID}
@@ -69,6 +71,7 @@ func (c *Controller) BeginReply(messageID string) error {
 	key := rec.chatID + "/" + messageID
 	if draft, ok := c.replyDrafts[key]; ok {
 		c.state.Draft = draft
+		c.state.DraftModel = composerDraftOrPlain(c.replyDraftModels[key], draft)
 	}
 	c.commitLocked()
 	c.mu.Unlock()
@@ -84,14 +87,17 @@ func (c *Controller) CancelReply() {
 		key := chatID + "/" + reply.MessageID
 		if c.state.Draft == "" {
 			delete(c.replyDrafts, key)
+			delete(c.replyDraftModels, key)
 		} else {
 			c.replyDrafts[key] = c.state.Draft
+			c.replyDraftModels[key] = c.state.DraftModel.Clone()
 		}
 	}
 	c.state.ActiveReply = nil
 	if chatID != "" {
 		delete(c.replies, chatID)
 		c.state.Draft = c.drafts[chatID]
+		c.state.DraftModel = composerDraftOrPlain(c.draftModels[chatID], c.state.Draft)
 	}
 	c.commitLocked()
 	c.mu.Unlock()

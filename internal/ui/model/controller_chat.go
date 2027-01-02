@@ -74,27 +74,42 @@ func (c *Controller) saveActiveComposerDraftLocked() {
 		key := chatID + "/" + reply.MessageID
 		if c.state.Draft == "" {
 			delete(c.replyDrafts, key)
+			delete(c.replyDraftModels, key)
 		} else {
 			c.replyDrafts[key] = c.state.Draft
+			c.replyDraftModels[key] = c.state.DraftModel.Clone()
 		}
 		return
 	}
 	if c.state.Draft == "" {
 		delete(c.drafts, chatID)
+		delete(c.draftModels, chatID)
 	} else {
 		c.drafts[chatID] = c.state.Draft
+		c.draftModels[chatID] = c.state.DraftModel.Clone()
 	}
 }
 
 // restoreActiveComposerDraftLocked 恢复目标会话主草稿与回复草稿。
 func (c *Controller) restoreActiveComposerDraftLocked(chatID string) {
-	c.state.Draft = c.drafts[chatID]
 	c.state.ActiveReply = c.replies[chatID]
 	if reply := c.state.ActiveReply; reply != nil {
-		if draft, ok := c.replyDrafts[chatID+"/"+reply.MessageID]; ok {
+		key := chatID + "/" + reply.MessageID
+		if draft, ok := c.replyDrafts[key]; ok {
 			c.state.Draft = draft
+			c.state.DraftModel = composerDraftOrPlain(c.replyDraftModels[key], draft)
+			return
 		}
 	}
+	c.state.Draft = c.drafts[chatID]
+	c.state.DraftModel = composerDraftOrPlain(c.draftModels[chatID], c.state.Draft)
+}
+
+func composerDraftOrPlain(draft coremodel.ComposerDraft, text string) coremodel.ComposerDraft {
+	if draft.Text != text {
+		return coremodel.ComposerDraft{Text: text}
+	}
+	return draft.Clone()
 }
 
 // SelectChat 把会话切换为活动会话：清零未读（内存与持久化投影）并把消息区

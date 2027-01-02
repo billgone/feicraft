@@ -59,7 +59,8 @@ func textInputBase(c *context, value *string, multiline bool) *node {
 		ed.compose = ""
 	}
 	ed.rebuild()
-	ed.ranges = ed.ranges[:0]
+	ed.ranges = append(ed.ranges[:0], ed.attributes...)
+	ed.ranges = append(ed.ranges, ed.blockLayoutRanges()...)
 	e.onValueInput(stringInput)
 
 	return e
@@ -251,6 +252,9 @@ func (k TextKey) valid() *editor {
 // before it, which may be ahead of the bound value: that takes what is
 // typed as the next frame is built.
 func (k TextKey) Text() string { return k.valid().String() }
+
+// Composing reports whether an input method currently has marked text.
+func (k TextKey) Composing() bool { return k.valid().compose != "" }
 
 // SetText replaces the text of the input, and its bound value, as the app
 // does by setting the value as the view is built: a composer clears the
@@ -658,13 +662,55 @@ func (e *node) Unselectable() *node {
 	return e
 }
 
-// TextRange styles runes Start up to End of a text input's text: their
-// color, when its alpha is not zero, and their weight, when Weight is set,
-// as a message field shows the mentions in what is typed.
+// TextStyle is a bitmask of inline text attributes.
+type TextStyle uint16
+
+const (
+	TextBold TextStyle = 1 << iota
+	TextItalic
+	TextUnderline
+	TextStrikethrough
+	TextInlineCode
+	TextLink
+)
+
+// TextRange styles runes Start up to End of a text input's text. Color and
+// Weight keep their original meaning; Style carries the attributed-editor
+// flags used by FeiCraft's WYSIWYG composer.
 type TextRange struct {
+	Start, End    int
+	Color         Color
+	Weight        int
+	Style         TextStyle
+	LinkURL       string
+	Background    Color
+	PaddingStart  float32
+	ObjectWidth   float32
+	ObjectHeight  float32
+	ObjectDescent float32
+	Object        func(*Painter, Rect)
+	ObjectText    string
+}
+
+// TextBlockKind identifies a block-level composer attribute.
+type TextBlockKind uint8
+
+const (
+	TextBlockParagraph TextBlockKind = iota
+	TextBlockOrderedList
+	TextBlockBulletList
+	TextBlockQuote
+	TextBlockCode
+)
+
+// TextBlockRange applies a block attribute to the runes of one or more lines.
+type TextBlockRange struct {
 	Start, End int
-	Color      Color
-	Weight     int
+	Kind       TextBlockKind
+	ListStart  int
+	GroupID    string
+	Background Color
+	Accent     Color
 }
 
 // TextRanges styles runs of a text input's text, in the frames that call
@@ -686,6 +732,155 @@ func (e *node) TextRanges(ranges ...TextRange) *node {
 		}
 	}
 	return e
+}
+
+// SetAttributes replaces the persistent inline attributes of an attributed
+// text area. The change is undoable and follows later text edits.
+func (e *node) SetAttributes(ranges ...TextRange) *node {
+	ed := e.st.editor
+	if ed == nil || e.flags&flagEditable == 0 {
+		return e
+	}
+	next := normalizeTextRanges(ranges, ed.buf.n)
+	if textRangesEqual(ed.attributes, next) {
+		return e
+	}
+	beforeAttributes, beforeBlocks := cloneTextRanges(ed.attributes), cloneTextBlocks(ed.blocks)
+	ed.attributes = next
+	ed.ranges = append(ed.ranges[:0], next...)
+	ed.apart = false
+	ed.recordFormat(beforeAttributes, beforeBlocks)
+	return e
+}
+
+// Attributes returns a copy of the persistent inline attributes.
+func (e *node) Attributes() []TextRange {
+	ed := e.st.editor
+	if ed == nil {
+		return nil
+	}
+	return cloneTextRanges(ed.attributes)
+}
+
+// SetBlocks replaces the persistent block attributes of an attributed text
+// area. The change is undoable and follows later text edits.
+func (e *node) SetBlocks(blocks ...TextBlockRange) *node {
+	ed := e.st.editor
+	if ed == nil || e.flags&flagEditable == 0 {
+		return e
+	}
+	next := normalizeTextBlocks(blocks, ed.buf.n)
+	if slices.Equal(ed.blocks, next) {
+		return e
+	}
+	beforeAttributes, beforeBlocks := cloneTextRanges(ed.attributes), cloneTextBlocks(ed.blocks)
+	ed.blocks = next
+	ed.recordFormat(beforeAttributes, beforeBlocks)
+	return e
+}
+
+// Blocks returns a copy of the persistent block attributes.
+func (e *node) Blocks() []TextBlockRange {
+	ed := e.st.editor
+	if ed == nil {
+		return nil
+	}
+	return cloneTextBlocks(ed.blocks)
+}
+
+func normalizeTextRanges(ranges []TextRange, length int) []TextRange {
+	out := make([]TextRange, 0, len(ranges))
+	for _, r := range ranges {
+		r.Start = min(max(r.Start, 0), length)
+		r.End = min(max(r.End, 0), length)
+		if r.End > r.Start {
+			out = append(out, r)
+		}
+	}
+	slices.SortFunc(out, func(a, b TextRange) int {
+		if a.Start != b.Start {
+			return a.Start - b.Start
+		}
+		return a.End - b.End
+	})
+	return out
+}
+
+func normalizeTextBlocks(blocks []TextBlockRange, length int) []TextBlockRange {
+	out := make([]TextBlockRange, 0, len(blocks))
+	for _, b := range blocks {
+		b.Start = min(max(b.Start, 0), length)
+		b.End = min(max(b.End, 0), length)
+		if b.End > b.Start {
+			out = append(out, b)
+		}
+	}
+	slices.SortFunc(out, func(a, b TextBlockRange) int {
+		if a.Start != b.Start {
+			return a.Start - b.Start
+		}
+		return a.End - b.End
+	})
+	return out
+}
+
+func cloneTextRanges(ranges []TextRange) []TextRange {
+	return append([]TextRange(nil), ranges...)
+}
+
+func cloneTextBlocks(blocks []TextBlockRange) []TextBlockRange {
+	return append([]TextBlockRange(nil), blocks...)
+}
+
+func textRangesEqual(a, b []TextRange) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !textRangeValuesEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func textRangeValuesEqual(x, y TextRange) bool {
+	return x.Start == y.Start && x.End == y.End && textRangeStyleEqual(x, y)
+}
+
+func textRangeStyleEqual(x, y TextRange) bool {
+	return x.Color == y.Color && x.Weight == y.Weight &&
+		x.Style == y.Style && x.LinkURL == y.LinkURL && x.Background == y.Background &&
+		x.PaddingStart == y.PaddingStart && x.ObjectWidth == y.ObjectWidth &&
+		x.ObjectHeight == y.ObjectHeight && x.ObjectDescent == y.ObjectDescent &&
+		x.ObjectText == y.ObjectText && (x.Object == nil) == (y.Object == nil)
+}
+
+func (ed *editor) blockLayoutRanges() []TextRange {
+	var out []TextRange
+	for paragraph := 0; paragraph < len(ed.buf.paras); paragraph++ {
+		start, end := ed.buf.start(paragraph), ed.buf.end(paragraph)
+		if start == end {
+			continue
+		}
+		for _, block := range ed.blocks {
+			if block.Start > start || block.End <= start {
+				continue
+			}
+			var padding float32
+			switch block.Kind {
+			case TextBlockOrderedList, TextBlockBulletList:
+				padding = 24
+			case TextBlockQuote:
+				padding = 14
+			}
+			if padding > 0 {
+				out = append(out, TextRange{Start: start, End: min(start+1, end), PaddingStart: padding})
+			}
+			break
+		}
+	}
+	return out
 }
 
 // rangeMerge is what sortRanges reuses from frame to frame.
@@ -737,7 +932,25 @@ func (ed *editor) sortRanges() {
 		if i, ok := m.weights.top(given, from); ok {
 			r.Weight = given[i].Weight
 		}
-		if n := len(out); n > 0 && out[n-1].End == from && out[n-1].Color == r.Color && out[n-1].Weight == r.Weight {
+		for _, candidate := range given {
+			if candidate.Start <= from && candidate.End >= to {
+				r.Style |= candidate.Style
+				if candidate.LinkURL != "" {
+					r.LinkURL = candidate.LinkURL
+				}
+				if candidate.Background.A > 0 {
+					r.Background = candidate.Background
+				}
+				if candidate.PaddingStart > r.PaddingStart {
+					r.PaddingStart = candidate.PaddingStart
+				}
+				if candidate.Object != nil {
+					r.ObjectWidth, r.ObjectHeight, r.ObjectDescent = candidate.ObjectWidth, candidate.ObjectHeight, candidate.ObjectDescent
+					r.Object, r.ObjectText = candidate.Object, candidate.ObjectText
+				}
+			}
+		}
+		if n := len(out); n > 0 && out[n-1].End == from && textRangeStyleEqual(out[n-1], r) {
 			out[n-1].End = to // a run as one, as an attributed string's
 			continue
 		}

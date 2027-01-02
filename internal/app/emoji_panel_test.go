@@ -40,6 +40,9 @@ func TestEmojiPanelNamesPreferredUniqueAndSorted(t *testing.T) {
 func TestViewEmojiPanelInsertAndDismiss(t *testing.T) {
 	controller := uimodel.NewController(uimodel.ControllerConfig{})
 	defer controller.Close()
+	if err := controller.SetDraft("原文"); err != nil {
+		t.Fatal(err)
+	}
 	a := &App{controller: controller, emojiPanelOpen: true}
 	state := nativeState{draft: "原文"}
 	tester := ui.NewTesterWith(func(c *ui.Context) {
@@ -55,8 +58,12 @@ func TestViewEmojiPanelInsertAndDismiss(t *testing.T) {
 	if err := tester.Click("笑哭"); err != nil {
 		t.Fatal(err)
 	}
-	if got := controller.State().Draft; got != "原文[笑哭]" {
-		t.Fatalf("插入表情后的草稿 = %q", got)
+	gotState := controller.State()
+	if gotState.Draft != "\uFFFC原文" {
+		t.Fatalf("插入表情后的草稿 = %q", gotState.Draft)
+	}
+	if len(gotState.DraftModel.Entities) != 1 || gotState.DraftModel.Entities[0].Key != emojiReactionKey("笑哭") {
+		t.Fatalf("插入表情实体 = %#v", gotState.DraftModel.Entities)
 	}
 	if a.emojiPanelOpen {
 		t.Fatal("插入表情后面板应关闭")

@@ -89,7 +89,8 @@ func bufferInputBase(c *context, value *TextBuffer, multiline bool) *node {
 	}
 	e.textClient = ed.client
 	ed.rebuild()
-	ed.ranges = ed.ranges[:0]
+	ed.ranges = append(ed.ranges[:0], ed.attributes...)
+	ed.ranges = append(ed.ranges, ed.blockLayoutRanges()...)
 	e.onValueInput(bufferInput)
 
 	return e

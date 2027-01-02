@@ -208,6 +208,7 @@ type State struct {
 	SelfAvatarKey string
 	Transcript    string
 	Draft         string
+	DraftModel    coremodel.ComposerDraft
 	Busy          bool
 	SignedIn      bool
 	Connection    coremodel.ConnectionState
@@ -508,15 +509,19 @@ type Controller struct {
 	// 成功后登记（失败可重试）；in-flight 按会话防并发。不落库，重连后重拉。
 	urlPreviewAttempts map[string]struct{}
 	urlPreviewInFlight map[string]bool
-	// drafts 是 per-chat 输入框草稿（iter-023，2026-12-29 官方
-	// handleUpdatePostDraft 以 chatId 为键实证）：切出会话收起当前草稿，
-	// 切入会话恢复其草稿，发送成功清空该会话草稿。仅内存（store schema
-	// 禁改，跨重启草稿持久化留待 schema 变更时一并设计）。
-	drafts map[string]string
-	// replyDrafts/threadDrafts 分别按 chatID/messageID 与 chatID/rootID 隔离，
-	// 不写入 store schema；重启后的持久化沿用主草稿的内存边界。
-	replyDrafts  map[string]string
-	threadDrafts map[string]string
+	// drafts 是 per-chat 可见文本草稿；draftModels 等保存 WYSIWYG 属性。
+	// 切出会话收起、切入恢复、发送成功清空；仅内存，不改 store schema。
+	drafts            map[string]string
+	draftModels       map[string]coremodel.ComposerDraft
+	replyDrafts       map[string]string
+	replyDraftModels  map[string]coremodel.ComposerDraft
+	threadDrafts      map[string]string
+	threadDraftModels map[string]coremodel.ComposerDraft
+	draftRevision     uint64
+	// imageDrafts 按完整 composer source 隔离内存图片草稿；imageRevision
+	// 防止发送中的旧结果清掉用户刚插入的新图片。
+	imageDrafts   map[string]coremodel.ComposerImage
+	imageRevision uint64
 	// replies 是 per-chat 引用回复条（2026-12-29 用户指令，与草稿同一
 	// 模式）：引用/取消/发送只作用于活动会话，切换时随会话收起与恢复。
 	replies map[string]*ReplyReference
@@ -582,8 +587,12 @@ func NewController(cfg ControllerConfig) *Controller {
 		urlPreviewAttempts:      map[string]struct{}{},
 		urlPreviewInFlight:      map[string]bool{},
 		drafts:                  map[string]string{},
+		draftModels:             map[string]coremodel.ComposerDraft{},
 		replyDrafts:             map[string]string{},
+		replyDraftModels:        map[string]coremodel.ComposerDraft{},
 		threadDrafts:            map[string]string{},
+		threadDraftModels:       map[string]coremodel.ComposerDraft{},
+		imageDrafts:             map[string]coremodel.ComposerImage{},
 		replies:                 map[string]*ReplyReference{},
 	}
 	// 迭代 014 M5：inner_text 与元素树拼接不一致时上报 Error 日志（树权威，
@@ -649,6 +658,7 @@ func (c *Controller) SmokeTest() error {
 		}
 		s.Transcript = prefix + "You: smoke"
 		s.Draft = ""
+		s.DraftModel = coremodel.ComposerDraft{}
 	})
 	return nil
 }

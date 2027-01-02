@@ -9,20 +9,27 @@ import (
 	coremodel "github.com/billgone/feicraft/internal/model"
 )
 
-func TestSendMarkdownUsesRichTextOptions(t *testing.T) {
+func TestSendStructuredDraftUsesRichTextOptions(t *testing.T) {
 	chat := newReactionChat()
 	controller := reactionController(t, chat)
-	if err := controller.SetDraft("**粗体** [笑哭]"); err != nil {
+	draft := coremodel.ComposerDraft{
+		Text:   "粗体\uFFFC",
+		Styles: []coremodel.ComposerTextStyle{{Start: 0, End: 2, Bold: true}},
+		Entities: []coremodel.ComposerEntity{
+			{Start: 2, End: 3, Kind: coremodel.ComposerEntityEmoji, Key: "LOL", ObjectText: "😀"},
+		},
+	}
+	if err := controller.SetComposerDraft(draft); err != nil {
 		t.Fatal(err)
 	}
 	if err := controller.Send(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if chat.quoteCalls != 1 {
-		t.Fatalf("Markdown 发送应走 SendTextWithOptions，got %d", chat.quoteCalls)
+		t.Fatalf("结构化草稿应走 SendTextWithOptions，got %d", chat.quoteCalls)
 	}
-	if !chat.quoteOptions.Markdown {
-		t.Fatal("Markdown 草稿未设置 Markdown=true")
+	if chat.quoteOptions.Draft == nil || chat.quoteOptions.Markdown {
+		t.Fatalf("结构化草稿选项 = %#v", chat.quoteOptions)
 	}
 	if got := controller.State().Draft; got != "" {
 		t.Fatalf("发送成功草稿 = %q, want empty", got)
@@ -46,29 +53,31 @@ func TestSendPlainTextStaysTextPath(t *testing.T) {
 	}
 }
 
-func TestSendMarkdownFailureKeepsDraft(t *testing.T) {
+func TestSendStructuredDraftFailureKeepsDraft(t *testing.T) {
 	chat := newReactionChat()
 	chat.quoteErr = errors.New("mock failure")
 	controller := reactionController(t, chat)
-	if err := controller.SetDraft("~~删除线~~"); err != nil {
+	draft := coremodel.ComposerDraft{Text: "删除线", Styles: []coremodel.ComposerTextStyle{{Start: 0, End: 3, Strikethrough: true}}}
+	if err := controller.SetComposerDraft(draft); err != nil {
 		t.Fatal(err)
 	}
 	if err := controller.Send(context.Background()); err == nil {
 		t.Fatal("Mock 失败应返回错误")
 	}
-	if got := controller.State().Draft; got != "~~删除线~~" {
-		t.Fatalf("失败后草稿 = %q, want preserved", got)
+	if got := controller.State().DraftModel; got.Text != draft.Text || len(got.Styles) != 1 || !got.Styles[0].Strikethrough {
+		t.Fatalf("失败后草稿 = %#v", got)
 	}
 }
 
-func TestSendMarkdownWithoutRichTextCapabilityFailsExplicitly(t *testing.T) {
+func TestSendStructuredDraftWithoutRichTextCapabilityFailsExplicitly(t *testing.T) {
 	controller := reactionController(t, newReactionChat())
 	base := newFakeChat()
 	base.state = coremodel.Connected
 	controller.mu.Lock()
 	controller.client = base
 	controller.mu.Unlock()
-	if err := controller.SetDraft("**粗体**"); err != nil {
+	draft := coremodel.ComposerDraft{Text: "粗体", Styles: []coremodel.ComposerTextStyle{{Start: 0, End: 2, Bold: true}}}
+	if err := controller.SetComposerDraft(draft); err != nil {
 		t.Fatal(err)
 	}
 	if err := controller.Send(context.Background()); err == nil || !strings.Contains(err.Error(), "富文本") {

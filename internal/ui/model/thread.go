@@ -24,6 +24,7 @@ type ThreadDetailState struct {
 	Root          *coremodel.Message
 	Replies       []coremodel.Message
 	Draft         string
+	DraftModel    coremodel.ComposerDraft
 }
 
 // syncActiveThreadLocked 把消息登记表的最新根计数与回复投影到详情快照。
@@ -49,6 +50,7 @@ func (c *Controller) syncActiveThreadLocked() {
 	}
 	thread.Replies = mergeMessages(0, thread.Replies, related)
 	thread.Draft = c.threadDrafts[thread.ChatID+"/"+thread.RootID]
+	thread.DraftModel = composerDraftOrPlain(c.threadDraftModels[thread.ChatID+"/"+thread.RootID], thread.Draft)
 }
 
 // HasReplyDraft 返回活动会话中目标消息是否有非空回复草稿。
@@ -236,8 +238,10 @@ func (c *Controller) closeActiveThreadLocked() {
 		key := thread.ChatID + "/" + thread.RootID
 		if thread.Draft == "" {
 			delete(c.threadDrafts, key)
+			delete(c.threadDraftModels, key)
 		} else {
 			c.threadDrafts[key] = thread.Draft
+			c.threadDraftModels[key] = thread.DraftModel.Clone()
 		}
 	}
 	c.state.ActiveThread = nil
@@ -260,18 +264,29 @@ func (c *Controller) CloseThread() {
 
 // SetThreadDraft 只编辑当前根消息的面板草稿。
 func (c *Controller) SetThreadDraft(text string) error {
+	return c.SetThreadComposerDraft(coremodel.ComposerDraft{Text: text})
+}
+
+// SetThreadComposerDraft 更新当前根消息的结构化面板草稿。
+func (c *Controller) SetThreadComposerDraft(draft coremodel.ComposerDraft) error {
+	draft.Normalize()
 	c.mu.Lock()
 	thread := c.state.ActiveThread
 	if thread == nil {
 		c.mu.Unlock()
 		return errors.New("详情页未打开")
 	}
-	thread.Draft = text
+	c.draftRevision++
+	draft.Revision = c.draftRevision
+	thread.Draft = draft.Text
+	thread.DraftModel = draft.Clone()
 	key := thread.ChatID + "/" + thread.RootID
-	if text == "" {
+	if draft.IsEmpty() {
 		delete(c.threadDrafts, key)
+		delete(c.threadDraftModels, key)
 	} else {
-		c.threadDrafts[key] = text
+		c.threadDrafts[key] = draft.Text
+		c.threadDraftModels[key] = draft.Clone()
 	}
 	c.mu.Unlock()
 	c.changed()
@@ -361,6 +376,11 @@ func (c *Controller) SendThread(ctx context.Context) error {
 	chatID, rootID := thread.ChatID, thread.RootID
 	viewGeneration := c.threadViewGeneration
 	text := strings.TrimSpace(thread.Draft)
+	draft := thread.DraftModel.Clone()
+	if draft.Text != thread.Draft {
+		draft = coremodel.ComposerDraft{Text: thread.Draft}
+	}
+	draftRevision := draft.Revision
 	client, accountID, generation := c.client, c.accountID, c.generation
 	emojiKeys := c.emojiKeys
 	if text == "" {
@@ -380,7 +400,7 @@ func (c *Controller) SendThread(ctx context.Context) error {
 	c.state.Status = "Sending…"
 	c.mu.Unlock()
 	c.changed()
-	confirmedID, err := sender.SendTextWithOptions(ctx, chatID, text, feishuThreadSendOptions(emojiKeys, rootID))
+	confirmedID, err := sender.SendTextWithOptions(ctx, chatID, text, feishuThreadSendOptions(emojiKeys, rootID, &draft))
 	if err != nil {
 		c.mu.Lock()
 		currentConnection := c.client == client && c.generation == generation
@@ -417,8 +437,11 @@ func (c *Controller) SendThread(ctx context.Context) error {
 	}
 	root := *thread.Root
 	outgoing := coremodel.Message{ID: strings.TrimSpace(confirmedID), ChatID: chatID, RootID: rootID, ParentID: rootID,
-		ThreadID: root.ThreadID, SenderID: accountID, SenderName: "You", Text: text, CreatedAt: time.Now().UTC(),
+		ThreadID: root.ThreadID, SenderID: accountID, SenderName: "You", Text: draft.PlainText(), CreatedAt: time.Now().UTC(),
 		ChatType: root.ChatType, Position: position, Status: coremodel.MessageStatusNormal, Kind: coremodel.MessageKindText}
+	if draft.HasFormatting() || len(draft.Entities) > 0 {
+		outgoing.ComposerDraft = &draft
+	}
 	c.mu.Unlock()
 	stored, inserted, persistErr := c.persistMessage(c.ctx, accountID, outgoing, store.OriginSent, false)
 	if persistErr == nil && !inserted && c.store != nil {
@@ -483,10 +506,16 @@ func (c *Controller) SendThread(ctx context.Context) error {
 		active.RootID == rootID && c.threadViewGeneration == viewGeneration {
 		active.Replies = mergeMessages(0, active.Replies, []coremodel.Message{stored})
 		active.TargetReplyID = stored.ID
-		active.Draft = ""
+		if active.DraftModel.Revision == draftRevision {
+			active.Draft = ""
+			active.DraftModel = coremodel.ComposerDraft{}
+		}
 		active.Error = ""
 	}
-	delete(c.threadDrafts, chatID+"/"+rootID)
+	if current, ok := c.threadDraftModels[chatID+"/"+rootID]; !ok || current.Revision == draftRevision {
+		delete(c.threadDrafts, chatID+"/"+rootID)
+		delete(c.threadDraftModels, chatID+"/"+rootID)
+	}
 	rootToPersist, _ := c.bumpRootReplyCountLocked(chatID, rootID, 1)
 	c.state.Busy = false
 	c.state.Status = "Message sent."
@@ -596,7 +625,7 @@ func (c *Controller) ForwardThreadToChats(ctx context.Context, targetChatIDs []s
 }
 
 // feishuThreadSendOptions 对应官方 ChatThreadList 的 thread_input：root=parent=根，false。
-func feishuThreadSendOptions(emojiKeys map[string]string, rootID string) feishu.SendTextOptions {
+func feishuThreadSendOptions(emojiKeys map[string]string, rootID string, draft *coremodel.ComposerDraft) feishu.SendTextOptions {
 	inThread := false
-	return feishu.SendTextOptions{Quote: true, RootID: rootID, ParentID: rootID, ReplyInThread: &inThread, EmojiKeys: emojiKeys}
+	return feishu.SendTextOptions{Quote: true, RootID: rootID, ParentID: rootID, ReplyInThread: &inThread, EmojiKeys: emojiKeys, Draft: draft}
 }

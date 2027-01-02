@@ -444,6 +444,7 @@ func (c *Controller) SignOut(ctx context.Context) error {
 	c.state.Identity = initialIdentity
 	c.state.Transcript = initialTranscript
 	c.state.Draft = ""
+	c.state.DraftModel = coremodel.ComposerDraft{}
 	c.state.ActiveChatID = ""
 	c.resetChatsLocked()
 	c.state.Status = "Signed out."

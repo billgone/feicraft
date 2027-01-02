@@ -12,6 +12,7 @@ import (
 
 // cloneActionState 深拷贝动作投影，避免 UI 与后台消费者共享 map/slice/指针。
 func cloneActionState(state State) State {
+	state.DraftModel = state.DraftModel.Clone()
 	sourceFlagged := state.FlaggedMessages
 	sourcePinned := state.PinnedMessages
 	sourcePinInfos := state.PinInfos
@@ -45,6 +46,7 @@ func cloneActionState(state State) State {
 	}
 	if state.ActiveThread != nil {
 		thread := *state.ActiveThread
+		thread.DraftModel = thread.DraftModel.Clone()
 		if thread.Root != nil {
 			root := *thread.Root
 			thread.Root = &root
@@ -355,8 +357,12 @@ func (c *Controller) resetChatsLocked() {
 	c.stateRefreshGen = map[string]uint64{}
 	c.messageRefreshInFlight = map[string]messageRefreshFlight{}
 	c.drafts = map[string]string{}
+	c.draftModels = map[string]coremodel.ComposerDraft{}
 	c.replyDrafts = map[string]string{}
+	c.replyDraftModels = map[string]coremodel.ComposerDraft{}
 	c.threadDrafts = map[string]string{}
+	c.threadDraftModels = map[string]coremodel.ComposerDraft{}
+	c.state.DraftModel = coremodel.ComposerDraft{}
 	c.replies = map[string]*ReplyReference{}
 	c.urlPreviewAttempts = map[string]struct{}{}
 	c.urlPreviewInFlight = map[string]bool{}
