@@ -16,8 +16,8 @@ const (
 )
 
 const (
-	p2pChatID   = "oc_mock_peer"
-	groupChatID = "oc_mock_group"
+	p2pChatID   = "750000000000000001"
+	groupChatID = "750000000000000002"
 )
 
 type chat struct {
@@ -168,7 +168,7 @@ func (s *imState) nextMessageID() string {
 
 func (s *imState) nextChatID() string {
 	s.chatSeq++
-	return fmt.Sprintf("oc_mock_new_%d", s.chatSeq)
+	return fmt.Sprint(750000000000000100 + s.chatSeq)
 }
 
 // chatOrdered 返回按最近活跃时间降序的会话快照（feed 顺序）。

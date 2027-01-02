@@ -152,6 +152,24 @@ func newPinSurfaceApp(t *testing.T) (*App, *ui.Tester, *pinSurfaceClient) {
 	return a, tester, client
 }
 
+func TestPinSurfaceContextMenuPinClickWiresController(t *testing.T) {
+	a, tester, client := newPinSurfaceApp(t)
+	deliverActionsMessage(t, a, tester, client.messageActionsClient, "109", "oc_pin_click", "ou_a", "点击 Pin 接线")
+	if err := tester.RightClick("点击 Pin 接线"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Pin"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return s.PinnedMessages["109"] != "" })
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if _, ok := client.pins["109"]; !ok {
+		t.Fatal("右键 Pin 点击未调用 Pin 创建能力")
+	}
+}
+
 func TestPinSurfaceHeaderOpensOfficialPanelAndReturnsToMessage(t *testing.T) {
 	a, tester, client := newPinSurfaceApp(t)
 	deliverActionsMessage(t, a, tester, client.messageActionsClient, "101", "oc_pin_surface", "ou_a", "Pin 面板原文")

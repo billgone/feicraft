@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	testP2PChat  = "oc_mock_peer"
-	testGroup    = "oc_mock_group"
+	testP2PChat  = "750000000000000001"
+	testGroup    = "750000000000000002"
 	testPeerUser = "ou_mock_peer"
 	testBotUser  = "ou_mock_bot"
 )
@@ -35,6 +35,44 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, what string)
 
 // 全链路：登录→连接→控制面推送→客户端收到；发送→服务端状态更新；
 // 补收发现两个会话；cmd 64 解析会话名；cmd 40 已读推进。
+func TestMockPinActionAcceptsSeededChat(t *testing.T) {
+	server, profile := startMock(t)
+	redirection, err := netenv.NewRedirection(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := &memVault{}
+	service, err := auth.New(auth.Options{Vault: vault, HTTP: redirection.AuthHTTPClient(), LoginPacer: func(context.Context) {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	session, err := service.Login(ctx)
+	if err != nil {
+		t.Fatalf("登录失败: %v", err)
+	}
+	client, err := feishu.New(feishu.Options{
+		Session: session, Tickets: service,
+		HTTP: redirection.GatewayHTTPClient(),
+		Dial: redirection.WSDialer("https://open-dev.feishu.cn"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runErr := make(chan error, 1)
+	go func() { runErr <- client.Run(ctx) }()
+	waitFor(t, 10*time.Second, func() bool { return client.State() == model.Connected }, "客户端进入 Connected")
+	pin, err := client.CreateMessageChatPin(ctx, testP2PChat, "740000000000000101", false)
+	if err != nil {
+		t.Fatalf("Mock 内置会话应可直接 Pin: %v", err)
+	}
+	if pin.GetId() <= 0 || pin.GetMessagePinData().GetMessageId() != 740000000000000101 {
+		t.Fatalf("Mock Pin 响应不完整: %+v", pin)
+	}
+	_ = server
+}
+
 func TestMockServesProductionClient(t *testing.T) {
 	server, profile := startMock(t)
 	redirection, err := netenv.NewRedirection(profile)
