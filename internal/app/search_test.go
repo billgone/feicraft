@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/billgone/feicraft/internal/contacts"
 	"github.com/billgone/feicraft/internal/search"
 	"github.com/billgone/feicraft/internal/store"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestSearchPaneTesterSearchSelectAndJump(t *testing.T) {
@@ -173,6 +174,9 @@ type searchPaneService struct {
 	messagePage search.MessagesResult
 	chatPage    search.ChatsResult
 	contactPage search.ContactsResult
+	remotePage  contacts.SearchPage
+	remoteErr   error
+	lastRemote  contacts.SearchRequest
 	err         error
 	messageN    int
 	lastRequest search.Request
@@ -190,6 +194,12 @@ func (s *searchPaneService) SearchChats(context.Context, search.Request) (search
 }
 func (s *searchPaneService) SearchContacts(context.Context, search.Request) (search.ContactsResult, error) {
 	return s.contactPage, s.err
+}
+func (s *searchPaneService) Search(_ context.Context, request contacts.SearchRequest) (contacts.SearchPage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastRemote = request
+	return s.remotePage, s.remoteErr
 }
 func (s *searchPaneService) messageCalls() int {
 	s.mu.Lock()
@@ -231,4 +241,27 @@ func waitSearchPane(t *testing.T, tester *ui.Tester, ready func() bool) {
 		runtime.Gosched()
 	}
 	t.Fatal(fmt.Sprintf("搜索窗格状态未就绪: %v", tester.Texts()))
+}
+
+func TestSearchPaneForwardSearchUsesRemoteOnly(t *testing.T) {
+	service := &searchPaneService{remotePage: contacts.SearchPage{Results: []contacts.SearchResult{
+		{ID: "ou_a", Type: 1, Title: "张三"},
+		{ID: "oc_g", Type: 3, Title: "研发群"},
+	}}}
+	pane, err := NewSearchPane(service, func(Target) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane.SetAccountID("account")
+	results, err := pane.ForwardSearch(context.Background(), "研发")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || service.lastRemote.Query != "研发" {
+		t.Fatalf("官方全局搜索结果 = %+v request=%+v", results, service.lastRemote)
+	}
+	service.remoteErr = errors.New("remote failed")
+	if _, err := pane.ForwardSearch(context.Background(), "x"); err == nil {
+		t.Fatal("远端搜索失败不得静默降级")
+	}
 }

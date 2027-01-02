@@ -7,8 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/billgone/feicraft/internal/contacts"
 	"github.com/billgone/feicraft/internal/search"
+	"github.com/egoist/mygo/ui"
 )
 
 const (
@@ -74,6 +75,32 @@ func NewSearchPane(service SearchService, onJump func(Target)) (*SearchPane, err
 		return nil, errors.New("搜索跳转回调未配置")
 	}
 	return &SearchPane{service: service, onJump: onJump, mode: SearchMessages, selected: -1}, nil
+}
+
+// ForwardSearchService 是转发选择器使用的官方全局搜索窄接口；生产
+// search.Service 满足，测试可注入假实现。
+type ForwardSearchService interface {
+	Search(context.Context, contacts.SearchRequest) (contacts.SearchPage, error)
+}
+
+// ForwardSearch 仅返回服务端全局搜索结果（用户/机器人/群），不混入本地
+// 缓存，也不在失败时静默降级为本地过滤。
+func (p *SearchPane) ForwardSearch(ctx context.Context, query string) ([]contacts.SearchResult, error) {
+	service, ok := p.service.(ForwardSearchService)
+	if !ok {
+		return nil, errors.New("当前搜索服务不支持官方全局搜索")
+	}
+	p.mu.RLock()
+	accountID := p.accountID
+	p.mu.RUnlock()
+	if strings.TrimSpace(accountID) == "" {
+		return nil, errors.New("搜索账号不能为空")
+	}
+	page, err := service.Search(ctx, contacts.SearchRequest{Query: query, PageSize: 50})
+	if err != nil {
+		return nil, err
+	}
+	return page.Results, nil
 }
 
 // SetAccountID 绑定当前登录账号；集成层切换账号时必须调用。

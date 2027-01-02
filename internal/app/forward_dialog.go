@@ -80,6 +80,12 @@ type forwardContactResult struct {
 	err    error
 }
 
+type forwardSearchResult struct {
+	seq     int
+	options []forwardOption
+	err     error
+}
+
 // forwardDialogState 是转发弹窗的视图线程状态（沿用 messageActionsUIState
 // 的单线程纪律：网络 goroutine 只经 done 通道回投）。
 type forwardDialogState struct {
@@ -95,10 +101,17 @@ type forwardDialogState struct {
 	contacts        []forwardContact
 	contactsLoading bool
 	contactsErr     string
-	pending         bool
-	done            chan error
-	contactDone     chan forwardContactResult
-	scroll          ui.ListState
+	// remoteOptions/searchDone 是官方全局搜索结果（用户/机器人/群）；查询
+	// 变化时递增 searchSeq，旧结果由视图线程丢弃。
+	remoteOptions []forwardOption
+	searchDone    chan forwardSearchResult
+	searchSeq     int
+	searching     bool
+	searchErr     string
+	pending       bool
+	done          chan error
+	contactDone   chan forwardContactResult
+	scroll        ui.ListState
 }
 
 func (s *forwardDialogState) reset(messageID string, thread bool) {
@@ -111,6 +124,10 @@ func (s *forwardDialogState) reset(messageID string, thread bool) {
 	s.pending = false
 	s.done = nil
 	s.contactsErr = ""
+	s.remoteOptions = nil
+	s.searchErr = ""
+	s.searching = false
+	s.searchSeq++
 }
 
 func (s *forwardDialogState) clearResult() {
@@ -211,6 +228,56 @@ func (a *App) startForwardContactsFetch() {
 		}
 		select {
 		case dialog.contactDone <- result:
+		default:
+		}
+		a.invalidateWindow()
+	}()
+}
+
+// startForwardSearch 调用官方全局搜索窄接口；失败显式暴露，不降级为本地过滤。
+func (a *App) startForwardSearch(query string) {
+	dialog := a.messageActions.forwardDialog
+	query = strings.TrimSpace(query)
+	if query == "" {
+		dialog.remoteOptions = nil
+		dialog.searchErr = ""
+		dialog.searching = false
+		dialog.searchSeq++
+		return
+	}
+	if a.searchPane == nil {
+		dialog.searchErr = "官方全局搜索服务未挂载"
+		return
+	}
+	dialog.searchSeq++
+	seq := dialog.searchSeq
+	dialog.searching = true
+	dialog.searchErr = ""
+	if dialog.searchDone == nil {
+		dialog.searchDone = make(chan forwardSearchResult, 1)
+	}
+	go func() {
+		results, err := a.searchPane.ForwardSearch(context.Background(), query)
+		options := make([]forwardOption, 0, len(results))
+		if err == nil {
+			for _, result := range results {
+				option := forwardOption{id: result.ID, name: result.Title}
+				switch result.Type {
+				case 3: // GROUP_CHAT：会话 id，直接转发。
+					option.kind = forwardOptionChat
+				case 2: // BOT：用户 id，先建单聊。
+					option.kind = forwardOptionContact
+					option.bot = true
+				default: // USER。
+					option.kind = forwardOptionContact
+				}
+				if option.id != "" {
+					options = append(options, option)
+				}
+			}
+		}
+		select {
+		case dialog.searchDone <- forwardSearchResult{seq: seq, options: options, err: err}:
 		default:
 		}
 		a.invalidateWindow()
@@ -347,6 +414,19 @@ func (a *App) drainForwardDialogResults() {
 		default:
 		}
 	}
+	if dialog.searchDone != nil {
+		select {
+		case result := <-dialog.searchDone:
+			if result.seq == dialog.searchSeq {
+				dialog.searching = false
+				dialog.remoteOptions = result.options
+				if result.err != nil {
+					dialog.searchErr = "官方全局搜索失败：" + result.err.Error()
+				}
+			}
+		default:
+		}
+	}
 	if dialog.contactDone != nil {
 		select {
 		case result := <-dialog.contactDone:
@@ -431,6 +511,15 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 			}
 			// 目标列表。
 			options := forwardChatOptions(state.chats, dialog.contacts, dialog.query)
+			if strings.TrimSpace(dialog.query) != "" {
+				options = dialog.remoteOptions
+			}
+			if dialog.searching {
+				ui.Text(c, "正在搜索…").FontSize(FontAux).TextColor(forwardColorCount).Padding(12, 4)
+			}
+			if dialog.searchErr != "" {
+				ui.Text(c, dialog.searchErr).FontSize(FontAux).TextColor(forwardColorError).SingleLine()
+			}
 			ui.Scroll(c).Grow(1).Children(func() {
 				ui.Column(c).FillWidth().Gap(0).Children(func() {
 					for _, option := range options {
@@ -477,11 +566,7 @@ func (a *App) viewForwardSearchBox(c *ui.Context, dialog *forwardDialogState) {
 		Placeholder("搜索").Label("搜索转发目标").FontSize(FontBody).
 		TextColor(forwardColorTitle).Disabled(dialog.pending)
 	if input.Changed() {
-		// 联系人缓存懒加载：首次搜索才拉取（官方为开窗即拉取；本地通讯录
-		// 窗格可能未挂载，懒加载避免未使用即报错）。
-		if strings.TrimSpace(dialog.query) != "" && dialog.contacts == nil && !dialog.contactsLoading && dialog.contactsErr == "" {
-			a.startForwardContactsFetch()
-		}
+		a.startForwardSearch(dialog.query)
 		a.invalidateWindow()
 	}
 	border := forwardColorBorderIdle

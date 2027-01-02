@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billgone/feicraft/internal/contacts"
 	"github.com/billgone/feicraft/internal/feishu"
 	coremodel "github.com/billgone/feicraft/internal/model"
 	uimodel "github.com/billgone/feicraft/internal/ui/model"
@@ -45,16 +46,16 @@ type messageActionsClient struct {
 	sendTexts      []string
 	p2pCreateCalls []string
 	// chatInfos 非空时 PullChats 走自定义表（iter-043 几何测试注入成员数）。
-	chatInfos map[string]coremodel.ChatInfo
-	pullBatch       coremodel.ReactionBatch
-	pullErr         error
-	putErr          error
-	forwardErr      error
-	sendErr         error
-	pullGate        chan struct{}
-	forwardGate     chan struct{}
-	sendGate        chan struct{}
-	events          chan coremodel.ReactionEvent
+	chatInfos   map[string]coremodel.ChatInfo
+	pullBatch   coremodel.ReactionBatch
+	pullErr     error
+	putErr      error
+	forwardErr  error
+	sendErr     error
+	pullGate    chan struct{}
+	forwardGate chan struct{}
+	sendGate    chan struct{}
+	events      chan coremodel.ReactionEvent
 }
 
 func newMessageActionsClient() *messageActionsClient {
@@ -558,6 +559,13 @@ func TestMessageActionsForwardDialogMultiSelect(t *testing.T) {
 func TestMessageActionsForwardDialogSearch(t *testing.T) {
 	client := newMessageActionsClient()
 	a, tester := newMessageActionsApp(t, client)
+	searchService := &searchPaneService{remotePage: contacts.SearchPage{Results: []contacts.SearchResult{{ID: "ou_b", Type: 1, Title: "乙会话"}}}}
+	pane, err := NewSearchPane(searchService, func(Target) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pane.SetAccountID("ou_me")
+	a.searchPane = pane
 	deliverActionsMessage(t, a, tester, client, "om_target", "oc_b", "ou_b", "目标会话消息")
 	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "搜索转发")
 	if err := a.Controller().SelectChat("oc_a"); err != nil {
