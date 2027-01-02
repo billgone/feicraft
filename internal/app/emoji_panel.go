@@ -14,8 +14,13 @@ import (
 )
 
 // viewEmojiPanel 渲染表情选择器 Overlay：全屏透明背景层（点击卡外/Esc 关闭，
-// 复用资料卡关闭模式）+ 面板（AttachTo composer 上方）。面板内含官方默认
+// 复用资料卡关闭模式）+ 面板（AttachTo composer 表情按钮上方）。面板内含官方默认
 // 表情网格（Row.Wrap 每行 8 个），点击插入 [xxx] 占位到输入框。
+const (
+	emojiPanelTriggerGap     = float32(16)
+	emojiPanelTriggerOffsetX = float32(10)
+)
+
 func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
 	if !a.emojiPanelOpen {
 		return
@@ -24,18 +29,16 @@ func (a *App) viewEmojiPanel(c *ui.Context, state nativeState) {
 		// 全屏透明背景层（Modal 吸收卡外点击；ButtonBase 无外观可点击）。
 		back := ui.ButtonBase(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().Label("表情面板背景").Shrink(0)
 		escaped := back.OverlayShortcut(0, ui.KeyEscape)
-		// 面板容器（AttachTo composer 上方：面板底对齐 composer 顶）。
-		// 右对齐于 composer 右缘（官方表情面板在输入框右上方，非居中）：
-		// 显式 Absolute 右缘=消息区右缘-16，底边=composer 顶-8。
+		// 官方 messenger.asar 的 popupAlign 为 bc→tc、offset[-10,-16]：
+		// 面板顶中锚到表情按钮底中，再上移 16 DIP、左移 10 DIP。
 		panel := ui.Column(c).Width(320).Radius(8).Background(pal(c).BgNav).Padding(8).Gap(6).
 			Label("表情选择器")
 		if a.emojiAnchor.Valid() {
-			// 锚定整个 composer 容器（含回复区），面板底边位于其顶边上方
-			// 8 DIP；回复态随 82 DIP 容器上移，不遮挡回复条。
-			panel.AttachTo(a.emojiAnchor, ui.AnchorTopEnd, ui.AnchorBottomEnd).MarginBottom(8)
+			panel.AttachTo(a.emojiAnchor, ui.AnchorBottom, ui.AnchorTop).
+				MarginBottom(emojiPanelTriggerGap).MarginRight(emojiPanelTriggerOffsetX)
 		} else {
-			// 独立渲染测试无 composer 容器时，保留以窗口底边为基准的
-			// 46/82 DIP 锚点；生产路径始终使用实际容器 AttachTo。
+			// 独立渲染测试无表情按钮时，保留以窗口底边为基准的
+			// 46/82 DIP 锚点；生产路径始终使用实际按钮 AttachTo。
 			panel.Absolute().Right(ComposerInset).Bottom(composerReplyHeight(state.activeReply != nil) + 8)
 		}
 		panel.Children(func() {

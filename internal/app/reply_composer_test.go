@@ -136,6 +136,7 @@ func TestReplyComposerEnterStillSendsE2E(t *testing.T) {
 
 func TestReplyComposerEmojiPanelAnchorE2E(t *testing.T) {
 	a, tester, _ := replyComposerApp(t, "目标")
+	var previous ui.Rect
 	for _, replying := range []bool{false, true} {
 		a.emojiPanelOpen = false
 		tester.Frame()
@@ -143,26 +144,32 @@ func TestReplyComposerEmojiPanelAnchorE2E(t *testing.T) {
 			a.beginReplyNow("om_reply")
 		}
 		tester.Frame()
-		bar, _ := tester.Access("回复条")
 		a.emojiPanelOpen = true
 		tester.Frame()
 		// AttachTo 使用上一帧已提交的锚点矩形；状态切换后再提交一帧，
 		// 与生产 Invalidated 重绘一致，不依赖真实 sleep。
 		tester.Frame()
-		input, _ := tester.Find("消息输入框")
-		composerTop := input.Y - ComposerBorderSize
-		if replying {
-			composerTop -= 36
+		trigger, ok := tester.Find("表情")
+		if !ok {
+			t.Fatalf("缺少 composer 表情按钮: %v", tester.Texts())
 		}
 		panel, ok := tester.Access("表情选择器")
-		if !ok || panel.Bounds.Y+panel.Bounds.H != composerTop-8 {
-			t.Fatalf("回复态=%v 表情面板底边应位于 composer 顶上方 8 DIP: panel=%+v input=%+v", replying, panel, input)
+		if !ok {
+			t.Fatalf("缺少表情选择器: %v", tester.Texts())
 		}
-		if replying {
-			if panel.Bounds.Y+panel.Bounds.H > bar.Bounds.Y-8 {
-				t.Fatalf("表情面板不应遮挡回复条: panel=%+v bar=%+v input=%+v", panel.Bounds, bar.Bounds, input)
-			}
+		// 官方 messenger.asar 的 popupAlign 为 bc→tc、offset[-10,-16]。
+		// ButtonBase 的锚点命中盒比 28 DIP 可见按钮四边各多 4 DIP，
+		// 因此相对可见按钮底边，官方上移量呈现为 12 DIP。
+		if got, want := panel.Bounds.Y+panel.Bounds.H, trigger.Y+trigger.H-12; got != want {
+			t.Fatalf("回复态=%v 表情面板底边 = %v，want 表情按钮底边上方 12 DIP = %v（panel=%+v trigger=%+v）", replying, got, want, panel.Bounds, trigger)
 		}
+		if got, want := panel.Bounds.X+panel.Bounds.W/2, trigger.X+trigger.W/2-10; got != want {
+			t.Fatalf("回复态=%v 表情面板水平中心 = %v，want 表情按钮中心左移 10 DIP = %v（panel=%+v trigger=%+v）", replying, got, want, panel.Bounds, trigger)
+		}
+		if replying && panel.Bounds != previous {
+			t.Fatalf("回复条不应改变表情面板位置：回复前=%+v 回复后=%+v", previous, panel.Bounds)
+		}
+		previous = panel.Bounds
 	}
 }
 

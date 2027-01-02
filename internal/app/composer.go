@@ -50,9 +50,9 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 	draft := state.draft
 	sendable := !state.busy && state.connected && state.hasChat && strings.TrimSpace(draft) != ""
 	replying := state.activeReply != nil
-	a.emojiAnchor = ui.Column(c).FillWidth().Shrink(0).PaddingRight(ComposerInset).PaddingLeft(ComposerInset).Label("composer区域").Key("composer-emoji-anchor")
+	composerColumn := ui.Column(c).FillWidth().Shrink(0).PaddingRight(ComposerInset).PaddingLeft(ComposerInset).Label("composer区域").Key("composer-emoji-anchor")
 	ui.Column(c).FillWidth().Shrink(0).PaddingTop(ComposerInset).PaddingBottom(ComposerInset).Children(func() {
-		a.emojiAnchor.Children(func() {
+		composerColumn.Children(func() {
 			if reply := state.activeReply; reply != nil {
 				a.viewReplyBar(c, reply)
 			}
@@ -87,6 +87,9 @@ func (a *App) viewComposer(c *ui.Context, state nativeState) {
 					if item.name == "表情" {
 						// 表情按钮接线（iter-023）：点击弹出表情选择器面板。
 						emojiBtn := ui.ButtonBase(c).Size(28, 28).Label("表情").Radius(6).Center().Shrink(0)
+						// 官方表情面板锚定按钮本身（bc→tc，offset[-10,-16]），
+						// 不锚定含回复条/状态区的整个 composer 容器。
+						a.emojiAnchor = emojiBtn
 						// 常态透明，hover 才显示 HoverFill；误把 HoverFill 当 base
 						// 会让按钮永久涂灰（既有截图角标像素测试据此暴露）。
 						applyHoverBackground(c, emojiBtn, ui.Transparent, true)
