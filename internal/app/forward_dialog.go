@@ -75,25 +75,30 @@ type forwardOption struct {
 	bot         bool
 }
 
+type forwardContactResult struct {
+	people []forwardContact
+	err    error
+}
+
 // forwardDialogState 是转发弹窗的视图线程状态（沿用 messageActionsUIState
 // 的单线程纪律：网络 goroutine 只经 done 通道回投）。
 type forwardDialogState struct {
 	open      bool
 	messageID string // 普通消息 id 或话题根消息 id
 	thread    bool   // true=话题/详情页合并转发（cmd 1201）
-	multi     bool   // 多选模式（官方 FORWARD_PANEL_MULTIPLE_SELECT，会话内记忆）
+	multi     bool   // 多选模式（官方 FORWARD_PANEL_MULTIPLE_SELECT，持久化记忆）
 	query     string
 	selected  map[string]bool
 	selOrder  []string
 	// contacts 是弹窗打开时一次拉取的组织内联系人缓存；contactsErr 非空时
 	// 红字展示（禁静默兜底）。
-	contacts       []forwardContact
+	contacts        []forwardContact
 	contactsLoading bool
-	contactsErr    string
-	pending        bool
-	done           chan error
-	contactDone    chan struct{}
-	scroll         ui.ListState
+	contactsErr     string
+	pending         bool
+	done            chan error
+	contactDone     chan forwardContactResult
+	scroll          ui.ListState
 }
 
 func (s *forwardDialogState) reset(messageID string, thread bool) {
@@ -170,6 +175,7 @@ func (a *App) openForwardNow(messageID string) {
 	a.messageActions.moreOpen = false
 	a.messageActions.notice = ""
 	a.messageActions.forwardDialog.reset(messageID, false)
+	a.messageActions.forwardDialog.multi = a.forwardMultiSelected()
 	a.invalidateWindow()
 }
 
@@ -180,6 +186,7 @@ func (a *App) openThreadForwardNow(rootID string) {
 	a.messageActions.moreOpen = false
 	a.messageActions.notice = ""
 	a.messageActions.forwardDialog.reset(rootID, true)
+	a.messageActions.forwardDialog.multi = a.forwardMultiSelected()
 	a.invalidateWindow()
 }
 
@@ -192,20 +199,18 @@ func (a *App) startForwardContactsFetch() {
 	}
 	dialog.contactsLoading = true
 	if dialog.contactDone == nil {
-		dialog.contactDone = make(chan struct{}, 1)
+		dialog.contactDone = make(chan forwardContactResult, 1)
 	}
 	go func() {
 		people, err := a.forwardPickContacts(context.Background(), forwardMaxSelected*20)
-		dialog.contactsLoading = false
-		if err != nil {
-			dialog.contactsErr = err.Error()
-		} else {
+		result := forwardContactResult{err: err}
+		if err == nil {
 			for _, person := range people {
-				dialog.contacts = append(dialog.contacts, forwardContact{ID: person.ID, Name: person.Name, Alias: person.Alias})
+				result.people = append(result.people, forwardContact{ID: person.ID, Name: person.Name, Alias: person.Alias})
 			}
 		}
 		select {
-		case dialog.contactDone <- struct{}{}:
+		case dialog.contactDone <- result:
 		default:
 		}
 		a.invalidateWindow()
@@ -216,7 +221,13 @@ func (a *App) startForwardContactsFetch() {
 // 同一回调）；切回单选清空勾选。
 func (a *App) toggleForwardMultiNow() {
 	dialog := a.messageActions.forwardDialog
-	dialog.multi = !dialog.multi
+	multi := !dialog.multi
+	if err := a.persistForwardMulti(multi); err != nil {
+		a.messageActions.notice = "转发面板偏好保存失败：" + err.Error()
+		a.invalidateWindow()
+		return
+	}
+	dialog.multi = multi
 	dialog.selected = map[string]bool{}
 	dialog.selOrder = nil
 	a.invalidateWindow()
@@ -317,27 +328,35 @@ func (a *App) confirmForwardMultiNow() {
 // 弹窗并红字展示（禁静默兜底）。
 func (a *App) drainForwardDialogResults() {
 	dialog := a.messageActions.forwardDialog
-	if dialog == nil || dialog.done == nil {
+	if dialog == nil {
 		return
 	}
-	select {
-	case err := <-dialog.done:
-		dialog.clearResult()
-		if err == nil {
-			dialog.open = false
-			dialog.messageID = ""
-			dialog.selected = map[string]bool{}
-			dialog.selOrder = nil
-			dialog.query = ""
-		} else {
-			a.messageActions.notice = err.Error()
+	if dialog.done != nil {
+		select {
+		case err := <-dialog.done:
+			dialog.clearResult()
+			if err == nil {
+				dialog.open = false
+				dialog.messageID = ""
+				dialog.selected = map[string]bool{}
+				dialog.selOrder = nil
+				dialog.query = ""
+			} else {
+				a.messageActions.notice = err.Error()
+			}
+		default:
 		}
-	default:
 	}
 	if dialog.contactDone != nil {
 		select {
-		case <-dialog.contactDone:
+		case result := <-dialog.contactDone:
 			dialog.contactDone = nil
+			dialog.contactsLoading = false
+			if result.err != nil {
+				dialog.contactsErr = result.err.Error()
+			} else {
+				dialog.contacts = result.people
+			}
 		default:
 		}
 	}

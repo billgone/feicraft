@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	_ "embed"
+	"log/slog"
 
 	"github.com/billgone/feicraft/internal/tray"
 
@@ -154,6 +155,10 @@ func (a *App) Run() error {
 	if dir != "" {
 		a.loadAppearanceState(dir)
 		a.loadZoomState(dir)
+		// iter-043：官方转发面板单/多选模式记忆；损坏文件显式记录，不静默回退。
+		if err := a.loadForwardPreference(dir); err != nil {
+			slog.Warn("转发面板偏好读取失败", "component", "app", "error", err)
+		}
 	}
 	a.runtime.applyAppearance(a.Appearance())
 	mygo.App.SetVersion(Version)

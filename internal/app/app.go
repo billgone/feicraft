@@ -148,6 +148,12 @@ type App struct {
 	appearanceDir string
 	settingsOpen  bool
 
+	// forwardMulti 是官方转发面板单/多选模式的持久化记忆（iter-043 用户
+	// 裁决补齐）；forwardPrefsDir 与 appearanceDir 共用用户数据目录。
+	forwardMu       sync.RWMutex
+	forwardMulti    bool
+	forwardPrefsDir string
+
 	// persistMu 保护 persistenceOverride（Mock Profile 的持久化目录隔离，
 	// 迭代 021）：仅在 Run 前由 SetPersistenceDir 写入，Run 内读取。
 	persistMu           sync.Mutex
