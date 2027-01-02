@@ -125,8 +125,14 @@ func (a *App) signOutNow() { go func() { _ = a.controller.SignOut(context.Backgr
 
 // selectChatNow 响应聊天列表点击，切换活动会话。
 func (a *App) selectChatNow(chatID string) {
-	// 选择会话只提交本地投影；资料解析与已读上报由控制器异步完成。
+	// 选择会话只提交本地投影；资料解析与已读上报由控制器异步处理。
 	// 在点击帧内同步提交，避免高负载下 goroutine 调度丢失随后打开的视图。
+	a.closeMessageMenus()
+	a.closePinPanelNow()
+	a.messageActions.confirm = nil
+	if a.messageActions.reactionPickerFromContext {
+		a.messageActions.closeReactionPicker()
+	}
 	_ = a.controller.SelectChat(chatID)
 	a.closeChatNotifications(chatID)
 }

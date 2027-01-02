@@ -228,6 +228,14 @@ type State struct {
 	ActiveReactions map[string][]ReactionView
 	ActionStatus    string
 	ActionBusy      map[string]bool
+	// FlaggedMessages/PinnedMessages/PinInfos/StickyPins/Translations/RemovedMessages
+	// 是 iter-044 消息菜单动作的只读投影；键均为消息 ID。
+	FlaggedMessages map[string]bool
+	PinnedMessages  map[string]string
+	PinInfos        map[string]MessagePinInfo
+	StickyPins      map[string]bool
+	Translations    map[string]MessageTranslation
+	RemovedMessages map[string]bool
 	ActiveReply     *ReplyReference
 	// ActiveReplyDrafts 按消息 ID 标记存在非空回复草稿，供工具条 badge。
 	ActiveReplyDrafts map[string]bool
@@ -470,10 +478,13 @@ type Controller struct {
 	// reactionBusy/forwardBusy/muteBusy/muteAtAllBusy 按消息或会话 ID 共享
 	// 单飞；reactionUpdateMu 串行化落库与提交。muteBusy 是免打扰切换单飞
 	// （iter-020 M1）；muteAtAllBusy 是"@所有人"免打扰切换单飞（iter-020 M2）。
-	reactionBusy         map[string]bool
-	forwardBusy          map[string]bool
-	muteBusy             map[string]bool
-	muteAtAllBusy        map[string]bool
+	reactionBusy  map[string]bool
+	forwardBusy   map[string]bool
+	muteBusy      map[string]bool
+	muteAtAllBusy map[string]bool
+	// messageMenuBusy 与 State.ActionBusy 使用同一 action:<id> 键，覆盖
+	// flag/pin/stickyPin/copyLink/translate/delete/deriveToDoc/pinInfo。
+	messageMenuBusy      map[string]bool
 	reactionUpdateMu     sync.Mutex
 	selfReactionVersions map[string]int64
 	// emojiKeys 是 UI 注入的默认表情占位名→官方 EMOTION key 映射。
@@ -483,6 +494,15 @@ type Controller struct {
 	// 后连接时重拉）：条目总数与命中的会话 id 集。
 	flagCount    int
 	flaggedChats map[string]bool
+	// 消息菜单动作投影（iter-044）。除 RemovedMessages 由 SQLite tombstone
+	// 持久化外，其余为当前账号会话内的内存状态，切账号时清空。
+	flaggedMessages map[string]bool
+	pinnedMessages  map[string]string
+	pinChats        map[string]string
+	pinInfos        map[string]MessagePinInfo
+	stickyPins      map[string]bool
+	translations    map[string]MessageTranslation
+	removedMessages map[string]bool
 	// urlPreviewAttempts/urlPreviewInFlight 是链接预览实体拉取（cmd 1310/1329，
 	// iter-023 方案 C）的防重与在途标记：attempts 键 chatID/messageID/url，
 	// 成功后登记（失败可重试）；in-flight 按会话防并发。不落库，重连后重拉。
@@ -531,7 +551,9 @@ func NewController(cfg ControllerConfig) *Controller {
 		store: cfg.Store, onNewMessage: cfg.OnNewMessage, catchup: cfg.Catchup,
 		ctx: ctx, cancel: cancel,
 		state: State{Status: initialStatus, Identity: initialIdentity, Transcript: initialTranscript, Connection: coremodel.Disconnected,
-			ActiveReactions: map[string][]ReactionView{}, ActionBusy: map[string]bool{}, ActiveReplyDrafts: map[string]bool{}},
+			ActiveReactions: map[string][]ReactionView{}, ActionBusy: map[string]bool{}, ActiveReplyDrafts: map[string]bool{},
+			FlaggedMessages: map[string]bool{}, PinnedMessages: map[string]string{}, PinInfos: map[string]MessagePinInfo{}, StickyPins: map[string]bool{},
+			Translations: map[string]MessageTranslation{}, RemovedMessages: map[string]bool{}},
 		chats:                   map[string]*chatRecord{},
 		resolvedNames:           map[string]string{},
 		resolvedProfiles:        map[string]feishu.Profile{},
@@ -544,8 +566,16 @@ func NewController(cfg ControllerConfig) *Controller {
 		forwardBusy:             map[string]bool{},
 		muteBusy:                map[string]bool{},
 		muteAtAllBusy:           map[string]bool{},
+		messageMenuBusy:         map[string]bool{},
 		selfReactionVersions:    map[string]int64{},
 		flaggedChats:            map[string]bool{},
+		flaggedMessages:         map[string]bool{},
+		pinnedMessages:          map[string]string{},
+		pinChats:                map[string]string{},
+		pinInfos:                map[string]MessagePinInfo{},
+		stickyPins:              map[string]bool{},
+		translations:            map[string]MessageTranslation{},
+		removedMessages:         map[string]bool{},
 		profileGen:              map[string]uint64{},
 		stateRefreshGen:         map[string]uint64{},
 		messageRefreshInFlight:  map[string]messageRefreshFlight{},

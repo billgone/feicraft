@@ -189,6 +189,15 @@ var gatewayCommands = map[int32]commandHandler{
 	cmdRecentTransmitTargets:       (*Server).cmdRecentTransmitTargets,
 	cmdRecentVisitTargets:          (*Server).cmdRecentVisitTargets,
 	proto.CommandPullPacketsBySids: (*Server).cmdPullPacketsBySids,
+	cmdUpdateMessageFlags:          (*Server).cmdUpdateMessageFlags,
+	cmdCreateMessageChatPin:        (*Server).cmdCreateMessageChatPin,
+	cmdDeleteUniversalPin:          (*Server).cmdDeleteUniversalChatPin,
+	cmdGetChatPinInfo:              (*Server).cmdGetChatPinInfo,
+	cmdStickChatPinToTop:           (*Server).cmdStickChatPinToTop,
+	cmdPutMessageLink:              (*Server).cmdPutMessageLink,
+	cmdTranslateMessagesV3:         (*Server).cmdTranslateMessagesV3,
+	cmdRemoveMessagesUser:          (*Server).cmdRemoveMessagesFromUser,
+	cmdDeriveMessagesToDoc:         (*Server).cmdDeriveMessagesToDoc,
 }
 
 // requireChat 校验会话存在；缺失按显式错误返回（禁静默兜底）。

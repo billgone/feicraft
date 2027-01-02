@@ -121,7 +121,7 @@ func (c *Controller) dropMessageCachesLocked(chatID, messageID string) {
 
 func (c *Controller) messageIDResidentLocked(messageID, exceptChatID string) bool {
 	for chatID, rec := range c.chats {
-		if chatID == exceptChatID {
+		if chatID == exceptChatID || rec == nil {
 			continue
 		}
 		for _, message := range rec.log {

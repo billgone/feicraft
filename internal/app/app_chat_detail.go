@@ -172,6 +172,8 @@ func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
 				ui.Text(c, "选择一个会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary)
 			})
 		}
+		a.ensureChatPinInfoNow(state.activeChatID)
+		a.viewStickyBanner(c, state)
 		// 历史加载入口：是否还有更早位置由控制器判定；已到最早位置时加载为
 		// 无操作，避免可用位置快照延迟导致按钮被上一帧的禁用状态吞掉点击。
 		ui.Row(c).Height(28).Center().Shrink(0).Children(func() {
@@ -196,5 +198,6 @@ func (a *App) viewChatDetailContent(c *ui.Context, state nativeState) {
 		a.messageList.view(c, state.messageRows, "Chat messages will appear here.")
 		a.viewComposer(c, state)
 		a.viewMessageActionOverlays(c, state)
+		a.viewPinPanel(c, state)
 	})
 }

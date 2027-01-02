@@ -60,10 +60,22 @@ type messageActionsUIState struct {
 	lastSelectedMessage string
 	// menuOpen/source/messageID/chatID 是 Hover More、普通右键与线程右键的
 	// 统一菜单状态；同一时刻只允许一个消息菜单打开。
-	menuOpen      bool
-	menuSource    messageMenuSource
-	menuMessageID string
-	menuChatID    string
+	menuOpen         bool
+	menuSource       messageMenuSource
+	menuMessageID    string
+	menuChatID       string
+	confirm          *messageConfirmState
+	menuPending      map[string]bool
+	menuDone         map[string]chan messageMenuActionResult
+	clipboardPending string
+	openURLPending   string
+	toastPending     string
+	pinPanelOpen     bool
+	pinPanelChatID   string
+	pinPanelQuery    string
+	pinPanelSelected string
+	pinInfoRequests  map[string]bool
+	pinInfoDone      chan string
 	// threadHovered 记录上一帧整个详情消息行的 hover，用于按需构建隐藏工具条。
 	threadHovered map[string]bool
 	notice        string
@@ -95,6 +107,15 @@ func (a *App) initMessageActionsUI() {
 	}
 	if a.messageActions.threadHovered == nil {
 		a.messageActions.threadHovered = map[string]bool{}
+	}
+	if a.messageActions.menuPending == nil {
+		a.messageActions.menuPending = map[string]bool{}
+	}
+	if a.messageActions.menuDone == nil {
+		a.messageActions.menuDone = map[string]chan messageMenuActionResult{}
+	}
+	if a.messageActions.pinInfoRequests == nil {
+		a.messageActions.pinInfoRequests = map[string]bool{}
 	}
 }
 
@@ -290,11 +311,20 @@ func (a *App) copyMessageTextNow(c *ui.Context, text string) {
 }
 
 func (a *App) drainMessageActionResults() {
+	a.drainMessageMenuResults()
 	if done := a.messageActions.noticeDone; done != nil {
 		select {
 		case notice := <-done:
 			a.messageActions.notice = notice
 			a.messageActions.noticeDone = nil
+		default:
+		}
+	}
+	if done := a.messageActions.pinInfoDone; done != nil {
+		select {
+		case notice := <-done:
+			a.messageActions.notice = notice
+			a.messageActions.pinInfoDone = nil
 		default:
 		}
 	}
@@ -318,6 +348,43 @@ func (a *App) actionStatusText(state nativeState) string {
 
 func (a *App) viewMessageActionOverlays(c *ui.Context, state nativeState) {
 	a.drainMessageActionResults()
+	if a.messageActions.menuOpen {
+		valid := a.messageActions.menuChatID == state.activeChatID
+		if valid {
+			found := false
+			for _, message := range state.messageRows {
+				if message.ID == a.messageActions.menuMessageID {
+					found = true
+					break
+				}
+			}
+			valid = found
+		}
+		if !valid {
+			a.closeMessageMenus()
+		}
+	}
+	if a.messageActions.pinPanelOpen && a.messageActions.pinPanelChatID != state.activeChatID {
+		a.closePinPanelNow()
+	}
+	if text := a.messageActions.clipboardPending; text != "" {
+		a.messageActions.clipboardPending = ""
+		c.WriteClipboardThen(text, func(err error) {
+			if err != nil {
+				a.messageActions.notice = "复制失败，请重试"
+			}
+			a.invalidateWindow()
+		})
+	}
+	if url := a.messageActions.openURLPending; url != "" {
+		a.messageActions.openURLPending = ""
+		c.OpenURL(url)
+	}
+	if message := a.messageActions.toastPending; message != "" {
+		a.messageActions.toastPending = ""
+		c.Toast(message)
+	}
+	a.viewMessageConfirm(c)
 	// iter-043：官方「转发」与「创建群组并转发」双弹窗（forward_dialog.go /
 	// forward_group_dialog.go），替代旧占位弹窗。
 	a.viewForwardDialog(c, state)

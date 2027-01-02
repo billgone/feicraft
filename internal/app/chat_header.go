@@ -129,6 +129,17 @@ func (a *App) viewChatHeader(c *ui.Context, data chatHeaderData) {
 				botBadge(c)
 			}
 			ui.Spacer(c)
+			// iter-044：存在 Pin 时显示官方顶部入口，点击打开右侧 Pin 面板。
+			if a.controller != nil {
+				if state := a.nativeState(); len(chatPinnedMessages(state, state.activeChatID)) > 0 {
+					pin := ui.ButtonBase(c).Size(28, 28).Label("Pin 消息").Tooltip("全部置顶").Radius(6).Center().Shrink(0)
+					applyHoverBackground(c, pin, ui.Transparent, true)
+					pin.Children(func() { ui.Icon(c, IconMenuPin).FontSize(18).TextColor(pal(c).TextSecondary) })
+					if pin.Clicked() {
+						a.openPinPanelNow(state.activeChatID)
+					}
+				}
+			}
 			// 工具区 5 枚（iter-009 N-1，AC-14）：除"更多"外置灰占位。
 			headerIconButton(c, "会话搜索", IconSearch)
 			headerIconButton(c, "音视频通话", IconNavMeeting)

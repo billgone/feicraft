@@ -81,6 +81,19 @@ type UserCache struct {
 	ExpiresAt     *time.Time
 }
 
+// MessageRemover 是可选的本地删除能力（iter-044 cmd 1200）。实现必须在
+// 同一事务内写入 tombstone 并移除原消息，且后续 Append 不得让该消息复活。
+// 独立成接口避免破坏仅实现旧 MessageStore 的测试替身。
+type MessageRemover interface {
+	RemoveMessages(ctx context.Context, accountID, chatID string, messageIDs []string) error
+}
+
+// MessageRemovalLister 是可选的 tombstone 枚举能力，用于账号恢复时显式校验
+// 本地删除集；基础 MessageRemover 不强制实现。
+type MessageRemovalLister interface {
+	ListRemovedMessages(ctx context.Context, accountID, chatID string) ([]string, error)
+}
+
 // MessageStore 是控制器唯一可见的持久化接口；实现必须按账号隔离。
 type MessageStore interface {
 	Append(ctx context.Context, row Message) (AppendResult, error)

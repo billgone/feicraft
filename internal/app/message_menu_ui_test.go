@@ -129,6 +129,42 @@ func TestMessageMenuContextOnLinkPreview(t *testing.T) {
 	requireMenuTexts(t, tester, "表情回复", "回复", "转发", "创建话题", "标记", "Pin", "删除")
 }
 
+func TestMessageMenuStateHelpersAndPresentation(t *testing.T) {
+	a := &App{}
+	message := coremodel.Message{ID: "om_state", ChatID: "oc_state", RootID: "om_state"}
+	a.openMessageMenu(messageMenuSourceContext, message)
+	if !a.messageMenuOpenFor(message.ID) || a.messageActions.menuChatID != message.ChatID || a.messageActions.menuSource != messageMenuSourceContext {
+		t.Fatalf("统一菜单状态未记录来源与目标: %+v", a.messageActions)
+	}
+	a.closeMessageMenus()
+	if a.messageMenuOpenFor(message.ID) {
+		t.Fatal("关闭后不应仍报告菜单打开")
+	}
+	if icon := messageMenuIcon("unknown"); icon != nil {
+		t.Fatal("未知图标必须返回 nil")
+	}
+	state := nativeState{
+		flaggedMessages: map[string]bool{message.ID: true},
+		pinnedMessages:  map[string]string{message.ID: "1"},
+		stickyPins:      map[string]bool{message.ID: true},
+		translations: map[string]uimodel.MessageTranslation{
+			message.ID: {DisplayRule: "WITH_ORIGINAL"},
+		},
+	}
+	present := a.messageMenuPresentation(state, message)
+	if !present.Flagged || !present.Pinned || !present.Sticky || !present.ThreadRoot || present.Translation != messageTranslationExpanded {
+		t.Fatalf("菜单动态状态投影不完整: %+v", present)
+	}
+	state.translations[message.ID] = uimodel.MessageTranslation{DisplayRule: "ONLY_TRANSLATION"}
+	if got := a.messageMenuPresentation(state, message).Translation; got != messageTranslationShowing {
+		t.Fatalf("仅译文状态 = %v", got)
+	}
+	state.translations[message.ID] = uimodel.MessageTranslation{DisplayRule: "NO_TRANSLATION"}
+	if got := a.messageMenuPresentation(state, message).Translation; got != messageTranslationNone {
+		t.Fatalf("无译文状态 = %v", got)
+	}
+}
+
 func TestMessageMenuContextReactionReusesPicker(t *testing.T) {
 	client := newMessageActionsClient()
 	a, tester := newMessageActionsApp(t, client)

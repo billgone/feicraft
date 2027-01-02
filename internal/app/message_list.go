@@ -190,6 +190,10 @@ type messageListState struct {
 	list     ui.ListState
 	chatID   string
 	revealID string
+	// highlightID/highlightUntil 是官方「回到原文」定位高亮：3 秒黄色
+	// 淡出，由 messageBlink 的 yellow-highlight-blink keyframe 取证。
+	highlightID    string
+	highlightUntil time.Time
 	// Now 返回当前时间（相对日期分隔文案的判定基准）；nil 使用 time.Now，
 	// 测试注入固定时钟保证确定性。
 	Now func() time.Time
@@ -294,6 +298,8 @@ func (s *messageListState) reset(chatID string) {
 	}
 	s.chatID = chatID
 	s.revealID = ""
+	s.highlightID = ""
+	s.highlightUntil = time.Time{}
 	s.hoverKeep = ""
 	s.list = ui.ListState{}
 	s.selected = -1
@@ -352,6 +358,44 @@ func (s *messageListState) revealMessage(chatID, messageID string) {
 	}
 	s.revealID = messageID
 	s.reset(chatID)
+}
+
+// highlightMessage 在目标消息已加载时启动官方 3 秒定位高亮。
+func (s *messageListState) highlightMessage(chatID, messageID string) {
+	if messageID == "" {
+		return
+	}
+	s.reset(chatID)
+	s.highlightID = messageID
+	s.highlightUntil = s.clock().Add(3 * time.Second)
+}
+
+func messageHighlightColor(c *ui.Context, p palette, until time.Time) ui.Color {
+	remaining := until.Sub(c.Now())
+	if remaining <= 0 {
+		return ui.Transparent
+	}
+	if remaining > 3*time.Second {
+		remaining = 3 * time.Second
+	}
+	alpha := float32(remaining) / float32(3*time.Second)
+	if p.MessageHighlightDark {
+		return ui.RGBA(71, 52, 9, alpha)
+	}
+	return ui.RGBA(252, 249, 220, alpha*0.8)
+}
+
+func (s *messageListState) applyMessageHighlight(c *ui.Context, element ui.Element, messageID string) {
+	if s.highlightID != messageID {
+		return
+	}
+	if !s.highlightUntil.IsZero() && !c.Now().Before(s.highlightUntil) {
+		s.highlightID = ""
+		s.highlightUntil = time.Time{}
+		return
+	}
+	element.Background(messageHighlightColor(c, pal(c), s.highlightUntil))
+	c.After(s.highlightUntil.Sub(c.Now()))
 }
 
 // cachedModel 返回无障碍摘要与行模型缓存；指纹、别名指纹、selfID 或本地
@@ -531,7 +575,9 @@ func linkPreviewOf(message coremodel.Message) (coremodel.URLPreview, bool) {
 func (s *messageListState) linkPreviewRow(c *ui.Context, row displayRow, message coremodel.Message, preview coremodel.URLPreview, key string) {
 	sender := s.senderName(message)
 	var card ui.Element
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
+	rowEl := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start)
+	s.applyMessageHighlight(c, rowEl, message.ID)
+	rowEl.Children(func() {
 		if row.self && !s.threadPlain {
 			content := ui.Column(c).FillWidth().Gap(2)
 			content.Children(func() {
@@ -656,7 +702,9 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 	// 行容器：悬停工具条与时间标签画进窗口覆盖层（不参与行布局，行高
 	// 稳定）；回应 pill 常驻消息下方。
 	key := s.hoverKey(row, message)
-	ui.Row(c).FillWidth().Padding(2, 12).AlignItems(ui.Start).Children(func() {
+	rowEl := ui.Row(c).FillWidth().Padding(2, 12).AlignItems(ui.Start)
+	s.applyMessageHighlight(c, rowEl, message.ID)
+	rowEl.Children(func() {
 		if s.app != nil && s.app.messageActions.messageMultiSelect && s.app.messageActions.messageSelectChat == s.chatID {
 			s.messageMultiSelectCheckbox(c, message)
 			ui.Box(c).Width(8).Shrink(0)

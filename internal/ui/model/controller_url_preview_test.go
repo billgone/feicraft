@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ type urlPreviewChat struct {
 	aspectRatio float32
 	err         error
 	empty       bool
+	response    map[string][]coremodel.URLPreview
 }
 
 func (f *urlPreviewChat) PullMessagePreviews(_ context.Context, _ string, requests map[string][]coremodel.URLPreview) (map[string][]coremodel.URLPreview, error) {
@@ -31,7 +34,11 @@ func (f *urlPreviewChat) PullMessagePreviews(_ context.Context, _ string, reques
 	}
 	f.calls = append(f.calls, copied)
 	title, aspectRatio, err, empty := f.title, f.aspectRatio, f.err, f.empty
+	response := f.response
 	f.mu.Unlock()
+	if response != nil {
+		return response, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -282,4 +289,162 @@ func TestSelectChatBackfillsMissingPreviewAspectRatio(t *testing.T) {
 		log := controller.ChatMessages("oc_group")
 		return len(log) == 1 && len(log[0].URLPreviews) == 1 && log[0].URLPreviews[0].PreviewImageAspectRatio == 1.78
 	})
+}
+
+// TestURLPreviewCandidatesFilterInvalidAndDuplicatePoints 集中验证候选收集
+// 不会请求空 ID/空 URL、重复挂点或已尝试 URL，并保留缺比例旧图的重试资格。
+func TestURLPreviewCandidatesFilterInvalidAndDuplicatePoints(t *testing.T) {
+	controller := newLegacyLinkController(t, "https://example.test/legacy", &urlPreviewChat{backfillChat: newBackfillChat()})
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	controller.urlPreviewAttempts["oc_group/om_old/https://example.test/attempted"] = struct{}{}
+	controller.urlPreviewAttempts["oc_group/om_points/https://example.test/attempted"] = struct{}{}
+	rec := &chatRecord{chatID: "oc_group", log: []coremodel.Message{
+		{ID: "", Text: "https://example.test/no-id"},
+		{ID: "om_old", Text: "https://example.test/legacy https://example.test/legacy https://example.test/attempted"},
+		{ID: "om_points", URLPreviews: []coremodel.URLPreview{
+			{URL: ""},
+			{URL: "https://example.test/empty-title"},
+			{URL: "https://example.test/empty-title"},
+			{URL: "https://example.test/titled", Title: "已完成"},
+			{URL: "https://example.test/ratio", Title: "旧图", PreviewImageURL: "https://example.test/image"},
+			{URL: "https://example.test/attempted"},
+		}},
+	}}
+	requests := controller.urlPreviewCandidatesLocked("oc_group", rec)
+	if len(requests) != 2 || len(requests["om_old"]) != 1 || requests["om_old"][0].URL != "https://example.test/legacy" {
+		t.Fatalf("旧链接候选 = %+v", requests)
+	}
+	points := requests["om_points"]
+	if len(points) != 2 || points[0].URL != "https://example.test/empty-title" || points[1].URL != "https://example.test/ratio" {
+		t.Fatalf("挂点候选 = %+v", points)
+	}
+}
+
+// TestURLPreviewChatSelectionAndScheduleGuards 验证空活动会话、缺会话、无
+// 候选与在途状态均不会启动并发拉取。
+func TestURLPreviewChatSelectionAndScheduleGuards(t *testing.T) {
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "标题"}
+	controller := newLegacyLinkController(t, "https://example.test/legacy", chat)
+	if got := controller.chatIDsNeedingURLPreviewLocked(); len(got) != 0 {
+		t.Fatalf("未激活会话不应刷新: %+v", got)
+	}
+	controller.mu.Lock()
+	controller.state.ActiveChatID = "oc_missing"
+	if got := controller.chatIDsNeedingURLPreviewLocked(); len(got) != 0 {
+		t.Fatalf("缺会话不应刷新: %+v", got)
+	}
+	controller.state.ActiveChatID = "oc_group"
+	controller.scheduleURLPreviewRefreshLocked("oc_group", nil, "ou_self", controller.generation)
+	controller.scheduleURLPreviewRefreshLocked("oc_group", newBackfillChat(), "ou_self", controller.generation)
+	controller.scheduleURLPreviewRefreshLocked("oc_group", chat, "ou_self", controller.generation-1)
+	chat.state = coremodel.Disconnected
+	controller.scheduleURLPreviewRefreshLocked("oc_group", chat, "ou_self", controller.generation)
+	chat.state = coremodel.Connected
+	controller.urlPreviewInFlight["oc_group"] = true
+	controller.scheduleURLPreviewRefreshLocked("oc_group", chat, "ou_self", controller.generation)
+	delete(controller.urlPreviewInFlight, "oc_group")
+	controller.scheduleURLPreviewRefreshLocked("oc_missing", chat, "ou_self", controller.generation)
+	controller.mu.Unlock()
+	if got := chat.previewCallCount(); got != 0 {
+		t.Fatalf("守卫条件失败仍发起拉取: %d", got)
+	}
+	controller.mu.Lock()
+	rec := controller.chats["oc_group"]
+	rec.log[0].URLPreviews = []coremodel.URLPreview{{URL: "https://example.test/legacy", Title: "已完成"}}
+	if got := controller.chatIDsNeedingURLPreviewLocked(); len(got) != 0 {
+		t.Fatalf("无候选会话不应刷新: %+v", got)
+	}
+	rec.log[0].URLPreviews = nil
+	if got := controller.chatIDsNeedingURLPreviewLocked(); !reflect.DeepEqual(got, []string{"oc_group"}) {
+		t.Fatalf("活动会话候选 = %+v", got)
+	}
+	controller.mu.Unlock()
+}
+
+// TestURLPreviewRefreshMergesMatchedFields 同步执行拉取合并，覆盖标题、预览
+// 图凭据、底行、比例和 PreviewID 的全部回填分支。
+func TestURLPreviewRefreshMergesMatchedFields(t *testing.T) {
+	const link = "https://example.test/legacy"
+	chat := &urlPreviewChat{backfillChat: newBackfillChat()}
+	controller := newLegacyLinkController(t, link, chat)
+	controller.mu.Lock()
+	controller.chats["oc_group"].log[0].URLPreviews = []coremodel.URLPreview{{URL: link, PreviewID: "old", Title: "旧标题"}}
+	requests := map[string][]coremodel.URLPreview{"om_legacy_link": {{URL: link}}}
+	chat.response = map[string][]coremodel.URLPreview{"om_legacy_link": {{
+		URL: link, Matched: true, PreviewID: "new", Title: "新标题", PreviewImageKey: "img-key",
+		FooterText: "底行", PreviewImageURL: "https://example.test/image", PreviewImageSecretKey: "secret-key",
+		PreviewImageSecretType: 2, PreviewImageSecretNonce: "nonce", PreviewImageAspectRatio: 1.5,
+	}}}
+	generation, accountID := controller.generation, controller.accountID
+	controller.mu.Unlock()
+	controller.refreshURLPreviewTitles(chat, accountID, generation, "oc_group", requests)
+	messages := controller.ChatMessages("oc_group")
+	got := messages[0].URLPreviews[0]
+	if got.PreviewID != "old" || got.Title != "新标题" || got.PreviewImageKey != "img-key" || got.FooterText != "底行" ||
+		got.PreviewImageURL != "https://example.test/image" || got.PreviewImageSecretKey != "secret-key" ||
+		got.PreviewImageSecretType != 2 || got.PreviewImageSecretNonce != "nonce" || got.PreviewImageAspectRatio != 1.5 {
+		t.Fatalf("预览合并 = %+v", got)
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if _, ok := controller.urlPreviewAttempts["oc_group/om_legacy_link/"+link]; !ok {
+		t.Fatal("命中结果未登记防重")
+	}
+	if len(controller.urlPreviewInFlight) != 0 {
+		t.Fatal("拉取结束未释放 in-flight")
+	}
+}
+
+// TestURLPreviewRefreshFailureAndStaleResultsAreIgnored 失败与旧代际结果都
+// 不得写入消息，且都必须释放会话级 in-flight。
+func TestURLPreviewRefreshFailureAndStaleResultsAreIgnored(t *testing.T) {
+	chat := &urlPreviewChat{backfillChat: newBackfillChat(), title: "标题"}
+	controller := newLegacyLinkController(t, "https://example.test/legacy", chat)
+	requests := map[string][]coremodel.URLPreview{"om_legacy_link": {{URL: "https://example.test/legacy"}}}
+	controller.refreshURLPreviewTitles(chat, "ou_self", controller.generation-1, "oc_group", requests)
+	controller.mu.Lock()
+	controller.generation++
+	controller.mu.Unlock()
+	chat.mu.Lock()
+	chat.err = errors.New("拉取失败")
+	chat.mu.Unlock()
+	controller.refreshURLPreviewTitles(chat, "ou_self", controller.generation, "oc_group", requests)
+	controller.refreshURLPreviewTitles(newBackfillChat(), "ou_self", controller.generation, "oc_group", requests)
+	controller.refreshURLPreviewTitles(chat, "ou_self", controller.generation, "oc_missing", requests)
+	// 未命中与未变化的响应不应触发落库或投影更新。
+	chat.mu.Lock()
+	chat.err = nil
+	chat.response = map[string][]coremodel.URLPreview{"om_legacy_link": {{URL: "https://example.test/legacy", Matched: false}}}
+	chat.mu.Unlock()
+	controller.refreshURLPreviewTitles(chat, "ou_self", controller.generation, "oc_group", requests)
+	messages := controller.ChatMessages("oc_group")
+	if len(messages[0].URLPreviews) != 0 {
+		t.Fatalf("失败/旧代际/未命中污染消息: %+v", messages[0])
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	if len(controller.urlPreviewInFlight) != 0 {
+		t.Fatal("失败路径未释放 in-flight")
+	}
+}
+
+// TestURLPreviewMergeAndEqualityEdgeCases 覆盖服务端为空、URL 不匹配与服务
+// 端字段优先的合并语义，以及列表长度不同的相等性判断。
+func TestURLPreviewMergeAndEqualityEdgeCases(t *testing.T) {
+	local := []coremodel.URLPreview{{URL: "https://a.example.test/", Title: "本地标题"}}
+	if got := mergeURLPreviews(nil, local); !reflect.DeepEqual(got, local) {
+		t.Fatalf("空服务端应保留本地: %+v", got)
+	}
+	server := []coremodel.URLPreview{
+		{URL: "https://a.example.test/", Title: "服务端标题", PreviewID: "server"},
+		{URL: "https://b.example.test/", Title: "新增"},
+	}
+	got := mergeURLPreviews(server, local)
+	if got[0].Title != "服务端标题" || got[0].PreviewID != "server" || got[1].URL != "https://b.example.test/" {
+		t.Fatalf("服务端合并 = %+v", got)
+	}
+	if urlPreviewsEqual(local, server) {
+		t.Fatal("不同长度预览列表不应相等")
+	}
 }

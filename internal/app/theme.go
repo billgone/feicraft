@@ -129,6 +129,21 @@ const (
 	ColorMenuDivider       = "#3D3D3D"
 	ColorLightMenuDivider  = "#E5E7EB"
 
+	// iter-044 Pin 面板与置顶横幅。暗色值来自用户官方截图（240 DPI，
+	// K=2.5）；浅色底/边框沿用官方 UD 浮层与卡片边框 token。
+	ColorPinPanelBg       = "#121212"
+	ColorLightPinPanelBg  = "#FFFFFF"
+	ColorPinCardBg        = "#292929"
+	ColorLightPinCardBg   = "#FFFFFF"
+	ColorPinCardLine      = "#464646"
+	ColorLightPinCardLine = "#DEE0E3"
+	ColorStickyBg         = "#292929"
+	ColorLightStickyBg    = "#F7F8FA"
+	// 回到原文的 3 秒黄色淡出：暗色取官方截图的定位黄底；明色取官方
+	// main-window CSS 的 yellow-highlight keyframe 基色 rgba(252,249,220,.8)。
+	ColorMessageHighlight      = "#473409"
+	ColorLightMessageHighlight = "#FCF9DC"
+
 	// iter-015 整体缩放挡位指示器（官方真机截图实测 + 官方 theme.css --bg-tips
 	// token）：深色系 #505050（暗色实测 rgb(80,80,80)），浅色系 #1F2329
 	// （官方浅色 --bg-tips rgb(31,35,41)）；文本纯白双主题同值。
@@ -287,64 +302,70 @@ const (
 // 同值族（代码卡白卡内色、品牌主色、橙强调底、tooltip 深气泡等）各表填
 // 同值，见 theme_anchor_test.go 的同值/异值清单。
 type palette struct {
-	BgNav              ui.Color
-	BgNavSearch        ui.Color
-	BgNavActive        ui.Color
-	BgRail             ui.Color
-	BgList             ui.Color
-	BgDetail           ui.Color
-	BgSelected         ui.Color
-	BgBubble           ui.Color
-	BgBubbleSelf       ui.Color
-	BgComposer         ui.Color
-	BgFileCard         ui.Color
-	BgCodeCard         ui.Color
-	BgCodeHeader       ui.Color
-	HoverBar           ui.Color
-	HoverLine          ui.Color
-	HoverDivider       ui.Color
-	HoverTip           ui.Color
-	HoverFill          ui.Color // 悬停叠加（暗=白 8%、明=黑 6%，spec §1.1 BgHover）
-	TextPrimary        ui.Color
-	TextSecondary      ui.Color
-	TextMuted          ui.Color
-	TextOnCode         ui.Color
-	TextCodeLineNo     ui.Color
-	TextCodeComment    ui.Color
-	TextOnEmphasis     ui.Color
-	TextOnTip          ui.Color
-	Accent             ui.Color
-	AccentHover        ui.Color
-	BadgeBot           ui.Color
-	Danger             ui.Color
-	DangerText         ui.Color
-	ReadCheck          ui.Color
-	ReadCheckUnread    ui.Color // 未读单勾占位（iter-010，双主题同值族同 ReadCheck）
-	SendIdle           ui.Color
-	CodeKey            ui.Color
-	TabFile            ui.Color // 页签"文件"黄小图标（iter-009，双主题同值）
-	TabCloud           ui.Color // 页签"云文档"蓝小图标（iter-009，双主题同值）
-	ReactionOK         ui.Color // OK 回应橙色（迭代 014 M3）
-	BgProfileCard      ui.Color // 成员资料卡底色（迭代 014 M1）
-	BgZoomToast        ui.Color // 整体缩放指示器底色（iter-015）
-	TextOnZoomToast    ui.Color // 整体缩放指示器文本（iter-015）
-	GroupSelectedBg    ui.Color // 分组面板选中药丸底（iter-017）
-	GroupSelectedFg    ui.Color // 分组面板选中图标/文字/计数前景（iter-017）
-	BgContactsNav      ui.Color // 通讯录导航底（iter-019）
-	BgContactsContent  ui.Color // 通讯录内容底（iter-019）
-	ContactsActiveFill ui.Color // 通讯录入口激活填充（iter-019）
-	ContactsPrimary    ui.Color // 通讯录主色（iter-019）
-	ContactsDepartment ui.Color // 通讯录部门紫（iter-019）
-	ContactsBorder     ui.Color // 通讯录分隔线（iter-019）
-	SelBarBg           ui.Color // 选择浮动工具条底（iter-039，官方 --bg-float）
-	SelBarLine         ui.Color // 选择浮动工具条边框（iter-039，官方 --line-border-card）
-	SelHighlight       ui.Color // 文本选区高亮（iter-039，官方 picker ::selection）
-	MenuBg             ui.Color // 消息菜单底（iter-044，官方 --bg-float）
-	MenuLine           ui.Color // 消息菜单边框
-	MenuIcon           ui.Color // 消息菜单图标
-	MenuHover          ui.Color // 消息菜单 hover
-	MenuDisabled       ui.Color // 消息菜单 disabled
-	MenuDivider        ui.Color // 消息菜单 Divider
+	BgNav                ui.Color
+	BgNavSearch          ui.Color
+	BgNavActive          ui.Color
+	BgRail               ui.Color
+	BgList               ui.Color
+	BgDetail             ui.Color
+	BgSelected           ui.Color
+	BgBubble             ui.Color
+	BgBubbleSelf         ui.Color
+	BgComposer           ui.Color
+	BgFileCard           ui.Color
+	BgCodeCard           ui.Color
+	BgCodeHeader         ui.Color
+	HoverBar             ui.Color
+	HoverLine            ui.Color
+	HoverDivider         ui.Color
+	HoverTip             ui.Color
+	HoverFill            ui.Color // 悬停叠加（暗=白 8%、明=黑 6%，spec §1.1 BgHover）
+	TextPrimary          ui.Color
+	TextSecondary        ui.Color
+	TextMuted            ui.Color
+	TextOnCode           ui.Color
+	TextCodeLineNo       ui.Color
+	TextCodeComment      ui.Color
+	TextOnEmphasis       ui.Color
+	TextOnTip            ui.Color
+	Accent               ui.Color
+	AccentHover          ui.Color
+	BadgeBot             ui.Color
+	Danger               ui.Color
+	DangerText           ui.Color
+	ReadCheck            ui.Color
+	ReadCheckUnread      ui.Color // 未读单勾占位（iter-010，双主题同值族同 ReadCheck）
+	SendIdle             ui.Color
+	CodeKey              ui.Color
+	TabFile              ui.Color // 页签"文件"黄小图标（iter-009，双主题同值）
+	TabCloud             ui.Color // 页签"云文档"蓝小图标（iter-009，双主题同值）
+	ReactionOK           ui.Color // OK 回应橙色（迭代 014 M3）
+	BgProfileCard        ui.Color // 成员资料卡底色（迭代 014 M1）
+	BgZoomToast          ui.Color // 整体缩放指示器底色（iter-015）
+	TextOnZoomToast      ui.Color // 整体缩放指示器文本（iter-015）
+	GroupSelectedBg      ui.Color // 分组面板选中药丸底（iter-017）
+	GroupSelectedFg      ui.Color // 分组面板选中图标/文字/计数前景（iter-017）
+	BgContactsNav        ui.Color // 通讯录导航底（iter-019）
+	BgContactsContent    ui.Color // 通讯录内容底（iter-019）
+	ContactsActiveFill   ui.Color // 通讯录入口激活填充（iter-019）
+	ContactsPrimary      ui.Color // 通讯录主色（iter-019）
+	ContactsDepartment   ui.Color // 通讯录部门紫（iter-019）
+	ContactsBorder       ui.Color // 通讯录分隔线（iter-019）
+	SelBarBg             ui.Color // 选择浮动工具条底（iter-039，官方 --bg-float）
+	SelBarLine           ui.Color // 选择浮动工具条边框（iter-039，官方 --line-border-card）
+	SelHighlight         ui.Color // 文本选区高亮（iter-039，官方 picker ::selection）
+	MenuBg               ui.Color // 消息菜单底（iter-044，官方 --bg-float）
+	MenuLine             ui.Color // 消息菜单边框
+	MenuIcon             ui.Color // 消息菜单图标
+	MenuHover            ui.Color // 消息菜单 hover
+	MenuDisabled         ui.Color // 消息菜单 disabled
+	MenuDivider          ui.Color // 消息菜单 Divider
+	PinPanelBg           ui.Color // Pin 侧栏底
+	PinCardBg            ui.Color // Pin 消息卡底
+	PinCardLine          ui.Color // Pin 消息卡边框
+	StickyBg             ui.Color // 置顶横幅底
+	MessageHighlight     ui.Color // 回到原文定位高亮基色
+	MessageHighlightDark bool     // 定位高亮使用暗色 RGB
 }
 
 // avatarPaletteFor 按帧首主题单选作者板（§10/§11 四表）：官方深/浅色单例
@@ -360,127 +381,139 @@ func avatarPaletteFor(t *ui.Theme) []string {
 
 // darkPalette 深色令牌表：全部由暗色常量构建（锚定测试保证与 spec 一致）。
 var darkPalette = palette{
-	BgNav:              tokenColor(ColorBgNav),
-	BgNavSearch:        tokenColor(ColorBgNavSearch),
-	BgNavActive:        tokenColor(ColorBgNavActive),
-	BgRail:             tokenColor(ColorBgRail),
-	BgList:             tokenColor(ColorBgList),
-	BgDetail:           tokenColor(ColorBgDetail),
-	BgSelected:         tokenColor(ColorBgSelected),
-	BgBubble:           tokenColor(ColorBgBubble),
-	BgBubbleSelf:       tokenColor(ColorBgBubbleSelf),
-	BgComposer:         tokenColor(ColorBgComposer),
-	BgFileCard:         tokenColor(ColorBgFileCard),
-	BgCodeCard:         tokenColor(ColorBgCodeCard),
-	BgCodeHeader:       tokenColor(ColorBgCodeHeader),
-	HoverBar:           tokenColor(ColorHoverBar),
-	HoverLine:          tokenColor(ColorHoverLine),
-	HoverDivider:       tokenColor(ColorHoverDivider),
-	HoverTip:           tokenColor(ColorHoverTip),
-	HoverFill:          hoverWhite(),
-	TextPrimary:        tokenColor(ColorTextPrimary),
-	TextSecondary:      tokenColor(ColorTextSecondary),
-	TextMuted:          tokenColor(ColorTextMuted),
-	TextOnCode:         tokenColor(ColorTextOnCode),
-	TextCodeLineNo:     tokenColor(ColorTextCodeLineNo),
-	TextCodeComment:    tokenColor(ColorTextCodeComment),
-	TextOnEmphasis:     tokenColor(ColorTextOnEmphasis),
-	TextOnTip:          tokenColor(ColorTextOnTip),
-	Accent:             tokenColor(ColorAccent),
-	AccentHover:        tokenColor(ColorAccentHover),
-	BadgeBot:           tokenColor(ColorBadgeBot),
-	Danger:             tokenColor(ColorDanger),
-	DangerText:         tokenColor(ColorDangerText),
-	ReadCheck:          tokenColor(ColorReadCheck),
-	ReadCheckUnread:    tokenColor(ColorReadCheckUnread),
-	SendIdle:           tokenColor(ColorSendIdle),
-	CodeKey:            tokenColor(ColorCodeKey),
-	TabFile:            tokenColor(ColorTabFile),
-	TabCloud:           tokenColor(ColorTabCloud),
-	ReactionOK:         tokenColor(ColorReactionOK),
-	BgProfileCard:      tokenColor(ColorBgProfileCard),
-	BgZoomToast:        tokenColor(ColorBgZoomToast),
-	TextOnZoomToast:    tokenColor(ColorTextOnZoomToast),
-	GroupSelectedBg:    tokenColor(ColorGroupSelectedBg),
-	GroupSelectedFg:    tokenColor(ColorGroupSelectedFg),
-	BgContactsNav:      tokenColor(ColorContactsNav),
-	BgContactsContent:  tokenColor(ColorContactsContent),
-	ContactsActiveFill: ui.RGBA(76, 136, 255, 0.2),
-	ContactsPrimary:    tokenColor(ColorContactsPrimary),
-	ContactsDepartment: tokenColor(ColorContactsDepartment),
-	ContactsBorder:     tokenColor(ColorContactsBorder),
-	SelBarBg:           tokenColor(ColorSelBarBg),
-	SelBarLine:         tokenColor(ColorSelBarLine),
-	SelHighlight:       tokenColor(ColorSelHighlight),
-	MenuBg:             tokenColor(ColorMenuBg),
-	MenuLine:           tokenColor(ColorMenuLine),
-	MenuIcon:           tokenColor(ColorMenuIcon),
-	MenuHover:          tokenColor(ColorMenuHover),
-	MenuDisabled:       tokenColor(ColorMenuDisabled),
-	MenuDivider:        tokenColor(ColorMenuDivider),
+	BgNav:                tokenColor(ColorBgNav),
+	BgNavSearch:          tokenColor(ColorBgNavSearch),
+	BgNavActive:          tokenColor(ColorBgNavActive),
+	BgRail:               tokenColor(ColorBgRail),
+	BgList:               tokenColor(ColorBgList),
+	BgDetail:             tokenColor(ColorBgDetail),
+	BgSelected:           tokenColor(ColorBgSelected),
+	BgBubble:             tokenColor(ColorBgBubble),
+	BgBubbleSelf:         tokenColor(ColorBgBubbleSelf),
+	BgComposer:           tokenColor(ColorBgComposer),
+	BgFileCard:           tokenColor(ColorBgFileCard),
+	BgCodeCard:           tokenColor(ColorBgCodeCard),
+	BgCodeHeader:         tokenColor(ColorBgCodeHeader),
+	HoverBar:             tokenColor(ColorHoverBar),
+	HoverLine:            tokenColor(ColorHoverLine),
+	HoverDivider:         tokenColor(ColorHoverDivider),
+	HoverTip:             tokenColor(ColorHoverTip),
+	HoverFill:            hoverWhite(),
+	TextPrimary:          tokenColor(ColorTextPrimary),
+	TextSecondary:        tokenColor(ColorTextSecondary),
+	TextMuted:            tokenColor(ColorTextMuted),
+	TextOnCode:           tokenColor(ColorTextOnCode),
+	TextCodeLineNo:       tokenColor(ColorTextCodeLineNo),
+	TextCodeComment:      tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:       tokenColor(ColorTextOnEmphasis),
+	TextOnTip:            tokenColor(ColorTextOnTip),
+	Accent:               tokenColor(ColorAccent),
+	AccentHover:          tokenColor(ColorAccentHover),
+	BadgeBot:             tokenColor(ColorBadgeBot),
+	Danger:               tokenColor(ColorDanger),
+	DangerText:           tokenColor(ColorDangerText),
+	ReadCheck:            tokenColor(ColorReadCheck),
+	ReadCheckUnread:      tokenColor(ColorReadCheckUnread),
+	SendIdle:             tokenColor(ColorSendIdle),
+	CodeKey:              tokenColor(ColorCodeKey),
+	TabFile:              tokenColor(ColorTabFile),
+	TabCloud:             tokenColor(ColorTabCloud),
+	ReactionOK:           tokenColor(ColorReactionOK),
+	BgProfileCard:        tokenColor(ColorBgProfileCard),
+	BgZoomToast:          tokenColor(ColorBgZoomToast),
+	TextOnZoomToast:      tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg:      tokenColor(ColorGroupSelectedBg),
+	GroupSelectedFg:      tokenColor(ColorGroupSelectedFg),
+	BgContactsNav:        tokenColor(ColorContactsNav),
+	BgContactsContent:    tokenColor(ColorContactsContent),
+	ContactsActiveFill:   ui.RGBA(76, 136, 255, 0.2),
+	ContactsPrimary:      tokenColor(ColorContactsPrimary),
+	ContactsDepartment:   tokenColor(ColorContactsDepartment),
+	ContactsBorder:       tokenColor(ColorContactsBorder),
+	SelBarBg:             tokenColor(ColorSelBarBg),
+	SelBarLine:           tokenColor(ColorSelBarLine),
+	SelHighlight:         tokenColor(ColorSelHighlight),
+	MenuBg:               tokenColor(ColorMenuBg),
+	MenuLine:             tokenColor(ColorMenuLine),
+	MenuIcon:             tokenColor(ColorMenuIcon),
+	MenuHover:            tokenColor(ColorMenuHover),
+	MenuDisabled:         tokenColor(ColorMenuDisabled),
+	MenuDivider:          tokenColor(ColorMenuDivider),
+	PinPanelBg:           tokenColor(ColorPinPanelBg),
+	PinCardBg:            tokenColor(ColorPinCardBg),
+	PinCardLine:          tokenColor(ColorPinCardLine),
+	StickyBg:             tokenColor(ColorStickyBg),
+	MessageHighlight:     tokenColor(ColorMessageHighlight),
+	MessageHighlightDark: true,
 }
 
 // lightPalette 明色令牌表（T-B 推断设计）：明色常量构建，品牌同值族与暗表
 // 取相同常量（spec §1 明列"同左"项）。
 var lightPalette = palette{
-	BgNav:              tokenColor(ColorLightBgNav),
-	BgNavSearch:        tokenColor(ColorLightBgNavSearch),
-	BgNavActive:        tokenColor(ColorLightBgNavActive),
-	BgRail:             tokenColor(ColorLightBgRail),
-	BgList:             tokenColor(ColorLightBgList),
-	BgDetail:           tokenColor(ColorLightBgDetail),
-	BgSelected:         tokenColor(ColorLightBgSelected),
-	BgBubble:           tokenColor(ColorLightBgBubble),
-	BgBubbleSelf:       tokenColor(ColorLightBgBubbleSelf),
-	BgComposer:         tokenColor(ColorLightBgComposer),
-	BgFileCard:         tokenColor(ColorLightBgFileCard),
-	BgCodeCard:         tokenColor(ColorBgCodeCard),
-	BgCodeHeader:       tokenColor(ColorBgCodeHeader),
-	HoverBar:           tokenColor(ColorLightHoverBar),
-	HoverLine:          tokenColor(ColorLightHoverLine),
-	HoverDivider:       tokenColor(ColorLightHoverDivider),
-	HoverTip:           tokenColor(ColorHoverTip),
-	HoverFill:          hoverBlack(),
-	TextPrimary:        tokenColor(ColorLightTextPrimary),
-	TextSecondary:      tokenColor(ColorLightTextSecondary),
-	TextMuted:          tokenColor(ColorLightTextMuted),
-	TextOnCode:         tokenColor(ColorTextOnCode),
-	TextCodeLineNo:     tokenColor(ColorTextCodeLineNo),
-	TextCodeComment:    tokenColor(ColorTextCodeComment),
-	TextOnEmphasis:     tokenColor(ColorTextOnEmphasis),
-	TextOnTip:          tokenColor(ColorTextOnTip),
-	Accent:             tokenColor(ColorAccent),
-	AccentHover:        tokenColor(ColorLightAccentHover),
-	BadgeBot:           tokenColor(ColorLightBadgeBot),
-	Danger:             tokenColor(ColorDanger),
-	DangerText:         tokenColor(ColorLightDangerText),
-	ReadCheck:          tokenColor(ColorReadCheck),
-	ReadCheckUnread:    tokenColor(ColorReadCheckUnread),
-	SendIdle:           tokenColor(ColorLightSendIdle),
-	CodeKey:            tokenColor(ColorCodeKey),
-	TabFile:            tokenColor(ColorTabFile),
-	TabCloud:           tokenColor(ColorTabCloud),
-	ReactionOK:         tokenColor(ColorLightReactionOK),
-	BgProfileCard:      tokenColor(ColorLightBgProfileCard),
-	BgZoomToast:        tokenColor(ColorLightBgZoomToast),
-	TextOnZoomToast:    tokenColor(ColorTextOnZoomToast),
-	GroupSelectedBg:    tokenColor(ColorLightGroupSelectedBg),
-	GroupSelectedFg:    tokenColor(ColorLightGroupSelectedFg),
-	BgContactsNav:      tokenColor(ColorLightContactsNav),
-	BgContactsContent:  tokenColor(ColorLightContactsContent),
-	ContactsActiveFill: ui.RGBA(20, 86, 240, 0.15),
-	ContactsPrimary:    tokenColor(ColorLightContactsPrimary),
-	ContactsDepartment: tokenColor(ColorLightContactsDepartment),
-	ContactsBorder:     tokenColor(ColorLightContactsBorder),
-	SelBarBg:           tokenColor(ColorLightSelBarBg),
-	SelBarLine:         tokenColor(ColorLightSelBarLine),
-	SelHighlight:       tokenColor(ColorLightSelHighlight),
-	MenuBg:             tokenColor(ColorLightMenuBg),
-	MenuLine:           tokenColor(ColorLightMenuLine),
-	MenuIcon:           tokenColor(ColorLightMenuIcon),
-	MenuHover:          tokenColor(ColorLightMenuHover),
-	MenuDisabled:       tokenColor(ColorLightMenuDisabled),
-	MenuDivider:        tokenColor(ColorLightMenuDivider),
+	BgNav:                tokenColor(ColorLightBgNav),
+	BgNavSearch:          tokenColor(ColorLightBgNavSearch),
+	BgNavActive:          tokenColor(ColorLightBgNavActive),
+	BgRail:               tokenColor(ColorLightBgRail),
+	BgList:               tokenColor(ColorLightBgList),
+	BgDetail:             tokenColor(ColorLightBgDetail),
+	BgSelected:           tokenColor(ColorLightBgSelected),
+	BgBubble:             tokenColor(ColorLightBgBubble),
+	BgBubbleSelf:         tokenColor(ColorLightBgBubbleSelf),
+	BgComposer:           tokenColor(ColorLightBgComposer),
+	BgFileCard:           tokenColor(ColorLightBgFileCard),
+	BgCodeCard:           tokenColor(ColorBgCodeCard),
+	BgCodeHeader:         tokenColor(ColorBgCodeHeader),
+	HoverBar:             tokenColor(ColorLightHoverBar),
+	HoverLine:            tokenColor(ColorLightHoverLine),
+	HoverDivider:         tokenColor(ColorLightHoverDivider),
+	HoverTip:             tokenColor(ColorHoverTip),
+	HoverFill:            hoverBlack(),
+	TextPrimary:          tokenColor(ColorLightTextPrimary),
+	TextSecondary:        tokenColor(ColorLightTextSecondary),
+	TextMuted:            tokenColor(ColorLightTextMuted),
+	TextOnCode:           tokenColor(ColorTextOnCode),
+	TextCodeLineNo:       tokenColor(ColorTextCodeLineNo),
+	TextCodeComment:      tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:       tokenColor(ColorTextOnEmphasis),
+	TextOnTip:            tokenColor(ColorTextOnTip),
+	Accent:               tokenColor(ColorAccent),
+	AccentHover:          tokenColor(ColorLightAccentHover),
+	BadgeBot:             tokenColor(ColorLightBadgeBot),
+	Danger:               tokenColor(ColorDanger),
+	DangerText:           tokenColor(ColorLightDangerText),
+	ReadCheck:            tokenColor(ColorReadCheck),
+	ReadCheckUnread:      tokenColor(ColorReadCheckUnread),
+	SendIdle:             tokenColor(ColorLightSendIdle),
+	CodeKey:              tokenColor(ColorCodeKey),
+	TabFile:              tokenColor(ColorTabFile),
+	TabCloud:             tokenColor(ColorTabCloud),
+	ReactionOK:           tokenColor(ColorLightReactionOK),
+	BgProfileCard:        tokenColor(ColorLightBgProfileCard),
+	BgZoomToast:          tokenColor(ColorLightBgZoomToast),
+	TextOnZoomToast:      tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg:      tokenColor(ColorLightGroupSelectedBg),
+	GroupSelectedFg:      tokenColor(ColorLightGroupSelectedFg),
+	BgContactsNav:        tokenColor(ColorLightContactsNav),
+	BgContactsContent:    tokenColor(ColorLightContactsContent),
+	ContactsActiveFill:   ui.RGBA(20, 86, 240, 0.15),
+	ContactsPrimary:      tokenColor(ColorLightContactsPrimary),
+	ContactsDepartment:   tokenColor(ColorLightContactsDepartment),
+	ContactsBorder:       tokenColor(ColorLightContactsBorder),
+	SelBarBg:             tokenColor(ColorLightSelBarBg),
+	SelBarLine:           tokenColor(ColorLightSelBarLine),
+	SelHighlight:         tokenColor(ColorLightSelHighlight),
+	MenuBg:               tokenColor(ColorLightMenuBg),
+	MenuLine:             tokenColor(ColorLightMenuLine),
+	MenuIcon:             tokenColor(ColorLightMenuIcon),
+	MenuHover:            tokenColor(ColorLightMenuHover),
+	MenuDisabled:         tokenColor(ColorLightMenuDisabled),
+	MenuDivider:          tokenColor(ColorLightMenuDivider),
+	PinPanelBg:           tokenColor(ColorLightPinPanelBg),
+	PinCardBg:            tokenColor(ColorLightPinCardBg),
+	PinCardLine:          tokenColor(ColorLightPinCardLine),
+	StickyBg:             tokenColor(ColorLightStickyBg),
+	MessageHighlight:     tokenColor(ColorLightMessageHighlight),
+	MessageHighlightDark: false,
 }
 
 // officialPalette 官方复刻深色令牌表（iter-008 §10 第四主题）：未品牌化的
@@ -488,64 +521,70 @@ var lightPalette = palette{
 // 回落官方旧值（§8.2 旧值列），作者板用官方复刻板；tooltip 深气泡、悬停
 // 叠加白 8% 与暗表同值。
 var officialPalette = palette{
-	BgNav:              tokenColor(ColorBgNav),
-	BgNavSearch:        tokenColor(ColorBgNavSearch),
-	BgNavActive:        tokenColor(ColorOfficialBgNavActive),
-	BgRail:             tokenColor(ColorBgRail),
-	BgList:             tokenColor(ColorBgList),
-	BgDetail:           tokenColor(ColorBgDetail),
-	BgSelected:         tokenColor(ColorBgSelected),
-	BgBubble:           tokenColor(ColorBgBubble),
-	BgBubbleSelf:       tokenColor(ColorOfficialBgBubbleSelf),
-	BgComposer:         tokenColor(ColorBgComposer),
-	BgFileCard:         tokenColor(ColorBgFileCard),
-	BgCodeCard:         tokenColor(ColorBgCodeCard),
-	BgCodeHeader:       tokenColor(ColorOfficialBgCodeHeader),
-	HoverBar:           tokenColor(ColorHoverBar),
-	HoverLine:          tokenColor(ColorHoverLine),
-	HoverDivider:       tokenColor(ColorHoverDivider),
-	HoverTip:           tokenColor(ColorHoverTip),
-	HoverFill:          hoverWhite(),
-	TextPrimary:        tokenColor(ColorTextPrimary),
-	TextSecondary:      tokenColor(ColorTextSecondary),
-	TextMuted:          tokenColor(ColorTextMuted),
-	TextOnCode:         tokenColor(ColorTextOnCode),
-	TextCodeLineNo:     tokenColor(ColorTextCodeLineNo),
-	TextCodeComment:    tokenColor(ColorTextCodeComment),
-	TextOnEmphasis:     tokenColor(ColorOfficialTextOnEmphasis),
-	TextOnTip:          tokenColor(ColorTextOnTip),
-	Accent:             tokenColor(ColorAccent),
-	AccentHover:        tokenColor(ColorOfficialAccentHover),
-	BadgeBot:           tokenColor(ColorOfficialBadgeBot),
-	Danger:             tokenColor(ColorOfficialDanger),
-	DangerText:         tokenColor(ColorOfficialDangerText),
-	ReadCheck:          tokenColor(ColorReadCheck),
-	ReadCheckUnread:    tokenColor(ColorReadCheckUnread),
-	SendIdle:           tokenColor(ColorSendIdle),
-	CodeKey:            tokenColor(ColorOfficialCodeKey),
-	TabFile:            tokenColor(ColorOfficialTabFile),
-	TabCloud:           tokenColor(ColorTabCloud),
-	ReactionOK:         tokenColor(ColorReactionOK),
-	BgProfileCard:      tokenColor(ColorBgProfileCard),
-	BgZoomToast:        tokenColor(ColorBgZoomToast),
-	TextOnZoomToast:    tokenColor(ColorTextOnZoomToast),
-	GroupSelectedBg:    tokenColor(ColorGroupSelectedBg),
-	GroupSelectedFg:    tokenColor(ColorGroupSelectedFg),
-	BgContactsNav:      tokenColor(ColorContactsNav),
-	BgContactsContent:  tokenColor(ColorContactsContent),
-	ContactsActiveFill: ui.RGBA(76, 136, 255, 0.2),
-	ContactsPrimary:    tokenColor(ColorContactsPrimary),
-	ContactsDepartment: tokenColor(ColorContactsDepartment),
-	ContactsBorder:     tokenColor(ColorContactsBorder),
-	SelBarBg:           tokenColor(ColorSelBarBg),
-	SelBarLine:         tokenColor(ColorSelBarLine),
-	SelHighlight:       tokenColor(ColorSelHighlight),
-	MenuBg:             tokenColor(ColorMenuBg),
-	MenuLine:           tokenColor(ColorMenuLine),
-	MenuIcon:           tokenColor(ColorMenuIcon),
-	MenuHover:          tokenColor(ColorMenuHover),
-	MenuDisabled:       tokenColor(ColorMenuDisabled),
-	MenuDivider:        tokenColor(ColorMenuDivider),
+	BgNav:                tokenColor(ColorBgNav),
+	BgNavSearch:          tokenColor(ColorBgNavSearch),
+	BgNavActive:          tokenColor(ColorOfficialBgNavActive),
+	BgRail:               tokenColor(ColorBgRail),
+	BgList:               tokenColor(ColorBgList),
+	BgDetail:             tokenColor(ColorBgDetail),
+	BgSelected:           tokenColor(ColorBgSelected),
+	BgBubble:             tokenColor(ColorBgBubble),
+	BgBubbleSelf:         tokenColor(ColorOfficialBgBubbleSelf),
+	BgComposer:           tokenColor(ColorBgComposer),
+	BgFileCard:           tokenColor(ColorBgFileCard),
+	BgCodeCard:           tokenColor(ColorBgCodeCard),
+	BgCodeHeader:         tokenColor(ColorOfficialBgCodeHeader),
+	HoverBar:             tokenColor(ColorHoverBar),
+	HoverLine:            tokenColor(ColorHoverLine),
+	HoverDivider:         tokenColor(ColorHoverDivider),
+	HoverTip:             tokenColor(ColorHoverTip),
+	HoverFill:            hoverWhite(),
+	TextPrimary:          tokenColor(ColorTextPrimary),
+	TextSecondary:        tokenColor(ColorTextSecondary),
+	TextMuted:            tokenColor(ColorTextMuted),
+	TextOnCode:           tokenColor(ColorTextOnCode),
+	TextCodeLineNo:       tokenColor(ColorTextCodeLineNo),
+	TextCodeComment:      tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:       tokenColor(ColorOfficialTextOnEmphasis),
+	TextOnTip:            tokenColor(ColorTextOnTip),
+	Accent:               tokenColor(ColorAccent),
+	AccentHover:          tokenColor(ColorOfficialAccentHover),
+	BadgeBot:             tokenColor(ColorOfficialBadgeBot),
+	Danger:               tokenColor(ColorOfficialDanger),
+	DangerText:           tokenColor(ColorOfficialDangerText),
+	ReadCheck:            tokenColor(ColorReadCheck),
+	ReadCheckUnread:      tokenColor(ColorReadCheckUnread),
+	SendIdle:             tokenColor(ColorSendIdle),
+	CodeKey:              tokenColor(ColorOfficialCodeKey),
+	TabFile:              tokenColor(ColorOfficialTabFile),
+	TabCloud:             tokenColor(ColorTabCloud),
+	ReactionOK:           tokenColor(ColorReactionOK),
+	BgProfileCard:        tokenColor(ColorBgProfileCard),
+	BgZoomToast:          tokenColor(ColorBgZoomToast),
+	TextOnZoomToast:      tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg:      tokenColor(ColorGroupSelectedBg),
+	GroupSelectedFg:      tokenColor(ColorGroupSelectedFg),
+	BgContactsNav:        tokenColor(ColorContactsNav),
+	BgContactsContent:    tokenColor(ColorContactsContent),
+	ContactsActiveFill:   ui.RGBA(76, 136, 255, 0.2),
+	ContactsPrimary:      tokenColor(ColorContactsPrimary),
+	ContactsDepartment:   tokenColor(ColorContactsDepartment),
+	ContactsBorder:       tokenColor(ColorContactsBorder),
+	SelBarBg:             tokenColor(ColorSelBarBg),
+	SelBarLine:           tokenColor(ColorSelBarLine),
+	SelHighlight:         tokenColor(ColorSelHighlight),
+	MenuBg:               tokenColor(ColorMenuBg),
+	MenuLine:             tokenColor(ColorMenuLine),
+	MenuIcon:             tokenColor(ColorMenuIcon),
+	MenuHover:            tokenColor(ColorMenuHover),
+	MenuDisabled:         tokenColor(ColorMenuDisabled),
+	MenuDivider:          tokenColor(ColorMenuDivider),
+	PinPanelBg:           tokenColor(ColorPinPanelBg),
+	PinCardBg:            tokenColor(ColorPinCardBg),
+	PinCardLine:          tokenColor(ColorPinCardLine),
+	StickyBg:             tokenColor(ColorStickyBg),
+	MessageHighlight:     tokenColor(ColorMessageHighlight),
+	MessageHighlightDark: true,
 }
 
 // officialLightPalette 官方浅色令牌表（iter-008 §11 第五主题，推断设计待
@@ -555,64 +594,70 @@ var officialPalette = palette{
 // ColorOfficialLight*；作者板用官方复刻板（avatarPaletteFor 分发）；悬停
 // 叠加取明色方向（黑 6%，与品牌明表一致）；代码卡白卡内色双主题同值不变。
 var officialLightPalette = palette{
-	BgNav:              tokenColor(ColorOfficialLightBgNav),
-	BgNavSearch:        tokenColor(ColorOfficialLightBgNavSearch),
-	BgNavActive:        tokenColor(ColorOfficialLightBgNavActive),
-	BgRail:             tokenColor(ColorOfficialLightBgRail),
-	BgList:             tokenColor(ColorOfficialLightBgList),
-	BgDetail:           tokenColor(ColorOfficialLightBgDetail),
-	BgSelected:         tokenColor(ColorOfficialLightBgSelected),
-	BgBubble:           tokenColor(ColorOfficialLightBgBubble),
-	BgBubbleSelf:       tokenColor(ColorOfficialLightBgBubbleSelf),
-	BgComposer:         tokenColor(ColorOfficialLightBgComposer),
-	BgFileCard:         tokenColor(ColorLightBgFileCard),
-	BgCodeCard:         tokenColor(ColorBgCodeCard),
-	BgCodeHeader:       tokenColor(ColorOfficialBgCodeHeader),
-	HoverBar:           tokenColor(ColorLightHoverBar),
-	HoverLine:          tokenColor(ColorLightHoverLine),
-	HoverDivider:       tokenColor(ColorLightHoverDivider),
-	HoverTip:           tokenColor(ColorHoverTip),
-	HoverFill:          hoverBlack(),
-	TextPrimary:        tokenColor(ColorLightTextPrimary),
-	TextSecondary:      tokenColor(ColorLightTextSecondary),
-	TextMuted:          tokenColor(ColorLightTextMuted),
-	TextOnCode:         tokenColor(ColorTextOnCode),
-	TextCodeLineNo:     tokenColor(ColorTextCodeLineNo),
-	TextCodeComment:    tokenColor(ColorTextCodeComment),
-	TextOnEmphasis:     tokenColor(ColorOfficialTextOnEmphasis),
-	TextOnTip:          tokenColor(ColorLightTextOnTip),
-	Accent:             tokenColor(ColorAccent),
-	AccentHover:        tokenColor(ColorOfficialLightAccentHover),
-	BadgeBot:           tokenColor(ColorOfficialBadgeBot),
-	Danger:             tokenColor(ColorOfficialDanger),
-	DangerText:         tokenColor(ColorOfficialDangerText),
-	ReadCheck:          tokenColor(ColorReadCheck),
-	ReadCheckUnread:    tokenColor(ColorReadCheckUnread),
-	SendIdle:           tokenColor(ColorLightSendIdle),
-	CodeKey:            tokenColor(ColorOfficialCodeKey),
-	TabFile:            tokenColor(ColorOfficialTabFile),
-	TabCloud:           tokenColor(ColorTabCloud),
-	ReactionOK:         tokenColor(ColorOfficialLightReactionOK),
-	BgProfileCard:      tokenColor(ColorLightBgProfileCard),
-	BgZoomToast:        tokenColor(ColorLightBgZoomToast),
-	TextOnZoomToast:    tokenColor(ColorTextOnZoomToast),
-	GroupSelectedBg:    tokenColor(ColorOfficialLightGroupSelectedBg),
-	GroupSelectedFg:    tokenColor(ColorOfficialLightGroupSelectedFg),
-	BgContactsNav:      tokenColor(ColorLightContactsNav),
-	BgContactsContent:  tokenColor(ColorLightContactsContent),
-	ContactsActiveFill: ui.RGBA(20, 86, 240, 0.15),
-	ContactsPrimary:    tokenColor(ColorLightContactsPrimary),
-	ContactsDepartment: tokenColor(ColorLightContactsDepartment),
-	ContactsBorder:     tokenColor(ColorLightContactsBorder),
-	SelBarBg:           tokenColor(ColorLightSelBarBg),
-	SelBarLine:         tokenColor(ColorLightSelBarLine),
-	SelHighlight:       tokenColor(ColorLightSelHighlight),
-	MenuBg:             tokenColor(ColorLightMenuBg),
-	MenuLine:           tokenColor(ColorLightMenuLine),
-	MenuIcon:           tokenColor(ColorLightMenuIcon),
-	MenuHover:          tokenColor(ColorLightMenuHover),
-	MenuDisabled:       tokenColor(ColorLightMenuDisabled),
-	MenuDivider:        tokenColor(ColorLightMenuDivider),
+	BgNav:                tokenColor(ColorOfficialLightBgNav),
+	BgNavSearch:          tokenColor(ColorOfficialLightBgNavSearch),
+	BgNavActive:          tokenColor(ColorOfficialLightBgNavActive),
+	BgRail:               tokenColor(ColorOfficialLightBgRail),
+	BgList:               tokenColor(ColorOfficialLightBgList),
+	BgDetail:             tokenColor(ColorOfficialLightBgDetail),
+	BgSelected:           tokenColor(ColorOfficialLightBgSelected),
+	BgBubble:             tokenColor(ColorOfficialLightBgBubble),
+	BgBubbleSelf:         tokenColor(ColorOfficialLightBgBubbleSelf),
+	BgComposer:           tokenColor(ColorOfficialLightBgComposer),
+	BgFileCard:           tokenColor(ColorLightBgFileCard),
+	BgCodeCard:           tokenColor(ColorBgCodeCard),
+	BgCodeHeader:         tokenColor(ColorOfficialBgCodeHeader),
+	HoverBar:             tokenColor(ColorLightHoverBar),
+	HoverLine:            tokenColor(ColorLightHoverLine),
+	HoverDivider:         tokenColor(ColorLightHoverDivider),
+	HoverTip:             tokenColor(ColorHoverTip),
+	HoverFill:            hoverBlack(),
+	TextPrimary:          tokenColor(ColorLightTextPrimary),
+	TextSecondary:        tokenColor(ColorLightTextSecondary),
+	TextMuted:            tokenColor(ColorLightTextMuted),
+	TextOnCode:           tokenColor(ColorTextOnCode),
+	TextCodeLineNo:       tokenColor(ColorTextCodeLineNo),
+	TextCodeComment:      tokenColor(ColorTextCodeComment),
+	TextOnEmphasis:       tokenColor(ColorOfficialTextOnEmphasis),
+	TextOnTip:            tokenColor(ColorLightTextOnTip),
+	Accent:               tokenColor(ColorAccent),
+	AccentHover:          tokenColor(ColorOfficialLightAccentHover),
+	BadgeBot:             tokenColor(ColorOfficialBadgeBot),
+	Danger:               tokenColor(ColorOfficialDanger),
+	DangerText:           tokenColor(ColorOfficialDangerText),
+	ReadCheck:            tokenColor(ColorReadCheck),
+	ReadCheckUnread:      tokenColor(ColorReadCheckUnread),
+	SendIdle:             tokenColor(ColorLightSendIdle),
+	CodeKey:              tokenColor(ColorOfficialCodeKey),
+	TabFile:              tokenColor(ColorOfficialTabFile),
+	TabCloud:             tokenColor(ColorTabCloud),
+	ReactionOK:           tokenColor(ColorOfficialLightReactionOK),
+	BgProfileCard:        tokenColor(ColorLightBgProfileCard),
+	BgZoomToast:          tokenColor(ColorLightBgZoomToast),
+	TextOnZoomToast:      tokenColor(ColorTextOnZoomToast),
+	GroupSelectedBg:      tokenColor(ColorOfficialLightGroupSelectedBg),
+	GroupSelectedFg:      tokenColor(ColorOfficialLightGroupSelectedFg),
+	BgContactsNav:        tokenColor(ColorLightContactsNav),
+	BgContactsContent:    tokenColor(ColorLightContactsContent),
+	ContactsActiveFill:   ui.RGBA(20, 86, 240, 0.15),
+	ContactsPrimary:      tokenColor(ColorLightContactsPrimary),
+	ContactsDepartment:   tokenColor(ColorLightContactsDepartment),
+	ContactsBorder:       tokenColor(ColorLightContactsBorder),
+	SelBarBg:             tokenColor(ColorLightSelBarBg),
+	SelBarLine:           tokenColor(ColorLightSelBarLine),
+	SelHighlight:         tokenColor(ColorLightSelHighlight),
+	MenuBg:               tokenColor(ColorLightMenuBg),
+	MenuLine:             tokenColor(ColorLightMenuLine),
+	MenuIcon:             tokenColor(ColorLightMenuIcon),
+	MenuHover:            tokenColor(ColorLightMenuHover),
+	MenuDisabled:         tokenColor(ColorLightMenuDisabled),
+	MenuDivider:          tokenColor(ColorLightMenuDivider),
+	PinPanelBg:           tokenColor(ColorLightPinPanelBg),
+	PinCardBg:            tokenColor(ColorLightPinCardBg),
+	PinCardLine:          tokenColor(ColorLightPinCardLine),
+	StickyBg:             tokenColor(ColorLightStickyBg),
+	MessageHighlight:     tokenColor(ColorLightMessageHighlight),
+	MessageHighlightDark: false,
 }
 
 // pal 返回当前帧生效主题的令牌组：在主视图 ui.Themed 子树内 c.Theme() 即

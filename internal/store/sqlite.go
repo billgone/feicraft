@@ -17,7 +17,7 @@ import (
 
 const (
 	busyTimeoutMS = 5000
-	schemaVersion = 4
+	schemaVersion = 5
 	maxTextBytes  = 1 << 20
 )
 
@@ -87,6 +87,15 @@ INSERT INTO cursors_peer_read(account_id, chat_id, kind, position, updated_at)
  SELECT account_id, chat_id, kind, position, updated_at FROM cursors;
 DROP TABLE cursors;
 ALTER TABLE cursors_peer_read RENAME TO cursors;`},
+	// iter-044：cmd 1200 只从当前用户记录移除。tombstone 与 messages 分离，
+	// 不复用 status（撤回占位），并在追加路径拦截历史/补收/实时复活。
+	{5, "本地消息删除 tombstone", `
+CREATE TABLE removed_messages (
+ account_id TEXT NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
+ removed_at TEXT NOT NULL,
+ PRIMARY KEY (account_id, chat_id, message_id)
+);
+CREATE INDEX removed_messages_account ON removed_messages(account_id, message_id);`},
 }
 
 // SQLiteStore 将写入串行化，并限制为单个连接，避免同进程连接间锁竞争。
@@ -97,6 +106,8 @@ type SQLiteStore struct {
 }
 
 var _ MessageStore = (*SQLiteStore)(nil)
+var _ MessageRemover = (*SQLiteStore)(nil)
+var _ MessageRemovalLister = (*SQLiteStore)(nil)
 
 // DefaultDatabasePath 只负责路径拼接，不导入 MyGo；调用方传入 mygo.App.Path(mygo.PathUserData)。
 func DefaultDatabasePath(userDataDir string) string {
@@ -268,6 +279,17 @@ func (s *SQLiteStore) appendOne(ctx context.Context, tx *sql.Tx, input Message) 
 		input.UpdatedAt = now
 	}
 	result.Message = input
+	removed, err := messageRemoved(ctx, tx, input.AccountID, input.ChatID, input.MessageID)
+	if err != nil {
+		return result, err
+	}
+	if removed {
+		// 历史重载、补收与迟到实时推送共用 Append；tombstone 命中必须按
+		// 重复记录忽略，不能重新插入并触发会话/未读/通知副作用。
+		result.Inserted = false
+		result.DuplicateOf = input.MessageID
+		return result, nil
+	}
 	savepoint := fmt.Sprintf("feicraft_%d", time.Now().UnixNano())
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
 		return result, err
@@ -425,6 +447,9 @@ func (s *SQLiteStore) Messages(ctx context.Context, accountID, chatID string, be
 	}
 	query := messageSelect + " WHERE account_id=? AND chat_id=?"
 	args := []any{accountID, chatID}
+	query += ` AND NOT EXISTS (
+SELECT 1 FROM removed_messages r
+WHERE r.account_id=messages.account_id AND r.chat_id=messages.chat_id AND r.message_id=messages.message_id)`
 	if before > 0 {
 		query += " AND position<?"
 		args = append(args, before)
@@ -464,7 +489,10 @@ func (s *SQLiteStore) GetMessage(ctx context.Context, accountID, chatID, message
 	if s.closed {
 		return Message{}, false, ErrClosed
 	}
-	row, ok, err := scanMessage(s.db.QueryRowContext(ctx, messageSelect+" WHERE account_id=? AND chat_id=? AND message_id=?", accountID, chatID, messageID))
+	row, ok, err := scanMessage(s.db.QueryRowContext(ctx, messageSelect+` WHERE account_id=? AND chat_id=? AND message_id=?
+AND NOT EXISTS (
+SELECT 1 FROM removed_messages r
+WHERE r.account_id=messages.account_id AND r.chat_id=messages.chat_id AND r.message_id=messages.message_id)`, accountID, chatID, messageID))
 	if err != nil {
 		return Message{}, false, fmt.Errorf("读取消息失败: %w", err)
 	}
@@ -481,7 +509,10 @@ func (s *SQLiteStore) MaxPosition(ctx context.Context, accountID, chatID string)
 		return 0, ErrClosed
 	}
 	var position int64
-	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(position),0) FROM messages WHERE account_id=? AND chat_id=?", accountID, chatID).Scan(&position)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(position),0) FROM messages
+WHERE account_id=? AND chat_id=? AND NOT EXISTS (
+SELECT 1 FROM removed_messages r
+WHERE r.account_id=messages.account_id AND r.chat_id=messages.chat_id AND r.message_id=messages.message_id)`, accountID, chatID).Scan(&position)
 	if err != nil {
 		return 0, fmt.Errorf("读取会话位置失败: %w", err)
 	}
@@ -660,6 +691,111 @@ ON CONFLICT(account_id,chat_id,kind) DO UPDATE SET position=MAX(position, exclud
 		return fmt.Errorf("提交已读写入失败: %w", err)
 	}
 	return nil
+}
+
+func messageRemoved(ctx context.Context, tx *sql.Tx, accountID, chatID, messageID string) (bool, error) {
+	var removed int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM removed_messages
+WHERE account_id=? AND chat_id=? AND message_id=?`, accountID, chatID, messageID).Scan(&removed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("读取消息 tombstone 失败: %w", err)
+	}
+	return true, nil
+}
+
+// RemoveMessages 在一个事务内写 tombstone 并物理删除原行。删除是当前账号
+// 的本地语义，不修改消息 status，也不产生撤回占位。
+func (s *SQLiteStore) RemoveMessages(ctx context.Context, accountID, chatID string, messageIDs []string) error {
+	if accountID == "" || chatID == "" || len(messageIDs) == 0 {
+		return errors.New("本地删除参数无效")
+	}
+	seen := make(map[string]struct{}, len(messageIDs))
+	ids := make([]string, 0, len(messageIDs))
+	for _, messageID := range messageIDs {
+		messageID = strings.TrimSpace(messageID)
+		if messageID == "" {
+			return errors.New("本地删除消息 ID 不能为空")
+		}
+		if _, ok := seen[messageID]; ok {
+			continue
+		}
+		seen[messageID] = struct{}{}
+		ids = append(ids, messageID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始本地删除失败: %w", err)
+	}
+	defer tx.Rollback()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, messageID := range ids {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO removed_messages(account_id,chat_id,message_id,removed_at)
+VALUES(?,?,?,?) ON CONFLICT(account_id,chat_id,message_id) DO NOTHING`, accountID, chatID, messageID, now); err != nil {
+			return fmt.Errorf("写入消息 tombstone 失败: %w", err)
+		}
+		var unread int
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN is_self=0 AND stale=0
+AND origin NOT IN ('history','catchup')
+AND position > COALESCE((SELECT position FROM cursors
+WHERE account_id=messages.account_id AND chat_id=messages.chat_id AND kind='read'),0)
+THEN 1 ELSE 0 END FROM messages
+WHERE account_id=? AND chat_id=? AND message_id=?`, accountID, chatID, messageID).Scan(&unread)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("读取本地删除未读状态失败: %w", err)
+		}
+		if unread > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE chats SET unread_count=MAX(0,unread_count-1),updated_at=?
+WHERE account_id=? AND chat_id=?`, now, accountID, chatID); err != nil {
+				return fmt.Errorf("更新本地删除未读失败: %w", err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM messages WHERE account_id=? AND chat_id=? AND message_id=?`, accountID, chatID, messageID); err != nil {
+			return fmt.Errorf("删除本地消息失败: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交本地删除失败: %w", err)
+	}
+	return nil
+}
+
+// ListRemovedMessages 返回指定会话在当前账号下的 tombstone，供恢复层显式
+// 校验；空切片表示已确认没有记录。
+func (s *SQLiteStore) ListRemovedMessages(ctx context.Context, accountID, chatID string) ([]string, error) {
+	if accountID == "" || chatID == "" {
+		return nil, errors.New("本地删除查询参数无效")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT message_id FROM removed_messages
+WHERE account_id=? AND chat_id=? ORDER BY message_id`, accountID, chatID)
+	if err != nil {
+		return nil, fmt.Errorf("查询消息 tombstone 失败: %w", err)
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("读取消息 tombstone 失败: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取消息 tombstone 失败: %w", err)
+	}
+	return ids, nil
 }
 
 func (s *SQLiteStore) UpdateMessage(ctx context.Context, row Message) error {

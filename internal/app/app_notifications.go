@@ -105,6 +105,12 @@ func (a *App) ResetAccountState() {
 		a.calendar.Reset()
 	}
 	a.headerMoreOpen = false
+	a.closeMessageMenus()
+	a.closePinPanelNow()
+	a.messageActions.confirm = nil
+	if a.messageActions.reactionPickerFromContext {
+		a.messageActions.closeReactionPicker()
+	}
 }
 
 // resetAccountScopedState 在账号身份变化时触发账号级清理；refresh 在每次

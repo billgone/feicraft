@@ -31,6 +31,12 @@ type nativeState struct {
 	peerRead        int32
 	peerReadKnown   bool
 	activeReactions map[string][]uimodel.ReactionView
+	flaggedMessages map[string]bool
+	pinnedMessages  map[string]string
+	pinInfos        map[string]uimodel.MessagePinInfo
+	stickyPins      map[string]bool
+	translations    map[string]uimodel.MessageTranslation
+	removedMessages map[string]bool
 	actionStatus    string
 	actionBusy      map[string]bool
 	activeReply     *uimodel.ReplyReference
@@ -107,6 +113,12 @@ func (a *App) projectState(state uimodel.State) nativeState {
 		peerRead:        state.ActivePeerReadPosition,
 		peerReadKnown:   state.ActivePeerReadKnown,
 		activeReactions: state.ActiveReactions,
+		flaggedMessages: state.FlaggedMessages,
+		pinnedMessages:  state.PinnedMessages,
+		pinInfos:        state.PinInfos,
+		stickyPins:      state.StickyPins,
+		translations:    state.Translations,
+		removedMessages: state.RemovedMessages,
 		actionStatus:    state.ActionStatus,
 		actionBusy:      state.ActionBusy,
 		activeReply:     state.ActiveReply,

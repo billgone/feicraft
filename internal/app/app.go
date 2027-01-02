@@ -28,6 +28,10 @@ type Config struct {
 	MinWidth  int
 	MinHeight int
 	StateKey  string
+	// MessageTranslationTargetLanguage 是官方用户设置中的手动翻译目标语言。
+	// 官方从 UNIVERSAL_USER_SETTING 的 TRANSLATE_AS_WRITE_LANG / 最近语言记录读取，
+	// 不使用界面语言猜测；未配置时翻译动作必须显式报错。
+	MessageTranslationTargetLanguage string
 }
 
 func DefaultConfig() Config {

@@ -12,6 +12,12 @@ import (
 
 // cloneActionState 深拷贝动作投影，避免 UI 与后台消费者共享 map/slice/指针。
 func cloneActionState(state State) State {
+	sourceFlagged := state.FlaggedMessages
+	sourcePinned := state.PinnedMessages
+	sourcePinInfos := state.PinInfos
+	sourceSticky := state.StickyPins
+	sourceTranslations := state.Translations
+	sourceRemoved := state.RemovedMessages
 	sourceReactions := state.ActiveReactions
 	state.ActiveReactions = make(map[string][]ReactionView, len(sourceReactions))
 	for id, views := range sourceReactions {
@@ -46,16 +52,25 @@ func cloneActionState(state State) State {
 		thread.Replies = append([]coremodel.Message(nil), thread.Replies...)
 		state.ActiveThread = &thread
 	}
+	state.FlaggedMessages = cloneMessageMenuBoolMap(sourceFlagged)
+	state.PinnedMessages = cloneMessageMenuStringMap(sourcePinned)
+	state.PinInfos = cloneMessageMenuPinInfos(sourcePinInfos)
+	state.StickyPins = cloneMessageMenuBoolMap(sourceSticky)
+	state.Translations = cloneMessageMenuTranslations(sourceTranslations)
+	state.RemovedMessages = cloneMessageMenuBoolMap(sourceRemoved)
 	return state
 }
 
 func (c *Controller) changed() {
 	c.mu.Lock()
-	state, listener := cloneActionState(c.state), c.onChange
-	c.mu.Unlock()
-	if listener != nil {
-		listener(state)
+	listener := c.onChange
+	if listener == nil {
+		c.mu.Unlock()
+		return
 	}
+	state := cloneActionState(c.state)
+	c.mu.Unlock()
+	listener(state)
 }
 
 func (c *Controller) update(change func(*State)) {
@@ -73,6 +88,8 @@ func (c *Controller) update(change func(*State)) {
 func (c *Controller) commitLocked() {
 	c.enforceAuxiliaryCacheLimitsLocked()
 	accountID := c.accountID
+	c.pruneRemovedMessagesLocked(accountID)
+	c.projectMessageMenuStateLocked()
 	// iter-010：活动会话的对端已读水位随每次状态提交刷新；无登记或无活动
 	// 会话时保持未知（渲染保守按已读）。
 	if rec, ok := c.chats[c.state.ActiveChatID]; ok {
@@ -318,6 +335,20 @@ func (c *Controller) resetChatsLocked() {
 	c.forwardBusy = map[string]bool{}
 	c.muteBusy = map[string]bool{}
 	c.muteAtAllBusy = map[string]bool{}
+	c.messageMenuBusy = map[string]bool{}
+	c.flaggedMessages = map[string]bool{}
+	c.pinnedMessages = map[string]string{}
+	c.pinChats = map[string]string{}
+	c.pinInfos = map[string]MessagePinInfo{}
+	c.stickyPins = map[string]bool{}
+	c.translations = map[string]MessageTranslation{}
+	c.removedMessages = map[string]bool{}
+	c.state.FlaggedMessages = map[string]bool{}
+	c.state.PinnedMessages = map[string]string{}
+	c.state.PinInfos = map[string]MessagePinInfo{}
+	c.state.StickyPins = map[string]bool{}
+	c.state.Translations = map[string]MessageTranslation{}
+	c.state.RemovedMessages = map[string]bool{}
 	c.flagCount = 0
 	c.flaggedChats = map[string]bool{}
 	c.profileGen = map[string]uint64{}

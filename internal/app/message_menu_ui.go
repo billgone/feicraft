@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 
 	coremodel "github.com/billgone/feicraft/internal/model"
@@ -134,7 +135,22 @@ func (a *App) buildMessageMenuPopup(c *ui.Context, menu ui.MenuParts, source mes
 }
 
 func (a *App) messageMenuPresentation(state nativeState, message coremodel.Message) messageMenuPresentation {
-	return messageMenuPresentation{ThreadRoot: message.RootID != "" && message.RootID == message.ID}
+	translation := messageTranslationNone
+	if value, ok := state.translations[message.ID]; ok && value.Error == "" {
+		switch value.DisplayRule {
+		case "ONLY_TRANSLATION":
+			translation = messageTranslationShowing
+		case "WITH_ORIGINAL":
+			translation = messageTranslationExpanded
+		}
+	}
+	return messageMenuPresentation{
+		Flagged:     state.flaggedMessages[message.ID],
+		Pinned:      state.pinnedMessages[message.ID] != "",
+		Sticky:      state.stickyPins[message.ID],
+		Translation: translation,
+		ThreadRoot:  message.RootID != "" && message.RootID == message.ID,
+	}
 }
 
 func (a *App) messageMenuItem(c *ui.Context, menu ui.MenuParts, entry messageMenuEntry, message coremodel.Message) {
@@ -189,6 +205,33 @@ func (a *App) dispatchMessageMenuAction(c *ui.Context, entry messageMenuEntry, m
 		a.viewThreadMessageInChat(message.ID)
 	case menuActionMultiSelect:
 		a.enterMessageMultiSelectNow(message.ID)
+	case menuActionFlag:
+		a.toggleMessageFlagNow(message.ID)
+	case menuActionPin:
+		if pinID := a.nativeState().pinnedMessages[message.ID]; pinID != "" {
+			a.openUnpinMessageConfirm(message, pinID)
+		} else {
+			a.pinMessageNow(message.ChatID, message.ID)
+		}
+	case menuActionStickyPin:
+		a.toggleMessageStickyPinNow(message.ChatID, message.ID)
+	case menuActionCopyLink:
+		a.copyMessageLinkNow(message.ID)
+	case menuActionTranslate:
+		switch a.messageMenuPresentation(a.nativeState(), message).Translation {
+		case messageTranslationNone:
+			a.translateMessageNow(message.ID)
+		case messageTranslationExpanded:
+			a.runMessageMenuRequest(message.ID, menuActionTranslate, func() (string, string, error) {
+				return "已收起译文", "", a.controller.SetMessageTranslationDisplay(context.Background(), message.ID, "WITH_ORIGINAL")
+			})
+		default:
+			a.toggleMessageTranslationOriginalNow(message.ID)
+		}
+	case menuActionDelete:
+		a.openDeleteMessageConfirm(message)
+	case menuActionDeriveToDoc:
+		a.deriveMessageToDocNow(message.ID)
 	case menuActionReaction:
 		a.messageActions.reactionPickerOpen = true
 		a.messageActions.reactionPickerMessageID = message.ID
@@ -196,7 +239,6 @@ func (a *App) dispatchMessageMenuAction(c *ui.Context, entry messageMenuEntry, m
 		a.messageActions.reactionPickerSuppressed = false
 		a.invalidateWindow()
 	default:
-		// 协议动作在后续里程碑接线；当前必须显式暴露，不得静默无动作。
 		a.messageActions.notice = fmt.Sprintf("%s暂未接入", entry.Label)
 		a.invalidateWindow()
 	}
