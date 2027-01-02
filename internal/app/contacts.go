@@ -486,19 +486,79 @@ func contactsEntryAction(kind contacts.EntryKind) string {
 	}
 }
 
-// ForwardPickContacts 是 iter-043 转发弹窗的联系人只读访问器：经已仲裁的
-// 可见部门命令 1104013 拉取组织内联系人。真实网关拒绝 cmd 37
-// （command:37 not found），因此禁止再走 Contacts(ctx)；失败显式返回。
+// 以下窄接口对应 iter-043 官方成员选择器命令；旧 ContactsService 保持不变，
+// 未实现时显式报错，禁止回退到 cmd 37 / 非官方命令。
+type forwardDepartmentService interface {
+	DepartmentCombineChat(context.Context, contacts.DepartmentPageRequest) (contacts.DepartmentPage, error)
+}
+
+type forwardExternalService interface {
+	ExternContactsCombineAuthInfo(context.Context, contacts.ExternalContactPageRequest) (contacts.ExternalContactPage, error)
+}
+
+type forwardManagedGroupsService interface {
+	MyManagedGroupChats(context.Context, contacts.GroupPageRequest) (contacts.GroupPage, error)
+}
+
+// ForwardPickContacts 经官方部门选择器命令 2297 拉取组织内联系人。
 func (p *ContactsPane) ForwardPickContacts(ctx context.Context, count int32) ([]contacts.Person, error) {
 	if p == nil || p.service == nil {
 		return nil, errors.New("联系人服务未挂载")
 	}
-	page, err := p.service.VisibleDepartment(ctx, contacts.DepartmentPageRequest{DepartmentID: "0", Count: count})
+	service, ok := p.service.(forwardDepartmentService)
+	if !ok {
+		return nil, errors.New("当前联系人服务不支持官方部门选择器命令 2297")
+	}
+	page, err := service.DepartmentCombineChat(ctx, contacts.DepartmentPageRequest{DepartmentID: "0", Count: count})
 	if err != nil {
 		return nil, err
 	}
 	people := append([]contacts.Person(nil), page.People...)
 	return appendUniquePeople(people, page.Leaders), nil
+}
+
+// ForwardPickDepartment 读取官方部门选择器指定部门（含成员与子部门）。
+func (p *ContactsPane) ForwardPickDepartment(ctx context.Context, departmentID string, count int32) (contacts.DepartmentPage, error) {
+	if p == nil || p.service == nil {
+		return contacts.DepartmentPage{}, errors.New("联系人服务未挂载")
+	}
+	service, ok := p.service.(forwardDepartmentService)
+	if !ok {
+		return contacts.DepartmentPage{}, errors.New("当前联系人服务不支持官方部门选择器命令 2297")
+	}
+	return service.DepartmentCombineChat(ctx, contacts.DepartmentPageRequest{DepartmentID: departmentID, Count: count, SubDepartmentPaging: true, NeedPath: true})
+}
+
+// ForwardPickExternalContacts 使用官方外部联系人命令 110317。
+func (p *ContactsPane) ForwardPickExternalContacts(ctx context.Context) ([]contacts.Person, error) {
+	if p == nil || p.service == nil {
+		return nil, errors.New("联系人服务未挂载")
+	}
+	service, ok := p.service.(forwardExternalService)
+	if !ok {
+		return nil, errors.New("当前联系人服务不支持官方外部联系人命令 110317")
+	}
+	page, err := service.ExternContactsCombineAuthInfo(ctx, contacts.ExternalContactPageRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return page.People, nil
+}
+
+// ForwardPickManagedGroups 使用官方命令 2037（MANAGE）。
+func (p *ContactsPane) ForwardPickManagedGroups(ctx context.Context) ([]contacts.Group, error) {
+	if p == nil || p.service == nil {
+		return nil, errors.New("联系人服务未挂载")
+	}
+	service, ok := p.service.(forwardManagedGroupsService)
+	if !ok {
+		return nil, errors.New("当前联系人服务不支持官方群组选择器命令 2037")
+	}
+	page, err := service.MyManagedGroupChats(ctx, contacts.GroupPageRequest{Count: 200})
+	if err != nil {
+		return nil, err
+	}
+	return page.Groups, nil
 }
 
 // StartP2PChatWith 按用户 ID 复用通讯录服务的 CreateP2PChat 回调发起私聊

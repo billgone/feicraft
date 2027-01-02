@@ -39,10 +39,28 @@ var (
 )
 
 // forwardGroupState 是「创建群组并转发」弹窗的视图线程状态。
+const (
+	forwardGroupRoot = iota
+	forwardGroupOrganization
+	forwardGroupExternal
+	forwardGroupManaged
+)
+
 type forwardGroupState struct {
 	open  bool
-	stage int // 0=分类根（组织内联系人入口） 1=组织内联系人列表
+	stage int // 分类根 / 组织内联系人 / 外部联系人 / 我管理的群组
 	query string
+	// 分类数据由视图线程经 categoryDone 接收，网络 goroutine 不直接写状态。
+	categoryLoading bool
+	categoryErr     string
+	categoryDone    chan forwardCategoryResult
+	departmentID    string
+	departments     []contacts.Department
+	departmentPath  []contacts.Department
+	orgPeople       []forwardContact
+	externalPeople  []forwardContact
+	managedGroups   []forwardOption
+	unselectable    map[string]bool
 	// selected 是勾选的联系人（插入序 = selOrder），chips 按勾选顺序展示。
 	selected map[string]forwardContact
 	selOrder []string
@@ -57,6 +75,15 @@ type forwardGroupResult struct {
 	err    error
 }
 
+type forwardCategoryResult struct {
+	stage        int
+	departmentID string
+	page         contacts.DepartmentPage
+	people       []forwardContact
+	groups       []forwardOption
+	err          error
+}
+
 func (s *forwardGroupState) reset() {
 	s.open = true
 	s.stage = 0
@@ -66,6 +93,16 @@ func (s *forwardGroupState) reset() {
 	s.remark = ""
 	s.pending = false
 	s.done = nil
+	s.categoryLoading = false
+	s.categoryErr = ""
+	s.categoryDone = nil
+	s.departmentID = ""
+	s.departments = nil
+	s.departmentPath = nil
+	s.orgPeople = nil
+	s.externalPeople = nil
+	s.managedGroups = nil
+	s.unselectable = map[string]bool{}
 }
 
 // openForwardGroupNow 从转发弹窗右上入口打开（官方 needCreateNewChat 链）。
@@ -80,6 +117,9 @@ func (a *App) openForwardGroupNow() {
 		a.startForwardContactsFetch()
 	}
 	group.reset()
+	for _, id := range a.controller.CurrentGroupUnselectableUserIDs() {
+		group.unselectable[id] = true
+	}
 	a.invalidateWindow()
 }
 
@@ -91,8 +131,94 @@ func (a *App) closeForwardGroupNow() {
 }
 
 func (a *App) setForwardGroupStageNow(stage int) {
-	a.messageActions.forwardGroup.stage = stage
+	group := a.messageActions.forwardGroup
+	group.stage = stage
+	group.categoryErr = ""
+	switch stage {
+	case forwardGroupOrganization:
+		a.loadForwardGroupDepartmentNow("0")
+	case forwardGroupExternal:
+		a.loadForwardGroupExternalNow()
+	case forwardGroupManaged:
+		a.loadForwardGroupManagedNow()
+	}
 	a.invalidateWindow()
+}
+
+func (a *App) loadForwardGroupDepartmentNow(departmentID string) {
+	group := a.messageActions.forwardGroup
+	if group.categoryLoading {
+		return
+	}
+	group.categoryLoading = true
+	group.departmentID = departmentID
+	if group.categoryDone == nil {
+		group.categoryDone = make(chan forwardCategoryResult, 1)
+	}
+	go func() {
+		page, err := a.forwardPickDepartment(context.Background(), departmentID, 200)
+		result := forwardCategoryResult{stage: forwardGroupOrganization, departmentID: departmentID, page: page, err: err}
+		if err == nil {
+			for _, person := range appendUniquePeople(append([]contacts.Person(nil), page.People...), page.Leaders) {
+				result.people = append(result.people, forwardContact{ID: person.ID, Name: person.Name, Alias: person.Alias, Kind: 1})
+			}
+		}
+		select {
+		case group.categoryDone <- result:
+		default:
+		}
+		a.invalidateWindow()
+	}()
+}
+
+func (a *App) loadForwardGroupExternalNow() {
+	group := a.messageActions.forwardGroup
+	if group.categoryLoading {
+		return
+	}
+	group.categoryLoading = true
+	if group.categoryDone == nil {
+		group.categoryDone = make(chan forwardCategoryResult, 1)
+	}
+	go func() {
+		people, err := a.forwardPickExternalContacts(context.Background())
+		result := forwardCategoryResult{stage: forwardGroupExternal, err: err}
+		if err == nil {
+			for _, person := range people {
+				result.people = append(result.people, forwardContact{ID: person.ID, Name: person.Name, Alias: person.Alias, Kind: 1})
+			}
+		}
+		select {
+		case group.categoryDone <- result:
+		default:
+		}
+		a.invalidateWindow()
+	}()
+}
+
+func (a *App) loadForwardGroupManagedNow() {
+	group := a.messageActions.forwardGroup
+	if group.categoryLoading {
+		return
+	}
+	group.categoryLoading = true
+	if group.categoryDone == nil {
+		group.categoryDone = make(chan forwardCategoryResult, 1)
+	}
+	go func() {
+		groups, err := a.forwardPickManagedGroups(context.Background())
+		result := forwardCategoryResult{stage: forwardGroupManaged, err: err}
+		if err == nil {
+			for _, group := range groups {
+				result.groups = append(result.groups, forwardOption{kind: forwardOptionChat, id: group.ID, name: group.Name, memberCount: group.MemberCount, crossTenant: group.IsCrossTenant})
+			}
+		}
+		select {
+		case group.categoryDone <- result:
+		default:
+		}
+		a.invalidateWindow()
+	}()
 }
 
 // toggleForwardGroupSelectNow 勾选/取消联系人。
@@ -150,8 +276,18 @@ func (a *App) submitForwardGroupNow() {
 		return
 	}
 	userIDs := make([]string, 0, len(group.selOrder))
+	chatIDs := make([]string, 0)
+	departmentIDs := make([]string, 0)
 	for _, id := range group.selOrder {
-		userIDs = append(userIDs, id)
+		selected := group.selected[id]
+		switch selected.Kind {
+		case 2:
+			chatIDs = append(chatIDs, id)
+		case 3:
+			departmentIDs = append(departmentIDs, id)
+		default:
+			userIDs = append(userIDs, id)
+		}
 	}
 	remark := strings.TrimSpace(group.remark)
 	messageID, thread := dialog.messageID, dialog.thread
@@ -162,9 +298,9 @@ func (a *App) submitForwardGroupNow() {
 		var chatID string
 		var err error
 		if thread {
-			chatID, err = a.controller.CreateGroupAndForwardThread(context.Background(), userIDs, remark)
+			chatID, err = a.controller.CreateGroupAndForwardThreadWithPicks(context.Background(), userIDs, chatIDs, departmentIDs, remark)
 		} else {
-			chatID, err = a.controller.CreateGroupAndForwardMessage(context.Background(), userIDs, messageID, remark)
+			chatID, err = a.controller.CreateGroupAndForwardMessageWithPicks(context.Background(), userIDs, chatIDs, departmentIDs, messageID, remark)
 		}
 		done <- forwardGroupResult{chatID: chatID, err: err}
 	}()
@@ -174,7 +310,33 @@ func (a *App) submitForwardGroupNow() {
 // drainForwardGroupResults 每帧回收提交结果。
 func (a *App) drainForwardGroupResults() {
 	group := a.messageActions.forwardGroup
-	if group == nil || group.done == nil {
+	if group == nil {
+		return
+	}
+	if group.categoryDone != nil {
+		select {
+		case result := <-group.categoryDone:
+			group.categoryDone = nil
+			group.categoryLoading = false
+			if result.err != nil {
+				group.categoryErr = result.err.Error()
+			} else {
+				switch result.stage {
+				case forwardGroupOrganization:
+					group.departmentID = result.departmentID
+					group.departments = result.page.SubDepartments
+					group.departmentPath = result.page.DepartmentPath
+					group.orgPeople = result.people
+				case forwardGroupExternal:
+					group.externalPeople = result.people
+				case forwardGroupManaged:
+					group.managedGroups = result.groups
+				}
+			}
+		default:
+		}
+	}
+	if group.done == nil {
 		return
 	}
 	select {
@@ -216,6 +378,13 @@ func forwardGroupPeople(list []forwardContact, query string) []forwardContact {
 func (a *App) forwardPreviewLabel() string {
 	dialog := a.messageActions.forwardDialog
 	state := a.nativeState()
+	if len(dialog.messageIDs) > 1 {
+		label := "合并转发"
+		if dialog.multiForwardMode == 2 {
+			label = "逐条转发"
+		}
+		return "[" + label + "] 群聊会话记录"
+	}
 	for _, chatID := range []string{state.activeChatID} {
 		for _, message := range a.Controller().ChatMessages(chatID) {
 			if message.ID == dialog.messageID {
@@ -249,19 +418,19 @@ func (a *App) viewForwardGroupDialog(c *ui.Context, state nativeState) {
 			a.submitForwardGroupNow()
 		}
 		ui.Column(c).Size(forwardGroupWidth, forwardGroupHeight).
-			Background(forwardColorBg).Radius(8).
+			Background(forwardBg(c)).Radius(8).
 			Padding(forwardGroupPadding).Gap(0).Label("创建群组并转发").Children(func() {
 			// 头部 72：返回箭头 + 标题（官方 createChat-transmitModal-title）。
 			ui.Row(c).FillWidth().Height(forwardGroupHeaderH - forwardGroupPadding).AlignItems(ui.Center).Gap(8).Children(func() {
 				back := ui.ButtonBase(c).Size(28, 28).Radius(4).Center().Shrink(0).Label("返回转发")
 				back.Children(func() {
-					ui.Icon(c, IconForwardBack).FontSize(16).TextColor(forwardColorTitle)
+					ui.Icon(c, IconForwardBack).FontSize(16).TextColor(forwardTitle(c))
 				})
 				applyForwardHover(c, back)
 				if back.Clicked() {
 					a.closeForwardGroupNow()
 				}
-				ui.Text(c, "创建群组并转发").FontSize(FontBody).FontWeight(600).TextColor(forwardColorTitle)
+				ui.Text(c, "创建群组并转发").FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c))
 			})
 			// 错误红字。
 			if notice := strings.TrimSpace(a.messageActions.notice); notice != "" {
@@ -275,7 +444,7 @@ func (a *App) viewForwardGroupDialog(c *ui.Context, state nativeState) {
 			// 留言（官方 attachMsg margin-top 12）。
 			remark := ui.TextInputBase(c, &group.remark).Height(30).FillWidth().
 				Placeholder("留言").Label("留言").FontSize(FontBody).
-				Background(forwardGroupColorRemarkBg).Radius(4).PaddingX(10)
+				Background(forwardGroupRemarkBg(c)).Radius(4).PaddingX(10)
 			if remark.Changed() {
 				a.invalidateWindow()
 			}
@@ -283,9 +452,9 @@ func (a *App) viewForwardGroupDialog(c *ui.Context, state nativeState) {
 			// 操作行（官方 operations margin-top 28：右对齐 取消 + 创建群组并发送）。
 			ui.Row(c).FillWidth().Height(32).MarginY(0).Justify(ui.End).Gap(20).AlignItems(ui.Center).Children(func() {
 				cancel := ui.ButtonBase(c).Height(32).PaddingX(16).Radius(5).Label("取消").Disabled(group.pending)
-				cancel.Background(ui.Transparent).Border(1, forwardGroupColorCancelLine)
+				cancel.Background(ui.Transparent).Border(1, forwardGroupCancelLine(c))
 				cancel.Children(func() {
-					ui.Text(c, "取消").FontSize(FontBody).TextColor(forwardColorTitle).SingleLine()
+					ui.Text(c, "取消").FontSize(FontBody).TextColor(forwardTitle(c)).SingleLine()
 				})
 				if cancel.Clicked() {
 					a.closeForwardGroupNow()
@@ -297,14 +466,14 @@ func (a *App) viewForwardGroupDialog(c *ui.Context, state nativeState) {
 				}
 				submit := ui.ButtonBase(c).Height(32).PaddingX(14).Radius(5).Label("创建群组并发送").Disabled(!canSubmit)
 				if canSubmit {
-					submit.Background(forwardColorChecked)
+					submit.Background(forwardChecked(c))
 					submit.Children(func() {
 						ui.Text(c, submitLabel).FontSize(FontBody).TextColor(forwardColorTextOnBtn).SingleLine()
 					})
 				} else {
-					submit.Background(forwardColorBtnDisabled)
+					submit.Background(forwardBtnDisabled(c))
 					submit.Children(func() {
-						ui.Text(c, "创建群组并发送 (Ctrl+Enter)").FontSize(FontBody).TextColor(forwardGroupColorSendDisable).SingleLine()
+						ui.Text(c, "创建群组并发送 (Ctrl+Enter)").FontSize(FontBody).TextColor(forwardGroupSendDisable(c)).SingleLine()
 					})
 				}
 				if submit.Clicked() {
@@ -315,14 +484,14 @@ func (a *App) viewForwardGroupDialog(c *ui.Context, state nativeState) {
 	})
 }
 
-// viewForwardGroupLeft 渲染左栏：搜索 + 分类入口 / 联系人列表。
+// viewForwardGroupLeft 渲染左栏：搜索 + 三类入口 / 部门树 / 联系人 / 群组。
 func (a *App) viewForwardGroupLeft(c *ui.Context, group *forwardGroupState, state nativeState) {
 	ui.Column(c).Width(300).FillHeight().Gap(8).Children(func() {
 		query := ui.TextInputBase(c, &group.query).Height(forwardSearchHeight).FillWidth().
-			Placeholder("搜索").Label("搜索联系人").FontSize(FontBody).TextColor(forwardColorTitle)
-		border := forwardColorBorderIdle
+			Placeholder("搜索").Label("搜索联系人").FontSize(FontBody).TextColor(forwardTitle(c))
+		border := forwardBorderIdle(c)
 		if query.Focused() {
-			border = forwardColorBorderFocus
+			border = forwardBorderFocus(c)
 		}
 		query.Border(1, border).Radius(6)
 		if query.Changed() {
@@ -330,62 +499,129 @@ func (a *App) viewForwardGroupLeft(c *ui.Context, group *forwardGroupState, stat
 		}
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).FillWidth().Gap(0).Children(func() {
-				if group.stage == 0 {
+				if group.stage == forwardGroupRoot {
 					a.viewForwardGroupCategory(c, group)
 					return
 				}
-				// 面包屑：联系人 > 组织内联系人（官方 picker-breadcrumb）。
-				ui.Row(c).FillWidth().Height(20).Gap(6).AlignItems(ui.Center).PaddingX(4).Children(func() {
-					back := ui.ButtonBase(c).Height(20).Shrink(0).Label("返回分类")
-					back.Children(func() {
-						ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-							ui.Icon(c, IconForwardBack).FontSize(12).TextColor(forwardColorCount)
-							ui.Text(c, "联系人").FontSize(FontAux).TextColor(forwardColorCount).SingleLine()
-						})
-					})
-					if back.Clicked() {
-						a.setForwardGroupStageNow(0)
+				a.viewForwardGroupBreadcrumb(c, group)
+				if group.categoryLoading {
+					ui.Text(c, "加载中…").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)
+					return
+				}
+				if group.categoryErr != "" {
+					ui.Text(c, "加载失败："+group.categoryErr).FontSize(FontAux).TextColor(forwardColorError).SingleLine()
+					return
+				}
+				switch group.stage {
+				case forwardGroupOrganization:
+					a.viewForwardGroupOrganization(c, group)
+				case forwardGroupExternal:
+					people := forwardGroupPeople(group.externalPeople, group.query)
+					for _, contact := range people {
+						a.viewForwardGroupPersonRow(c, group, contact)
 					}
-					ui.Text(c, ">").FontSize(FontAux).TextColor(forwardColorCount)
-					ui.Text(c, "组织内联系人").FontSize(FontAux).TextColor(forwardColorTitle).SingleLine()
-				})
-				dialog := a.messageActions.forwardDialog
-				if dialog != nil && dialog.contactsLoading {
-					ui.Text(c, "联系人加载中…").FontSize(FontAux).TextColor(forwardColorCount).Padding(12, 4)
-					return
-				}
-				if dialog != nil && dialog.contactsErr != "" {
-					ui.Text(c, "联系人加载失败："+dialog.contactsErr).FontSize(FontAux).TextColor(forwardColorError).SingleLine()
-					return
-				}
-				people := forwardGroupPeople(dialogContacts(dialog), group.query)
-				for _, contact := range people {
-					a.viewForwardGroupPersonRow(c, group, contact)
-				}
-				if len(people) == 0 {
-					ui.Text(c, "无匹配联系人").FontSize(FontAux).TextColor(forwardColorCount).Padding(12, 4)
+					if len(people) == 0 {
+						ui.Text(c, "无匹配联系人").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)
+					}
+				case forwardGroupManaged:
+					for _, option := range group.managedGroups {
+						if group.query != "" && !strings.Contains(strings.ToLower(option.name), strings.ToLower(group.query)) {
+							continue
+						}
+						contact := forwardContact{ID: option.id, Name: option.name, Kind: 2}
+						if option.crossTenant {
+							contact.disabledReason = "无法选择外部群"
+						}
+						a.viewForwardGroupPersonRow(c, group, contact)
+					}
 				}
 			})
 		})
 	})
 }
 
-// viewForwardGroupCategory 渲染分类根级（v1 仅组织内联系人一项，范围外裁剪
-// 见需求 §3）。
-func (a *App) viewForwardGroupCategory(c *ui.Context, group *forwardGroupState) {
-	entry := ui.ButtonBase(c).FillWidth().Height(forwardGroupRowHeight).Radius(4).Shrink(0).
-		Label("组织内联系人")
-	entry.Children(func() {
-		ui.Row(c).FillWidth().Height(forwardGroupRowHeight).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, IconContactsOrganization).FontSize(18).TextColor(forwardGroupColorOrgIcon)
-			ui.Text(c, "组织内联系人").FontSize(FontBody).TextColor(forwardColorTitle).Grow(1).SingleLine()
-			ui.Icon(c, IconForwardChevron).FontSize(12).TextColor(forwardColorCount)
+func (a *App) viewForwardGroupBreadcrumb(c *ui.Context, group *forwardGroupState) {
+	title := "组织内联系人"
+	if group.stage == forwardGroupExternal {
+		title = "外部联系人"
+	} else if group.stage == forwardGroupManaged {
+		title = "我管理的群组"
+	} else if len(group.departmentPath) > 0 {
+		names := make([]string, 0, len(group.departmentPath))
+		for _, department := range group.departmentPath {
+			names = append(names, department.Name)
+		}
+		title = strings.Join(names, " > ")
+	}
+	ui.Row(c).FillWidth().Height(20).Gap(6).AlignItems(ui.Center).PaddingX(4).Children(func() {
+		back := ui.ButtonBase(c).Height(20).Shrink(0).Label("返回分类")
+		back.Children(func() {
+			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, IconForwardBack).FontSize(12).TextColor(forwardCount(c))
+				ui.Text(c, "联系人").FontSize(FontAux).TextColor(forwardCount(c)).SingleLine()
+			})
 		})
+		if back.Clicked() {
+			a.setForwardGroupStageNow(forwardGroupRoot)
+		}
+		ui.Text(c, ">").FontSize(FontAux).TextColor(forwardCount(c))
+		ui.Text(c, title).FontSize(FontAux).TextColor(forwardTitle(c)).SingleLine()
 	})
-	applyForwardHover(c, entry)
-	if entry.Clicked() {
-		a.startForwardContactsFetch()
-		a.setForwardGroupStageNow(1)
+}
+
+func (a *App) viewForwardGroupOrganization(c *ui.Context, group *forwardGroupState) {
+	for _, department := range group.departments {
+		if group.query != "" && !strings.Contains(strings.ToLower(department.Name), strings.ToLower(group.query)) {
+			continue
+		}
+		row := ui.ButtonBase(c).FillWidth().Height(forwardGroupRowHeight).Radius(4).Shrink(0).Label("部门 " + department.Name)
+		row.Children(func() {
+			ui.Row(c).FillWidth().Height(forwardGroupRowHeight).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, IconContactsOrganization).FontSize(18).TextColor(forwardGroupColorOrgIcon)
+				ui.Text(c, department.Name).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
+				ui.Icon(c, IconForwardChevron).FontSize(12).TextColor(forwardCount(c))
+			})
+		})
+		applyForwardHover(c, row)
+		if row.Clicked() {
+			a.loadForwardGroupDepartmentNow(department.ID)
+		}
+	}
+	people := forwardGroupPeople(group.orgPeople, group.query)
+	for _, contact := range people {
+		a.viewForwardGroupPersonRow(c, group, contact)
+	}
+	if len(people) == 0 && len(group.departments) == 0 {
+		ui.Text(c, "无匹配联系人").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)
+	}
+}
+
+// viewForwardGroupCategory 渲染官方三类入口。
+func (a *App) viewForwardGroupCategory(c *ui.Context, group *forwardGroupState) {
+	entries := []struct {
+		label string
+		stage int
+		icon  *ui.SVG
+		color ui.Color
+	}{
+		{"组织内联系人", forwardGroupOrganization, IconContactsOrganization, forwardGroupColorOrgIcon},
+		{"外部联系人", forwardGroupExternal, IconContactsExternal, ui.RGB(0x33, 0x70, 0xEB)},
+		{"我管理的群组", forwardGroupManaged, IconContactsGroups, ui.RGB(0x34, 0xC7, 0x5A)},
+	}
+	for _, entry := range entries {
+		entry := entry
+		row := ui.ButtonBase(c).FillWidth().Height(forwardGroupRowHeight).Radius(4).Shrink(0).Label(entry.label)
+		row.Children(func() {
+			ui.Row(c).FillWidth().Height(forwardGroupRowHeight).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, entry.icon).FontSize(18).TextColor(entry.color)
+				ui.Text(c, entry.label).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
+				ui.Icon(c, IconForwardChevron).FontSize(12).TextColor(forwardCount(c))
+			})
+		})
+		applyForwardHover(c, row)
+		if row.Clicked() {
+			a.setForwardGroupStageNow(entry.stage)
+		}
 	}
 }
 
@@ -395,8 +631,18 @@ func (a *App) viewForwardGroupPersonRow(c *ui.Context, group *forwardGroupState,
 	if _, ok := group.selected[contact.ID]; ok {
 		checked = true
 	}
+	label := "联系人"
+	if contact.Kind == 2 {
+		label = "群组"
+	} else if contact.Kind == 3 {
+		label = "部门"
+	}
+	reason := contact.disabledReason
+	if group.unselectable[contact.ID] {
+		reason = "当前用户或当前单聊对象不可添加"
+	}
 	row := ui.ButtonBase(c).FillWidth().Height(forwardGroupRowHeight).Radius(4).Shrink(0).
-		Label("联系人 " + contact.Name).Disabled(group.pending)
+		Label(label + " " + contact.Name).Disabled(group.pending || reason != "")
 	row.Children(func() {
 		ui.Row(c).FillWidth().Height(forwardGroupRowHeight).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
 			viewForwardGroupCheckbox(c, checked)
@@ -405,7 +651,7 @@ func (a *App) viewForwardGroupPersonRow(c *ui.Context, group *forwardGroupState,
 				name += "（" + contact.Alias + "）"
 			}
 			avatarBox(c, contact.Name, forwardGroupAvatarSize, true)
-			ui.Text(c, name).FontSize(FontBody).TextColor(forwardColorTitle).Grow(1).SingleLine()
+			ui.Text(c, name).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
 		})
 	})
 	applyForwardHover(c, row)
@@ -417,7 +663,7 @@ func (a *App) viewForwardGroupPersonRow(c *ui.Context, group *forwardGroupState,
 // viewForwardGroupRight 渲染右栏：已选计数 + chips + 底部预览行。
 func (a *App) viewForwardGroupRight(c *ui.Context, group *forwardGroupState, state nativeState) {
 	ui.Column(c).Grow(1).FillHeight().Gap(8).Children(func() {
-		ui.Text(c, "已选："+strconv.Itoa(len(group.selOrder))+" 人").FontSize(FontBody).TextColor(forwardColorTitle)
+		ui.Text(c, "已选："+strconv.Itoa(len(group.selOrder))+" 人").FontSize(FontBody).TextColor(forwardTitle(c))
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).FillWidth().Gap(0).Children(func() {
 				for _, id := range group.selOrder {
@@ -430,11 +676,11 @@ func (a *App) viewForwardGroupRight(c *ui.Context, group *forwardGroupState, sta
 			})
 		})
 		// 预览行（右栏底部，官方 preview-slot）。
-		preview := ui.Row(c).FillWidth().Height(32).Radius(4).Background(forwardGroupColorPreviewBg).
+		preview := ui.Row(c).FillWidth().Height(32).Radius(4).Background(forwardGroupPreviewBg(c)).
 			PaddingX(10).AlignItems(ui.Center).Gap(6)
 		preview.Children(func() {
-			ui.Text(c, a.forwardPreviewLabel()).FontSize(FontBody).TextColor(forwardColorTitle).Grow(1).SingleLine()
-			ui.Icon(c, IconForwardChevron).FontSize(14).TextColor(forwardGroupColorChevron)
+			ui.Text(c, a.forwardPreviewLabel()).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
+			ui.Icon(c, IconForwardChevron).FontSize(14).TextColor(forwardGroupChevron(c))
 		})
 	})
 }
@@ -443,10 +689,10 @@ func (a *App) viewForwardGroupRight(c *ui.Context, group *forwardGroupState, sta
 func (a *App) viewForwardGroupChip(c *ui.Context, group *forwardGroupState, contact forwardContact) {
 	ui.Row(c).FillWidth().Height(forwardGroupRowHeight).PaddingX(4).Gap(6).AlignItems(ui.Center).Children(func() {
 		avatarBox(c, contact.Name, forwardGroupAvatarSize, true)
-		ui.Text(c, contact.Name).FontSize(FontBody).TextColor(forwardColorTitle).Grow(1).SingleLine()
+		ui.Text(c, contact.Name).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
 		remove := ui.ButtonBase(c).Size(20, 20).Center().Shrink(0).Label("移除 " + contact.Name)
 		remove.Children(func() {
-			ui.Icon(c, IconPlus).FontSize(12).TextColor(forwardColorCount).Rotate(45)
+			ui.Icon(c, IconPlus).FontSize(12).TextColor(forwardCount(c)).Rotate(45)
 		})
 		if remove.Clicked() {
 			a.removeForwardGroupChipNow(contact.ID)
@@ -458,12 +704,12 @@ func (a *App) viewForwardGroupChip(c *ui.Context, group *forwardGroupState, cont
 func viewForwardGroupCheckbox(c *ui.Context, checked bool) {
 	box := ui.Box(c).Size(forwardGroupCheckSize, forwardGroupCheckSize).Radius(2).Center().Shrink(0)
 	if checked {
-		box.Background(forwardColorChecked)
+		box.Background(forwardChecked(c))
 		box.Children(func() {
 			ui.Icon(c, IconForwardCheck).FontSize(12).TextColor(forwardColorTextOnBtn)
 		})
 	} else {
-		box.Background(ui.Transparent).Border(1, forwardColorCheckbox)
+		box.Background(ui.Transparent).Border(1, forwardCheckbox(c))
 	}
 }
 
@@ -482,4 +728,25 @@ func (a *App) forwardPickContacts(ctx context.Context, count int32) ([]contacts.
 		return nil, errors.New("联系人服务未挂载")
 	}
 	return a.contacts.ForwardPickContacts(ctx, count)
+}
+
+func (a *App) forwardPickDepartment(ctx context.Context, departmentID string, count int32) (contacts.DepartmentPage, error) {
+	if a.contacts == nil {
+		return contacts.DepartmentPage{}, errors.New("联系人服务未挂载")
+	}
+	return a.contacts.ForwardPickDepartment(ctx, departmentID, count)
+}
+
+func (a *App) forwardPickExternalContacts(ctx context.Context) ([]contacts.Person, error) {
+	if a.contacts == nil {
+		return nil, errors.New("联系人服务未挂载")
+	}
+	return a.contacts.ForwardPickExternalContacts(ctx)
+}
+
+func (a *App) forwardPickManagedGroups(ctx context.Context) ([]contacts.Group, error) {
+	if a.contacts == nil {
+		return nil, errors.New("联系人服务未挂载")
+	}
+	return a.contacts.ForwardPickManagedGroups(ctx)
 }

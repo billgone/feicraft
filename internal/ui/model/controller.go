@@ -86,6 +86,11 @@ type GroupChatCreator interface {
 	CreateUnnamedGroupChat(ctx context.Context, userIDs []string) (string, error)
 }
 
+// GroupPickerCreator 支持官方建群选择器的 CHAT/DEPT pick_entities。
+type GroupPickerCreator interface {
+	CreateGroupWithPicks(ctx context.Context, userIDs, chatIDs, departmentIDs []string) (string, error)
+}
+
 // P2PChatCreator 是可选的单聊创建能力（iter-043 转发弹窗搜索命中联系人时
 // 先建单聊再转发）；feishu.Client 直接满足。
 type P2PChatCreator interface {
@@ -112,6 +117,12 @@ type SendTextWithOptionsClient interface {
 // ThreadForwardClient 是可选的详情页合并转发能力；单消息 ForwardClient 行为不变。
 type ThreadForwardClient interface {
 	ForwardMessages(context.Context, []string, []string, bool, string) (map[string]string, error)
+}
+
+// RecentForwardClient 是官方最近转发/最近访问 V2 能力（cmd 2498/2499）。
+type RecentForwardClient interface {
+	GetRecentTransmitTargetsV2(context.Context, int32) ([]feishu.RecentForwardTarget, error)
+	GetRecentVisitTargetsV2(context.Context, int32) ([]feishu.RecentForwardTarget, error)
 }
 
 // RepliesClient 是可选的 cmd 2016 详情回复拉取能力。

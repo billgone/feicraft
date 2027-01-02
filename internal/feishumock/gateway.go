@@ -160,6 +160,8 @@ const (
 	cmdGetFlags              int32 = 2484
 	cmdPullMessagePreviews   int32 = 1310
 	cmdGetTempPreviewByBatch int32 = 1329
+	cmdRecentTransmitTargets int32 = 900009
+	cmdRecentVisitTargets    int32 = 900037
 )
 
 // gatewayCommands 是网关命令注册表（M3b IM 核心；联系人/日历由 M3c 扩展）。
@@ -184,6 +186,8 @@ var gatewayCommands = map[int32]commandHandler{
 	cmdGetFlags:                    (*Server).cmdGetFlags,
 	cmdPullMessagePreviews:         (*Server).cmdPullMessagePreviews,
 	cmdGetTempPreviewByBatch:       (*Server).cmdGetTempPreviewByBatch,
+	cmdRecentTransmitTargets:       (*Server).cmdRecentTransmitTargets,
+	cmdRecentVisitTargets:          (*Server).cmdRecentVisitTargets,
 	proto.CommandPullPacketsBySids: (*Server).cmdPullPacketsBySids,
 }
 

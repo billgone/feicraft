@@ -56,6 +56,9 @@ type forwardContact struct {
 	ID    string
 	Name  string
 	Alias string
+	// Kind 对应官方 PickType：1=USER，2=CHAT，3=DEPT。
+	Kind           int
+	disabledReason string
 }
 
 // forwardOptionKind 区分会话目标（直接转发）与联系人目标（先建单聊）。
@@ -73,6 +76,7 @@ type forwardOption struct {
 	name        string
 	memberCount int32
 	bot         bool
+	crossTenant bool
 }
 
 type forwardContactResult struct {
@@ -86,16 +90,23 @@ type forwardSearchResult struct {
 	err     error
 }
 
+type forwardRecentResult struct {
+	options []forwardOption
+	err     error
+}
+
 // forwardDialogState 是转发弹窗的视图线程状态（沿用 messageActionsUIState
 // 的单线程纪律：网络 goroutine 只经 done 通道回投）。
 type forwardDialogState struct {
-	open      bool
-	messageID string // 普通消息 id 或话题根消息 id
-	thread    bool   // true=话题/详情页合并转发（cmd 1201）
-	multi     bool   // 多选模式（官方 FORWARD_PANEL_MULTIPLE_SELECT，持久化记忆）
-	query     string
-	selected  map[string]bool
-	selOrder  []string
+	open             bool
+	messageID        string   // 普通消息 id 或话题根消息 id
+	messageIDs       []string // 聊天消息多选
+	multiForwardMode int      // 1=合并转发，2=逐条转发
+	thread           bool     // true=话题/详情页合并转发（cmd 2100）
+	multi            bool     // 多选模式（官方 FORWARD_PANEL_MULTIPLE_SELECT，持久化记忆）
+	query            string
+	selected         map[string]bool
+	selOrder         []string
 	// contacts 是弹窗打开时一次拉取的组织内联系人缓存；contactsErr 非空时
 	// 红字展示（禁静默兜底）。
 	contacts        []forwardContact
@@ -103,6 +114,10 @@ type forwardDialogState struct {
 	contactsErr     string
 	// remoteOptions/searchDone 是官方全局搜索结果（用户/机器人/群）；查询
 	// 变化时递增 searchSeq，旧结果由视图线程丢弃。
+	recentOptions []forwardOption
+	recentDone    chan forwardRecentResult
+	recentLoading bool
+	recentErr     string
 	remoteOptions []forwardOption
 	searchDone    chan forwardSearchResult
 	searchSeq     int
@@ -117,6 +132,8 @@ type forwardDialogState struct {
 func (s *forwardDialogState) reset(messageID string, thread bool) {
 	s.open = true
 	s.messageID = messageID
+	s.messageIDs = nil
+	s.multiForwardMode = 0
 	s.thread = thread
 	s.query = ""
 	s.selected = map[string]bool{}
@@ -124,6 +141,9 @@ func (s *forwardDialogState) reset(messageID string, thread bool) {
 	s.pending = false
 	s.done = nil
 	s.contactsErr = ""
+	s.recentOptions = nil
+	s.recentErr = ""
+	s.recentLoading = false
 	s.remoteOptions = nil
 	s.searchErr = ""
 	s.searching = false
@@ -193,6 +213,7 @@ func (a *App) openForwardNow(messageID string) {
 	a.messageActions.notice = ""
 	a.messageActions.forwardDialog.reset(messageID, false)
 	a.messageActions.forwardDialog.multi = a.forwardMultiSelected()
+	a.startForwardRecentFetch()
 	a.invalidateWindow()
 }
 
@@ -204,6 +225,7 @@ func (a *App) openThreadForwardNow(rootID string) {
 	a.messageActions.notice = ""
 	a.messageActions.forwardDialog.reset(rootID, true)
 	a.messageActions.forwardDialog.multi = a.forwardMultiSelected()
+	a.startForwardRecentFetch()
 	a.invalidateWindow()
 }
 
@@ -228,6 +250,37 @@ func (a *App) startForwardContactsFetch() {
 		}
 		select {
 		case dialog.contactDone <- result:
+		default:
+		}
+		a.invalidateWindow()
+	}()
+}
+
+// startForwardRecentFetch 读取官方最近转发+最近访问（cmd 2498/2499），形成
+// 截图中的单一“最近对话”分组。
+func (a *App) startForwardRecentFetch() {
+	dialog := a.messageActions.forwardDialog
+	if dialog.recentLoading {
+		return
+	}
+	dialog.recentLoading = true
+	if dialog.recentDone == nil {
+		dialog.recentDone = make(chan forwardRecentResult, 1)
+	}
+	go func() {
+		targets, err := a.controller.RecentForwardTargets(context.Background())
+		result := forwardRecentResult{err: err}
+		if err == nil {
+			for _, target := range targets {
+				option := forwardOption{id: target.ID, name: target.Name, memberCount: target.MemberCount, bot: target.Bot}
+				if target.Kind == 2 {
+					option.kind = forwardOptionContact
+				}
+				result.options = append(result.options, option)
+			}
+		}
+		select {
+		case dialog.recentDone <- result:
 		default:
 		}
 		a.invalidateWindow()
@@ -350,43 +403,22 @@ func (a *App) clickForwardOptionNow(option forwardOption) {
 		chats = []string{option.id}
 	}
 	thread, messageID := dialog.thread, dialog.messageID
+	ids := append([]string(nil), dialog.messageIDs...)
+	mode := dialog.multiForwardMode
 	go func() {
+		if len(ids) > 1 {
+			if mode == 2 {
+				done <- a.controller.QuickForwardMessagesToTargets(context.Background(), ids, chats, contacts)
+			} else {
+				done <- a.controller.ForwardMessagesToTargets(context.Background(), ids, chats, contacts)
+			}
+			return
+		}
 		if thread {
 			done <- a.controller.ForwardThreadToTargets(context.Background(), chats, contacts)
 			return
 		}
 		done <- a.controller.ForwardMessageToTargets(context.Background(), messageID, chats, contacts)
-	}()
-	a.invalidateWindow()
-}
-
-// confirmForwardMultiNow 多选确认（官方「发送/分别发送 (Ctrl+Enter)」）：
-// 全部目标合并为一次转发请求。
-func (a *App) confirmForwardMultiNow() {
-	dialog := a.messageActions.forwardDialog
-	if !dialog.multi || dialog.pending {
-		return
-	}
-	chats, contacts := dialog.selectedIDs()
-	if len(chats)+len(contacts) == 0 {
-		return
-	}
-	state := a.nativeState()
-	if !state.connected {
-		a.messageActions.notice = "连接不可用，无法转发"
-		a.invalidateWindow()
-		return
-	}
-	dialog.pending = true
-	done := make(chan error, 1)
-	dialog.done = done
-	thread := dialog.thread
-	go func() {
-		if thread {
-			done <- a.controller.ForwardThreadToTargets(context.Background(), chats, contacts)
-			return
-		}
-		done <- a.controller.ForwardMessageToTargets(context.Background(), dialog.messageID, chats, contacts)
 	}()
 	a.invalidateWindow()
 }
@@ -405,11 +437,29 @@ func (a *App) drainForwardDialogResults() {
 			if err == nil {
 				dialog.open = false
 				dialog.messageID = ""
+				dialog.messageIDs = nil
+				dialog.multiForwardMode = 0
 				dialog.selected = map[string]bool{}
 				dialog.selOrder = nil
 				dialog.query = ""
+				if a.messageActions.messageMultiSelect {
+					a.clearMessageMultiSelectNow()
+				}
 			} else {
 				a.messageActions.notice = err.Error()
+			}
+		default:
+		}
+	}
+	if dialog.recentDone != nil {
+		select {
+		case result := <-dialog.recentDone:
+			dialog.recentDone = nil
+			dialog.recentLoading = false
+			if result.err != nil {
+				dialog.recentErr = result.err.Error()
+			} else {
+				dialog.recentOptions = result.options
 			}
 		default:
 		}
@@ -461,17 +511,17 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 			a.confirmForwardMultiNow()
 		}
 		ui.Column(c).Size(forwardDialogWidth, forwardDialogHeight).
-			Background(forwardColorBg).Radius(8).
+			Background(forwardBg(c)).Radius(8).
 			Padding(forwardDialogPadding).Gap(12).Label("转发").Children(func() {
 			// 标题行：转发 ＋ 右上「⊕ 创建群组并转发」。
 			ui.Row(c).FillWidth().Height(28).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "转发").FontSize(FontBody).FontWeight(600).TextColor(forwardColorTitle)
+				ui.Text(c, "转发").FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c))
 				ui.Box(c).Grow(1)
 				createGroup := ui.ButtonBase(c).Shrink(0).Height(28).Label("创建群组并转发").Disabled(dialog.pending)
 				createGroup.Children(func() {
 					ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, IconPlus).FontSize(14).TextColor(forwardColorLink)
-						ui.Text(c, "创建群组并转发").FontSize(FontBody).TextColor(forwardColorLink).SingleLine()
+						ui.Icon(c, IconPlus).FontSize(14).TextColor(forwardLink(c))
+						ui.Text(c, "创建群组并转发").FontSize(FontBody).TextColor(forwardLink(c)).SingleLine()
 					})
 				})
 				applyForwardHover(c, createGroup)
@@ -483,7 +533,7 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 			a.viewForwardSearchBox(c, dialog)
 			// 分组标签行：最近对话 ⇄ 切换多选/切换单选。
 			ui.Row(c).FillWidth().Height(20).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "最近对话").FontSize(FontAux).TextColor(forwardColorLabel)
+				ui.Text(c, "最近对话").FontSize(FontAux).TextColor(forwardLabel(c))
 				ui.Box(c).Grow(1)
 				switchLabel := "切换多选"
 				if dialog.multi {
@@ -493,8 +543,8 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 					Disabled(dialog.pending)
 				switchBtn.Children(func() {
 					ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, IconForwardSwitch).FontSize(12).TextColor(forwardColorLink)
-						ui.Text(c, switchLabel).FontSize(FontAux).TextColor(forwardColorLink).SingleLine()
+						ui.Icon(c, IconForwardSwitch).FontSize(12).TextColor(forwardLink(c))
+						ui.Text(c, switchLabel).FontSize(FontAux).TextColor(forwardLink(c)).SingleLine()
 					})
 				})
 				applyForwardHover(c, switchBtn)
@@ -513,9 +563,17 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 			options := forwardChatOptions(state.chats, dialog.contacts, dialog.query)
 			if strings.TrimSpace(dialog.query) != "" {
 				options = dialog.remoteOptions
+			} else if len(dialog.recentOptions) > 0 {
+				options = dialog.recentOptions
+			}
+			if dialog.recentLoading {
+				ui.Text(c, "最近对话加载中…").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)
+			}
+			if dialog.recentErr != "" {
+				ui.Text(c, dialog.recentErr).FontSize(FontAux).TextColor(forwardColorError).SingleLine()
 			}
 			if dialog.searching {
-				ui.Text(c, "正在搜索…").FontSize(FontAux).TextColor(forwardColorCount).Padding(12, 4)
+				ui.Text(c, "正在搜索…").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)
 			}
 			if dialog.searchErr != "" {
 				ui.Text(c, dialog.searchErr).FontSize(FontAux).TextColor(forwardColorError).SingleLine()
@@ -526,7 +584,7 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 						a.viewForwardOptionRow(c, dialog, option, state)
 					}
 					if len(options) == 0 {
-						ui.Text(c, "无匹配结果").FontSize(FontAux).TextColor(forwardColorCount).Padding(12, 4)
+						ui.Text(c, "无匹配结果").FontSize(FontAux).TextColor(forwardCount(c)).Padding(12, 4)
 					}
 				})
 			})
@@ -540,7 +598,7 @@ func (a *App) viewForwardDialog(c *ui.Context, state nativeState) {
 					}
 					confirm := ui.ButtonBase(c).Height(32).PaddingX(14).Radius(5).Label("确认转发").
 						Disabled(dialog.pending || !state.connected)
-					confirm.Background(forwardColorChecked)
+					confirm.Background(forwardChecked(c))
 					confirm.Children(func() {
 						ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, label).FontSize(FontBody).TextColor(forwardColorTextOnBtn).SingleLine()
@@ -564,14 +622,14 @@ func (a *App) viewForwardSearchBox(c *ui.Context, dialog *forwardDialogState) {
 	}
 	input := ui.TextInputBase(c, &dialog.query).Height(forwardSearchHeight).FillWidth().
 		Placeholder("搜索").Label("搜索转发目标").FontSize(FontBody).
-		TextColor(forwardColorTitle).Disabled(dialog.pending)
+		TextColor(forwardTitle(c)).Disabled(dialog.pending)
 	if input.Changed() {
 		a.startForwardSearch(dialog.query)
 		a.invalidateWindow()
 	}
-	border := forwardColorBorderIdle
+	border := forwardBorderIdle(c)
 	if input.Focused() {
-		border = forwardColorBorderFocus
+		border = forwardBorderFocus(c)
 	}
 	input.Border(1, border).Radius(6)
 	ui.TooltipBase(c, input, func(tipEl ui.Element) {
@@ -604,12 +662,18 @@ func (a *App) viewForwardOptionRow(c *ui.Context, dialog *forwardDialogState, op
 			if option.kind == forwardOptionContact {
 				nameText += "（联系人）"
 			}
-			ui.Text(c, nameText).FontSize(FontBody).TextColor(forwardColorTitle).Grow(1).SingleLine()
+			ui.Text(c, nameText).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
 			if option.kind == forwardOptionChat && option.memberCount > 0 {
-				ui.Text(c, "("+strconv.FormatInt(int64(option.memberCount), 10)+")").FontSize(FontAux).TextColor(forwardColorCount).SingleLine()
+				ui.Text(c, "("+strconv.FormatInt(int64(option.memberCount), 10)+")").FontSize(FontAux).TextColor(forwardCount(c)).SingleLine()
 			}
 			if option.bot {
-				ui.Icon(c, IconForwardInfo).FontSize(16).TextColor(forwardColorCount)
+				info := ui.ButtonBase(c).Size(20, 20).Center().Shrink(0).Label("打开会话预览")
+				info.Children(func() {
+					ui.Icon(c, IconForwardInfo).FontSize(16).TextColor(forwardCount(c))
+				})
+				if info.Clicked() {
+					a.openForwardChatPreviewNow(option.id, option.name)
+				}
 			}
 		})
 	})
@@ -629,18 +693,18 @@ func (a *App) viewForwardOptionRow(c *ui.Context, dialog *forwardDialogState, op
 func viewForwardCheckbox(c *ui.Context, checked, enabled bool) {
 	box := ui.Box(c).Size(14, 14).Radius(2).Center().Shrink(0)
 	if checked {
-		box.Background(forwardColorChecked)
+		box.Background(forwardChecked(c))
 		box.Children(func() {
 			ui.Icon(c, IconForwardCheck).FontSize(10).TextColor(forwardColorTextOnBtn)
 		})
 	} else {
-		box.Background(ui.Transparent).Border(1, forwardColorCheckbox)
+		box.Background(ui.Transparent).Border(1, forwardCheckbox(c))
 	}
 }
 
 // applyForwardHover 官方悬停底色（#383838）。
 func applyForwardHover(c *ui.Context, element ui.Element) {
 	if element.Hovered() {
-		element.Background(forwardColorRowHover)
+		element.Background(forwardRowHover(c))
 	}
 }

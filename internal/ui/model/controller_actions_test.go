@@ -84,6 +84,20 @@ func (f *reactionChat) ForwardMessage(_ context.Context, messageID string, chatI
 	}
 	return f.forwardIDs, f.forwardErr
 }
+func (f *reactionChat) TransmitMessage(ctx context.Context, messageID string, chatIDs []string) (map[string]string, error) {
+	return f.ForwardMessage(ctx, messageID, chatIDs, false, "zh-CN")
+}
+
+func (f *reactionChat) MergeForwardMessages(_ context.Context, ids []string, chatIDs []string, _, _ string) (map[string]string, error) {
+	out := make(map[string]string, len(chatIDs))
+	for _, id := range chatIDs {
+		out[id] = "om_forwarded"
+	}
+	return out, nil
+}
+
+func (f *reactionChat) BatchTransmitMessages(context.Context, []string, []string) error { return nil }
+
 func (f *reactionChat) SendTextWithOptions(_ context.Context, chatID, text string, opts feishu.SendTextOptions) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

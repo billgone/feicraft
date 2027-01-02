@@ -80,6 +80,10 @@ func (f *threadChat) ForwardMessages(_ context.Context, ids []string, chatIDs []
 	return f.forwardIDs, f.forwardErr
 }
 
+func (f *threadChat) MergeForwardMessages(ctx context.Context, ids []string, chatIDs []string, _, _ string) (map[string]string, error) {
+	return f.ForwardMessages(ctx, ids, chatIDs, true, "zh-CN")
+}
+
 func threadController(t *testing.T, chat *threadChat, messages ...coremodel.Message) *Controller {
 	t.Helper()
 	c := NewController(ControllerConfig{NewClient: func(coremodel.SessionData) (Client, error) { return chat, nil }})

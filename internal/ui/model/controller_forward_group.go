@@ -18,19 +18,25 @@ import (
 // createGroupAndForward 建群并执行 forward，再补留言；返回新会话 id。
 // busy 键复用 "forward:<消息/根 id>"，与直接转发互斥。
 // 留言失败时群与转发消息已存在，仍返回 chatID 供 UI 切换（错误同时返回）。
-func (c *Controller) createGroupAndForward(ctx context.Context, userIDs []string, messageID, remark string, forward func(ctx context.Context, chatID string) error) (string, error) {
+func (c *Controller) createGroupAndForward(ctx context.Context, userIDs, chatIDs, departmentIDs []string, messageID, remark string, forward func(ctx context.Context, chatID string) error) (string, error) {
 	ids := make([]string, 0, len(userIDs))
 	for _, id := range userIDs {
 		if id = strings.TrimSpace(id); id != "" {
 			ids = append(ids, id)
 		}
 	}
-	if len(ids) == 0 {
+	chats := normalizeForwardIDs(chatIDs)
+	departments := normalizeForwardIDs(departmentIDs)
+	if len(ids)+len(chats)+len(departments) == 0 {
 		return "", errors.New("请选择建群成员")
 	}
 	c.mu.Lock()
 	client := c.client
 	creator, canCreate := client.(GroupChatCreator)
+	picker, canPick := client.(GroupPickerCreator)
+	if len(chats)+len(departments) > 0 {
+		canCreate = canPick
+	}
 	found := true
 	if messageID != "" {
 		_, _, _, found = c.lookupActionMessageLocked(messageID)
@@ -63,7 +69,13 @@ func (c *Controller) createGroupAndForward(ctx context.Context, userIDs []string
 		c.mu.Unlock()
 		c.changed()
 	}()
-	chatID, err := creator.CreateUnnamedGroupChat(ctx, ids)
+	var chatID string
+	var err error
+	if len(chats)+len(departments) > 0 {
+		chatID, err = picker.CreateGroupWithPicks(ctx, ids, chats, departments)
+	} else {
+		chatID, err = creator.CreateUnnamedGroupChat(ctx, ids)
+	}
 	if err != nil {
 		c.logger.Warn("创建群组失败", "error", logging.RedactText(err.Error()))
 		c.setActionStatus("创建群组失败，请重试")
@@ -115,6 +127,11 @@ func (c *Controller) createGroupAndForward(ctx context.Context, userIDs []string
 // CreateGroupAndForwardMessage 建群并转发一条普通消息（cmd 51），留言作为
 // 追加 TEXT 消息发送；返回新会话 id。
 func (c *Controller) CreateGroupAndForwardMessage(ctx context.Context, userIDs []string, messageID, remark string) (string, error) {
+	return c.CreateGroupAndForwardMessageWithPicks(ctx, userIDs, nil, nil, messageID, remark)
+}
+
+// CreateGroupAndForwardMessageWithPicks 支持 USER/CHAT/DEPT 三类官方 pick entities。
+func (c *Controller) CreateGroupAndForwardMessageWithPicks(ctx context.Context, userIDs, chatIDs, departmentIDs []string, messageID, remark string) (string, error) {
 	messageID = strings.TrimSpace(messageID)
 	c.mu.Lock()
 	client := c.client
@@ -123,7 +140,7 @@ func (c *Controller) CreateGroupAndForwardMessage(ctx context.Context, userIDs [
 	if !capable || client == nil {
 		return "", errors.New("连接不可用或当前客户端不支持转发")
 	}
-	return c.createGroupAndForward(ctx, userIDs, messageID, remark, func(ctx context.Context, chatID string) error {
+	return c.createGroupAndForward(ctx, userIDs, chatIDs, departmentIDs, messageID, remark, func(ctx context.Context, chatID string) error {
 		result, err := forwardClient.ForwardMessage(ctx, messageID, []string{chatID}, false, "zh-CN")
 		if err == nil {
 			if resultID := strings.TrimSpace(result[chatID]); resultID == "" || strings.HasPrefix(resultID, "-") {
@@ -141,6 +158,11 @@ func (c *Controller) CreateGroupAndForwardMessage(ctx context.Context, userIDs [
 // CreateGroupAndForwardThread 建群并合并转发当前详情页话题（根 + 未撤回
 // 回复，cmd 1201），留言作为追加 TEXT 消息发送；返回新会话 id。
 func (c *Controller) CreateGroupAndForwardThread(ctx context.Context, userIDs []string, remark string) (string, error) {
+	return c.CreateGroupAndForwardThreadWithPicks(ctx, userIDs, nil, nil, remark)
+}
+
+// CreateGroupAndForwardThreadWithPicks 支持 USER/CHAT/DEPT 三类官方 pick entities。
+func (c *Controller) CreateGroupAndForwardThreadWithPicks(ctx context.Context, userIDs, chatIDs, departmentIDs []string, remark string) (string, error) {
 	c.mu.Lock()
 	client := c.client
 	forwarder, capable := client.(ThreadForwardClient)
@@ -163,7 +185,7 @@ func (c *Controller) CreateGroupAndForwardThread(ctx context.Context, userIDs []
 	if rootID == "" {
 		return "", errors.New("详情页未打开或根消息不存在")
 	}
-	return c.createGroupAndForward(ctx, userIDs, rootID, remark, func(ctx context.Context, chatID string) error {
+	return c.createGroupAndForward(ctx, userIDs, chatIDs, departmentIDs, rootID, remark, func(ctx context.Context, chatID string) error {
 		result, err := forwarder.ForwardMessages(ctx, ids, []string{chatID}, true, "zh-CN")
 		if err == nil {
 			if resultID := strings.TrimSpace(result[chatID]); resultID == "" || strings.HasPrefix(resultID, "-") {
@@ -176,4 +198,14 @@ func (c *Controller) CreateGroupAndForwardThread(ctx context.Context, userIDs []
 		}
 		return nil
 	})
+}
+
+func normalizeForwardIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }

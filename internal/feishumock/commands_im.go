@@ -619,3 +619,21 @@ func (s *Server) cmdPullPacketsBySids(req *proto.Packet) (goproto.Message, error
 	}
 	return resp, nil
 }
+
+// cmdRecentTransmitTargets 处理 HTTP 最近转发命令 900009。
+func (s *Server) cmdRecentTransmitTargets(req *proto.Packet) (goproto.Message, error) {
+	var request pbmessages.GetRecentTransmitTargetsRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	return &pbmessages.GetRecentTransmitTargetsResponse{}, nil
+}
+
+// cmdRecentVisitTargets 处理 HTTP 最近访问命令 900037。
+func (s *Server) cmdRecentVisitTargets(req *proto.Packet) (goproto.Message, error) {
+	var request pbmessages.PullRecentVisitTargetsRequest
+	if err := goproto.Unmarshal(req.Payload, &request); err != nil {
+		return nil, err
+	}
+	return &pbmessages.PullRecentVisitTargetsResponse{}, nil
+}

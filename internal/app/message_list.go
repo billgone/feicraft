@@ -508,6 +508,7 @@ func (s *messageListState) view(c *ui.Context, messages []coremodel.Message, emp
 	// 拖选中时在选区首段附近弹出（段落登记表在行构建处经 trackParagraph
 	// 填充）。
 	s.selectionToolbarOverlay(c)
+	s.messageMultiSelectOverlay(c)
 	if s.Media != nil {
 		s.Media.previewDialog(c)
 	}
@@ -654,24 +655,42 @@ func (s *messageListState) renderRow(c *ui.Context, row displayRow, messages []c
 	// 行容器：悬停工具条与时间标签画进窗口覆盖层（不参与行布局，行高
 	// 稳定）；回应 pill 常驻消息下方。
 	key := s.hoverKey(row, message)
-	ui.Column(c).FillWidth().Padding(2, 12).Children(func() {
-		body := ui.Box(c).FillWidth()
-		var bubble ui.Element
-		body.Children(func() {
-			if row.self && !s.threadPlain {
-				bubble = s.selfMessageRow(c, message, row.avatar, key)
-			} else {
-				bubble = s.otherMessageRow(c, message, row.avatar, row.header, key)
+	ui.Row(c).FillWidth().Padding(2, 12).AlignItems(ui.Start).Children(func() {
+		if s.app != nil && s.app.messageActions.messageMultiSelect && s.app.messageActions.messageSelectChat == s.chatID {
+			s.messageMultiSelectCheckbox(c, message)
+			ui.Box(c).Width(8).Shrink(0)
+		}
+		ui.Column(c).FillWidth().Grow(1).Children(func() {
+			body := ui.Box(c).FillWidth()
+			var bubble ui.Element
+			body.Children(func() {
+				if row.self && !s.threadPlain {
+					bubble = s.selfMessageRow(c, message, row.avatar, key)
+				} else {
+					bubble = s.otherMessageRow(c, message, row.avatar, row.header, key)
+				}
+			})
+			if s.app != nil {
+				var contextOpen bool
+				menu := ui.ContextMenuBase(c, body, &contextOpen)
+				menu.Popup(func(panel ui.Element) {
+					panel.Padding(4).Radius(8).Background(pal(c).BgComposer).Border(1, pal(c).HoverLine)
+					item := menu.Item().Label("多选")
+					if item.Clicked() {
+						s.app.enterMessageMultiSelectNow(message.ID)
+					}
+					item.Children(func() { ui.Text(c, "多选").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
+				})
+			}
+			s.replyEntry(c, message, row.self && !s.threadPlain)
+			s.hoverActionsOverlay(c, key, row.self && !s.threadPlain, row.avatar, bubble, message.CreatedAt, message)
+			s.profileCardOverlay(c, key, message)
+			// 图片/文件卡保留行内外部槽位；文本气泡的回应 pill 已内嵌
+			// （bubbleBody 尾部，迭代 014 M2）。
+			if message.Kind == coremodel.MessageKindImage || message.Kind == coremodel.MessageKindFile {
+				ui.Box(c).MarginTop(2).Children(func() { s.reactionRow(c, message.ID) })
 			}
 		})
-		s.replyEntry(c, message, row.self && !s.threadPlain)
-		s.hoverActionsOverlay(c, key, row.self && !s.threadPlain, row.avatar, bubble, message.CreatedAt, message)
-		s.profileCardOverlay(c, key, message)
-		// 图片/文件卡保留行内外部槽位；文本气泡的回应 pill 已内嵌
-		// （bubbleBody 尾部，迭代 014 M2）。
-		if message.Kind == coremodel.MessageKindImage || message.Kind == coremodel.MessageKindFile {
-			ui.Box(c).MarginTop(2).Children(func() { s.reactionRow(c, message.ID) })
-		}
 	})
 }
 
@@ -699,7 +718,7 @@ func (s *messageListState) hoverActionsOverlay(c *ui.Context, key string, self, 
 		s.hoverKeep = ""
 		return
 	}
-	if s.selectionActive {
+	if s.selectionActive || (s.app != nil && s.app.messageActions.messageMultiSelect && s.app.messageActions.messageSelectChat == s.chatID) {
 		// 选择工具条可见（iter-039）：官方在菜单打开期间以全屏透明遮罩挡
 		// 列表 hover 交互（REA 证据 §B2）；对应实现为悬停工具条整帧抑制，
 		// 同时避免同帧双覆盖层吞选择工具条按钮点击（vendor 已知缺陷）。
@@ -1130,19 +1149,19 @@ func codeCard(c *ui.Context, lang, code string) {
 		title = "代码"
 	}
 	ui.Column(c).FillWidth().Radius(RadiusCodeCard).Background(pal(c).BgCodeCard).Gap(0).Children(func() {
-			ui.Row(c).FillWidth().Padding(6, 10).Background(pal(c).BgCodeHeader).Children(func() {
-				trackParagraph(ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(pal(c).TextOnCode))
-			})
-			ui.Column(c).FillWidth().Padding(8, 10).Gap(0).Children(func() {
-				lines := strings.Split(code, "\n")
-				for i, line := range lines {
-					line := line
-					ui.Row(c).Gap(8).Children(func() {
-						trackParagraph(ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(pal(c).TextCodeLineNo).AlignSelf(ui.End))
-						codeLineRich(c, line)
-					})
-				}
-			})
+		ui.Row(c).FillWidth().Padding(6, 10).Background(pal(c).BgCodeHeader).Children(func() {
+			trackParagraph(ui.Text(c, title).FontSize(FontAux).FontWeight(600).TextColor(pal(c).TextOnCode))
+		})
+		ui.Column(c).FillWidth().Padding(8, 10).Gap(0).Children(func() {
+			lines := strings.Split(code, "\n")
+			for i, line := range lines {
+				line := line
+				ui.Row(c).Gap(8).Children(func() {
+					trackParagraph(ui.Text(c, fmt.Sprintf("%d", i+1)).FontSize(FontCode).TextColor(pal(c).TextCodeLineNo).AlignSelf(ui.End))
+					codeLineRich(c, line)
+				})
+			}
+		})
 	})
 }
 

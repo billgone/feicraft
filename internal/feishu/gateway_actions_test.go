@@ -451,6 +451,29 @@ func TestCreateP2PAndGroupChat(t *testing.T) {
 			t.Fatalf("群聊 = %v, err = %v", chat, err)
 		}
 	})
+	t.Run("官方PickEntities建群", func(t *testing.T) {
+		client := actionGateway(t,
+			[]actionExchange{{command: 13, validate: func(t *testing.T, payload []byte) {
+				var request pbchats.PutChatRequest
+				if err := goproto.Unmarshal(payload, &request); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(request.GetUserIds(), []string{"ou_a"}) || len(request.GetPickEntities()) != 2 {
+					t.Fatalf("PickEntities 请求 = %v", &request)
+				}
+				if request.GetPickEntities()[0].GetPickType() != pbchats.PickType_CHAT || !reflect.DeepEqual(request.GetPickEntities()[0].GetPickIds(), []string{"oc_include"}) {
+					t.Fatalf("CHAT pick = %v", request.GetPickEntities()[0])
+				}
+				if request.GetPickEntities()[1].GetPickType() != pbchats.PickType_DEPT || !reflect.DeepEqual(request.GetPickEntities()[1].GetPickIds(), []string{"d1"}) {
+					t.Fatalf("DEPT pick = %v", request.GetPickEntities()[1])
+				}
+			}}},
+			[]actionReply{{command: 13, message: &pbchats.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_pick"), Type: pbentities.Chat_GROUP.Enum()}}}})
+		chatID, err := client.CreateGroupWithPicks(context.Background(), []string{"ou_a"}, []string{"oc_include"}, []string{"d1"})
+		if err != nil || chatID != "oc_pick" {
+			t.Fatalf("PickEntities 建群 = %q err=%v", chatID, err)
+		}
+	})
 	t.Run("未命名群聊", func(t *testing.T) {
 		client := actionGateway(t,
 			[]actionExchange{{command: 13, validate: func(t *testing.T, payload []byte) {

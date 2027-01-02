@@ -29,23 +29,33 @@ func (s *forwardGroupContactsService) Contacts(context.Context, contacts.Contact
 	return contacts.ContactsPage{People: s.people}, nil
 }
 
-func (s *forwardGroupContactsService) VisibleDepartment(_ context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
+func (s *forwardGroupContactsService) DepartmentCombineChat(_ context.Context, request contacts.DepartmentPageRequest) (contacts.DepartmentPage, error) {
 	s.departmentCalls++
+	if page, ok := s.departmentPages[request.DepartmentID]; ok {
+		return page, nil
+	}
 	if request.DepartmentID != "0" {
 		return contacts.DepartmentPage{}, errors.New("unexpected department")
 	}
-	return contacts.DepartmentPage{Department: &contacts.Department{ID: "0", Name: "公司"}, People: s.people}, nil
+	return contacts.DepartmentPage{Department: &contacts.Department{ID: "0", Name: "公司"}, People: s.people, SubDepartments: []contacts.Department{{ID: "d1", Name: "研发部", HasChild: true}}}, nil
 }
 
 // newForwardGroupApp 组装带联系人窗格的转发弹窗测试环境。
 func newForwardGroupApp(t *testing.T, client *messageActionsClient) (*App, *ui.Tester) {
 	t.Helper()
 	a, tester := newMessageActionsAppAtSize(t, client, 1000, 1000)
-	service := &forwardGroupContactsService{people: []contacts.Person{
-		{ID: "ou_a", Name: "陈斌", Alias: "bin"},
-		{ID: "ou_b", Name: "陈金强"},
-		{ID: "ou_c", Name: "陈思吟"},
-	}}
+	service := &forwardGroupContactsService{
+		contactsPaneService: contactsPaneService{
+			externalPage:    contacts.ExternalContactPage{People: []contacts.Person{{ID: "ou_ext", Name: "外部甲"}}},
+			groupPages:      map[contacts.GroupKind]contacts.GroupPage{contacts.GroupCreated: {Groups: []contacts.Group{{ID: "oc_managed", Name: "管理群", MemberCount: 5}}}},
+			departmentPages: map[string]contacts.DepartmentPage{"d1": {Department: &contacts.Department{ID: "d1", Name: "研发部"}, People: []contacts.Person{{ID: "ou_dev", Name: "研发员"}}}},
+		},
+		people: []contacts.Person{
+			{ID: "ou_a", Name: "陈斌", Alias: "bin"},
+			{ID: "ou_b", Name: "陈金强"},
+			{ID: "ou_c", Name: "陈思吟"},
+		},
+	}
 	pane, err := NewContactsPane(service)
 	if err != nil {
 		t.Fatal(err)
@@ -354,5 +364,115 @@ func TestForwardPickContactsUsesVisibleDepartment(t *testing.T) {
 	}
 	if service.departmentCalls != 1 {
 		t.Fatalf("应调用可见部门命令一次，实际 %d 次", service.departmentCalls)
+	}
+}
+
+func TestForwardPickExternalAndManagedGroups(t *testing.T) {
+	service := &contactsPaneService{
+		externalPage: contacts.ExternalContactPage{People: []contacts.Person{{ID: "ou_ext", Name: "外部联系人"}}},
+		groupPages: map[contacts.GroupKind]contacts.GroupPage{
+			contacts.GroupCreated: {Groups: []contacts.Group{{ID: "oc_managed", Name: "我管理的群", MemberCount: 5}}},
+		},
+	}
+	pane, err := NewContactsPane(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{contacts: pane}
+	people, err := a.forwardPickExternalContacts(context.Background())
+	if err != nil || len(people) != 1 || people[0].ID != "ou_ext" {
+		t.Fatalf("外部联系人 = %+v err=%v", people, err)
+	}
+	groups, err := a.forwardPickManagedGroups(context.Background())
+	if err != nil || len(groups) != 1 || groups[0].ID != "oc_managed" {
+		t.Fatalf("我管理的群 = %+v err=%v", groups, err)
+	}
+}
+
+func (s *contactsPaneService) ExternContactsCombineAuthInfo(_ context.Context, request contacts.ExternalContactPageRequest) (contacts.ExternalContactPage, error) {
+	if request.Offset > 0 {
+		return s.externalNext, s.externalErr
+	}
+	return s.externalPage, s.externalErr
+}
+
+func (s *contactsPaneService) MyManagedGroupChats(_ context.Context, request contacts.GroupPageRequest) (contacts.GroupPage, error) {
+	return s.groupPages[contacts.GroupCreated], nil
+}
+
+func waitForwardGroupText(t *testing.T, tester *ui.Tester, text string) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		tester.Frame()
+		if tester.HasText(text) {
+			return
+		}
+	}
+	t.Fatalf("未显示 %q: %v", text, tester.Texts())
+}
+
+func TestForwardGroupDialogOfficialCategoriesAndDepartmentTree(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newForwardGroupApp(t, client)
+	openForwardGroupFromToolbar(t, a, tester, client)
+	for _, label := range []string{"组织内联系人", "外部联系人", "我管理的群组"} {
+		if !tester.HasText(label) {
+			t.Fatalf("缺少官方分类 %q: %v", label, tester.Texts())
+		}
+	}
+	// 组织内联系人 → 根部门 → 子部门。
+	if err := tester.Click("组织内联系人"); err != nil {
+		t.Fatal(err)
+	}
+	waitForwardGroupText(t, tester, "研发部")
+	if err := tester.Click("部门 研发部"); err != nil {
+		t.Fatal(err)
+	}
+	waitForwardGroupText(t, tester, "研发员")
+	// 返回分类 → 外部联系人。
+	if err := tester.Click("返回分类"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("外部联系人"); err != nil {
+		t.Fatal(err)
+	}
+	waitForwardGroupText(t, tester, "外部甲")
+	// 返回分类 → 我管理的群组。
+	if err := tester.Click("返回分类"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("我管理的群组"); err != nil {
+		t.Fatal(err)
+	}
+	waitForwardGroupText(t, tester, "管理群")
+}
+
+func TestForwardGroupDialogManagedGroupPickSubmit(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newForwardGroupApp(t, client)
+	openForwardGroupFromToolbar(t, a, tester, client)
+	if err := tester.Click("我管理的群组"); err != nil {
+		t.Fatal(err)
+	}
+	waitForwardGroupText(t, tester, "管理群")
+	if err := tester.Click("群组 管理群"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("已选：1 人") {
+		t.Fatalf("群组勾选未计数: %v", tester.Texts())
+	}
+	if err := tester.Click("创建群组并发送"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return strings.Contains(s.ActionStatus, "已创建群组并转发")
+	})
+	client.actionMu.Lock()
+	defer client.actionMu.Unlock()
+	if strings.Join(client.pickChats, ",") != "oc_managed" || len(client.pickUsers) != 0 {
+		t.Fatalf("群组 pick 未进入建群请求: users=%v chats=%v", client.pickUsers, client.pickChats)
 	}
 }

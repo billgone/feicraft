@@ -181,6 +181,11 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 				a.copyMessageTextNow(c, text)
 			}
 			item.Children(func() { ui.Text(c, "复制文本").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
+			multi := menu.Item().Label("多选")
+			if multi.Clicked() && a != nil {
+				a.enterMessageMultiSelectNow(messageID)
+			}
+			multi.Children(func() { ui.Text(c, "多选").FontSize(FontAux).TextColor(pal(c).TextPrimary) })
 		})
 	})
 	return bar

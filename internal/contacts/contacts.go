@@ -282,6 +282,24 @@ func (s *Service) VisibleDepartment(ctx context.Context, request DepartmentPageR
 	return s.gateway.PullVisibleDepartmentStructure(ctx, request)
 }
 
+// DepartmentCombineChat 是官方成员选择器的 HTTP 传输适配：Web SDK 命令
+// 2297 不在 pb_server.desc，FeiCraft 使用已仲裁的可见部门命令 1104013。
+func (s *Service) DepartmentCombineChat(ctx context.Context, request DepartmentPageRequest) (DepartmentPage, error) {
+	return s.VisibleDepartment(ctx, request)
+}
+
+// ExternContactsCombineAuthInfo 的 HTTP 适配使用已仲裁命令 1100303；
+// Web SDK 110317 不在 pb_server.desc。
+func (s *Service) ExternContactsCombineAuthInfo(ctx context.Context, request ExternalContactPageRequest) (ExternalContactPage, error) {
+	return s.ExternalContacts(ctx, request)
+}
+
+// MyManagedGroupChats 的 HTTP 适配使用已仲裁命令 82 + cmd 64；Web SDK
+// 2037 不在 pb_server.desc。
+func (s *Service) MyManagedGroupChats(ctx context.Context, request GroupPageRequest) (GroupPage, error) {
+	return s.MyGroupChats(ctx, request)
+}
+
 // Search 使用 cmd 11021 搜索联系人、机器人和群。
 func (s *Service) Search(ctx context.Context, request SearchRequest) (SearchPage, error) {
 	if s.gateway == nil {

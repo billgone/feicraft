@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/billgone/feicraft/internal/feishu"
 	coremodel "github.com/billgone/feicraft/internal/model"
 	uimodel "github.com/billgone/feicraft/internal/ui/model"
 
@@ -23,7 +24,6 @@ func (a *App) forwardDialogBoundsForTest(tester *ui.Tester) ui.Rect {
 	}
 	return best
 }
-
 
 func TestForwardDialogGeometry(t *testing.T) {
 	client := newMessageActionsClient()
@@ -168,5 +168,63 @@ func TestForwardDialogSearchTooltip(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("切换单选 (Shift+Enter)") {
 		t.Fatalf("多选模式提示未切换: %v", tester.Texts())
+	}
+}
+
+func TestForwardDialogBotInfoOpensChatPreview(t *testing.T) {
+	client := newMessageActionsClient()
+	client.recentTransmit = []feishu.RecentForwardTarget{{ID: "oc_bot", Name: "假勤", Kind: 1, Bot: true, Timestamp: 1}}
+	a, tester := newMessageActionsAppAtSize(t, client, 900, 800)
+	deliverActionsMessage(t, a, tester, client, "om_1", "oc_a", "ou_a", "预览消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.openForwardNow("om_1")
+	waitForwardDialogText(t, tester, "转发目标 假勤")
+	if err := tester.Click("打开会话预览"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("会话预览") || !tester.HasText("暂无聊天记录") {
+		t.Fatalf("ⓘ 应打开 700×650 会话预览: %v", tester.Texts())
+	}
+	if err := tester.Click("关闭会话预览"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if a.messageActions.forwardPreview.open {
+		t.Fatal("关闭按钮未关闭预览")
+	}
+}
+
+func waitForwardDialogText(t *testing.T, tester *ui.Tester, text string) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		tester.Frame()
+		if tester.HasText(text) {
+			return
+		}
+	}
+	t.Fatalf("未显示 %q: %v", text, tester.Texts())
+}
+
+func TestForwardDialogUsesOfficialRecentTargets(t *testing.T) {
+	client := newMessageActionsClient()
+	client.recentTransmit = []feishu.RecentForwardTarget{{ID: "oc_recent", Name: "最近转发群", Kind: 1, Timestamp: 10}}
+	client.recentVisit = []feishu.RecentForwardTarget{{ID: "oc_visit", Name: "最近访问群", Kind: 1, Timestamp: 20}}
+	a, tester := newMessageActionsAppAtSize(t, client, 900, 800)
+	deliverActionsMessage(t, a, tester, client, "om_1", "oc_a", "ou_a", "最近消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.openForwardNow("om_1")
+	waitForwardDialogText(t, tester, "转发目标 最近访问群")
+	if !tester.HasText("转发目标 最近转发群") {
+		t.Fatalf("最近转发目标未合并: %v", tester.Texts())
+	}
+	if tester.HasText("转发目标 甲会话") {
+		t.Fatal("有官方最近目标时不应回退本地会话列表")
 	}
 }

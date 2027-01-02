@@ -261,3 +261,126 @@ func (c *Controller) forwardStatusTextLocked(targets []string) string {
 	}
 	return fmt.Sprintf("已转发到 %d 个会话", len(targets))
 }
+
+// ForwardMessagesToTargets 将多条消息合并转发到多个目标（官方 cmd 2100）。
+func (c *Controller) ForwardMessagesToTargets(ctx context.Context, messageIDs, chatIDs, contactUserIDs []string) error {
+	ids := normalizeForwardIDs(messageIDs)
+	if len(ids) == 0 {
+		return errors.New("请选择要转发的消息")
+	}
+	c.mu.Lock()
+	client := c.client
+	_, capable := client.(ThreadForwardClient)
+	accountID, generation := c.accountID, c.generation
+	if !capable || client == nil || client.State() != coremodel.Connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用或当前客户端不支持合并转发")
+	}
+	key := ids[0]
+	if c.forwardBusy[key] {
+		c.mu.Unlock()
+		return errors.New("转发正在处理中，请稍候")
+	}
+	c.forwardBusy[key] = true
+	c.state.ActionBusy["forward:"+key] = true
+	c.state.ActionStatus = "合并转发处理中…"
+	c.mu.Unlock()
+	c.changed()
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.forwardBusy, key)
+			delete(c.state.ActionBusy, "forward:"+key)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	targets, _, err := c.resolveForwardTargetChats(ctx, chatIDs, contactUserIDs)
+	if err != nil {
+		c.setActionStatus(err.Error())
+		return err
+	}
+	forwarder := client.(ThreadForwardClient)
+	result, err := forwarder.ForwardMessages(ctx, ids, targets, true, "zh-CN")
+	if err == nil {
+		for _, target := range targets {
+			if id := strings.TrimSpace(result[target]); id == "" || strings.HasPrefix(id, "-") {
+				err = errors.New("转发结果未确认")
+				break
+			}
+		}
+	}
+	if err != nil {
+		c.setActionStatus("转发失败，请重试")
+		return errors.New("转发失败，请重试")
+	}
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	if current {
+		c.state.ActionStatus = c.forwardStatusTextLocked(targets)
+	}
+	c.mu.Unlock()
+	if !current {
+		return context.Canceled
+	}
+	c.changed()
+	return nil
+}
+
+// QuickForwardMessagesToTargets 将多条消息逐条转发到多个目标（官方 cmd 5205）。
+func (c *Controller) QuickForwardMessagesToTargets(ctx context.Context, messageIDs, chatIDs, contactUserIDs []string) error {
+	ids := normalizeForwardIDs(messageIDs)
+	if len(ids) == 0 {
+		return errors.New("请选择要转发的消息")
+	}
+	c.mu.Lock()
+	client := c.client
+	_, capable := client.(ForwardClient)
+	accountID, generation := c.accountID, c.generation
+	if !capable || client == nil || client.State() != coremodel.Connected {
+		c.mu.Unlock()
+		return errors.New("连接不可用或当前客户端不支持逐条转发")
+	}
+	key := ids[0]
+	if c.forwardBusy[key] {
+		c.mu.Unlock()
+		return errors.New("转发正在处理中，请稍候")
+	}
+	c.forwardBusy[key] = true
+	c.state.ActionBusy["forward:"+key] = true
+	c.state.ActionStatus = "逐条转发处理中…"
+	c.mu.Unlock()
+	c.changed()
+	defer func() {
+		c.mu.Lock()
+		if c.generation == generation {
+			delete(c.forwardBusy, key)
+			delete(c.state.ActionBusy, "forward:"+key)
+		}
+		c.mu.Unlock()
+		c.changed()
+	}()
+	targets, _, err := c.resolveForwardTargetChats(ctx, chatIDs, contactUserIDs)
+	if err != nil {
+		c.setActionStatus(err.Error())
+		return err
+	}
+	forwarder := client.(ForwardClient)
+	for _, id := range ids {
+		if _, err := forwarder.ForwardMessage(ctx, id, targets, false, "zh-CN"); err != nil {
+			c.setActionStatus("转发失败，请重试")
+			return errors.New("转发失败，请重试")
+		}
+	}
+	c.mu.Lock()
+	current := c.connectionCurrentLocked(client, accountID, generation)
+	if current {
+		c.state.ActionStatus = c.forwardStatusTextLocked(targets)
+	}
+	c.mu.Unlock()
+	if !current {
+		return context.Canceled
+	}
+	c.changed()
+	return nil
+}

@@ -18,16 +18,25 @@ type forwardGroupChat struct {
 
 	createCalls   int
 	createIDs     []string
+	pickUsers     []string
+	pickChats     []string
+	pickDepts     []string
 	createErr     error
 	createdChatID string
 
-	p2pCalls []string
-	p2pErr   error
+	p2pCalls       []string
+	p2pErr         error
+	recentTransmit []feishu.RecentForwardTarget
+	recentVisit    []feishu.RecentForwardTarget
+	recentErr      error
 
-	replies   []coremodel.Message
-	batchArgs []string // "ids|targets|merge|locale" 每次 ForwardMessages 一条
-	batchIDs  map[string]string
-	batchErr  error
+	replies           []coremodel.Message
+	batchArgs         []string // "ids|targets|merge|locale" 每次 ForwardMessages 一条
+	batchIDs          map[string]string
+	batchErr          error
+	batchCalls        int
+	batchQuickIDs     []string
+	batchQuickTargets []string
 }
 
 func (f *forwardGroupChat) GetReplies(_ context.Context, _ string) ([]coremodel.Message, error) {
@@ -355,6 +364,43 @@ func TestCreateGroupAndForwardBusyAndUnsupported(t *testing.T) {
 	}
 }
 
+func (f *forwardGroupChat) CreateGroupWithPicks(_ context.Context, userIDs, chatIDs, departmentIDs []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.createCalls++
+	f.pickUsers = append([]string(nil), userIDs...)
+	f.pickChats = append([]string(nil), chatIDs...)
+	f.pickDepts = append([]string(nil), departmentIDs...)
+	if f.createErr != nil {
+		return "", f.createErr
+	}
+	return f.createdChatID, nil
+}
+
+func (f *forwardGroupChat) TransmitMessage(ctx context.Context, messageID string, chatIDs []string) (map[string]string, error) {
+	return f.ForwardMessages(ctx, []string{messageID}, chatIDs, false, "zh-CN")
+}
+
+func (f *forwardGroupChat) MergeForwardMessages(ctx context.Context, ids []string, chatIDs []string, _, _ string) (map[string]string, error) {
+	return f.ForwardMessages(ctx, ids, chatIDs, true, "zh-CN")
+}
+
+func (f *forwardGroupChat) BatchTransmitMessages(_ context.Context, ids []string, chatIDs []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.batchCalls++
+	f.batchQuickIDs = append([]string(nil), ids...)
+	f.batchQuickTargets = append([]string(nil), chatIDs...)
+	return f.batchErr
+}
+
+func (f *forwardGroupChat) GetRecentTransmitTargetsV2(context.Context, int32) ([]feishu.RecentForwardTarget, error) {
+	return f.recentTransmit, f.recentErr
+}
+
+func (f *forwardGroupChat) GetRecentVisitTargetsV2(context.Context, int32) ([]feishu.RecentForwardTarget, error) {
+	return f.recentVisit, f.recentErr
+}
 
 func (f *forwardGroupChat) CreateP2PChatID(_ context.Context, userID string) (string, error) {
 	f.mu.Lock()
@@ -409,3 +455,87 @@ func TestForwardThreadToTargetsResolvesContactsAndFailsRed(t *testing.T) {
 
 var _ = feishu.SendTextOptions{}
 var _ = sync.Once{}
+
+func TestCreateGroupAndForwardMessageWithPicks(t *testing.T) {
+	chat := newForwardGroupChat()
+	chat.batchIDs = map[string]string{"oc_new_group": "om_f1"}
+	c := multiForwardController(t, chat)
+	chatID, err := c.CreateGroupAndForwardMessageWithPicks(context.Background(), []string{"ou_a"}, []string{"oc_include"}, []string{"d1"}, "om_a", "")
+	if err != nil || chatID != "oc_new_group" {
+		t.Fatalf("建群 = %q err=%v", chatID, err)
+	}
+	if strings.Join(chat.pickUsers, ",") != "ou_a" || strings.Join(chat.pickChats, ",") != "oc_include" || strings.Join(chat.pickDepts, ",") != "d1" {
+		t.Fatalf("pick 参数 = %+v", chat)
+	}
+}
+
+func TestRecentForwardTargetsMergesSortsAndDeduplicates(t *testing.T) {
+	chat := newForwardGroupChat()
+	chat.recentTransmit = []feishu.RecentForwardTarget{{ID: "oc_a", Name: "甲", Kind: 1, Timestamp: 10}}
+	chat.recentVisit = []feishu.RecentForwardTarget{{ID: "oc_a", Name: "甲", Kind: 1, Timestamp: 10}, {ID: "ou_b", Name: "乙", Kind: 2, Timestamp: 20}}
+	c := multiForwardController(t, chat)
+	targets, err := c.RecentForwardTargets(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 2 || targets[0].ID != "ou_b" || targets[1].ID != "oc_a" {
+		t.Fatalf("最近目标合并排序去重 = %+v", targets)
+	}
+	chat.recentErr = errors.New("boom")
+	if _, err := c.RecentForwardTargets(context.Background()); err == nil {
+		t.Fatal("最近目标失败不得静默降级")
+	}
+}
+
+func TestForwardMultipleMessagesMergeAndQuick(t *testing.T) {
+	chat := newForwardGroupChat()
+	chat.batchIDs = map[string]string{"oc_t1": "om_m1", "oc_t2": "om_m2"}
+	c := multiForwardController(t, chat, coremodel.Message{ID: "om_b", ChatID: "oc_a", SenderID: "ou_peer", Text: "第二条", Position: 2})
+	if err := c.ForwardMessagesToTargets(context.Background(), []string{"om_a", "om_b"}, []string{"oc_t1", "oc_t2"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _, args := chat.callsSnapshot()
+	if len(args) != 1 || !strings.Contains(args[0], "om_a;om_b|oc_t1;oc_t2|merge|") {
+		t.Fatalf("合并转发实参 = %v", args)
+	}
+	if err := c.QuickForwardMessagesToTargets(context.Background(), []string{"om_a", "om_b"}, []string{"oc_t1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, _, args = chat.callsSnapshot()
+	if len(args) != 3 || args[1] != "om_a|oc_t1|single|zh-CN" || args[2] != "om_b|oc_t1|single|zh-CN" {
+		t.Fatalf("逐条转发应走两条 cmd51，实参 = %v", args)
+	}
+}
+
+func TestCurrentGroupUnselectableUserIDs(t *testing.T) {
+	chat := newForwardGroupChat()
+	c := multiForwardController(t, chat)
+	c.mu.Lock()
+	rec := c.chats["oc_a"]
+	rec.chatType = coremodel.ChatTypeP2P
+	c.mu.Unlock()
+	ids := c.CurrentGroupUnselectableUserIDs()
+	if strings.Join(ids, ",") != "ou_self,ou_peer" {
+		t.Fatalf("建群禁选当前用户/单聊对端 = %v", ids)
+	}
+}
+
+func TestForwardTargetsUnsupportedAndFailurePaths(t *testing.T) {
+	bare := newReactionChat()
+	c := reactionController(t, bare, knownMessage())
+	if err := c.ForwardMessagesToTargets(context.Background(), []string{"om_a"}, []string{"oc_a"}, nil); err == nil {
+		t.Fatal("无合并转发能力客户端应显式拒绝")
+	}
+	if err := c.ForwardThreadToTargets(context.Background(), []string{"oc_a"}, nil); err == nil {
+		t.Fatal("未打开详情页应显式拒绝")
+	}
+	chat := newForwardGroupChat()
+	c2 := multiForwardController(t, chat)
+	chat.batchErr = errors.New("boom")
+	if err := c2.QuickForwardMessagesToTargets(context.Background(), []string{"om_a"}, []string{"oc_t1"}, nil); err == nil {
+		t.Fatal("逐条转发失败应显式报错")
+	}
+	if err := c2.ForwardMessageToTargets(context.Background(), "om_missing", []string{"oc_t1"}, nil); err == nil {
+		t.Fatal("未知消息应显式拒绝")
+	}
+}

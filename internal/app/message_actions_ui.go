@@ -50,9 +50,16 @@ type messageActionsUIState struct {
 	// forwardGroup 是 iter-043「创建群组并转发」弹窗状态
 	// （forward_group_dialog.go）。
 	forwardGroup *forwardGroupState
-	moreOpen                 bool
-	moreMessageID            string
-	moreText                 string
+	// forwardPreview 是官方 ⓘ 的 chat-preview-window（700×650）。
+	forwardPreview *forwardChatPreviewState
+	// 聊天消息多选（官方更多/右键菜单入口，最多 100 条）。
+	messageMultiSelect   bool
+	selectedMessages     map[string]bool
+	messageSelectChat    string
+	lastSelectedMessage  string
+	moreOpen             bool
+	moreMessageID  string
+	moreText       string
 	// threadHovered 记录上一帧整个详情消息行的 hover，用于按需构建隐藏工具条。
 	threadHovered map[string]bool
 	notice        string
@@ -197,8 +204,6 @@ func (a *App) cancelReplyNow() {
 	a.invalidateWindow()
 }
 
-
-
 func threadErrorNotice(err error) (string, bool) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return "", false
@@ -312,6 +317,7 @@ func (a *App) viewMessageActionOverlays(c *ui.Context, state nativeState) {
 	// forward_group_dialog.go），替代旧占位弹窗。
 	a.viewForwardDialog(c, state)
 	a.viewForwardGroupDialog(c, state)
+	a.viewForwardChatPreview(c, state)
 }
 
 func hasSelfOKReaction(state nativeState, messageID string) bool {

@@ -342,6 +342,38 @@ func (c *Client) CreateUnnamedGroupChat(ctx context.Context, userIDs []string) (
 	return chat.GetId(), nil
 }
 
+// CreateGroupWithPicks 按官方 PutChatRequest.pick_entities 创建未命名群：
+// user_ids 为成员，chat_ids 为纳入的群，department_ids 为部门（PickType
+// CHAT=2 / DEPT=3）。三类至少一项，全部走 cmd 13。
+func (c *Client) CreateGroupWithPicks(ctx context.Context, userIDs, chatIDs, departmentIDs []string) (string, error) {
+	users := normalizeActionIDs(userIDs)
+	chats := normalizeActionIDs(chatIDs)
+	departments := normalizeActionIDs(departmentIDs)
+	if len(users)+len(chats)+len(departments) == 0 {
+		return "", errors.New("group members are required")
+	}
+	cid, err := randomID(10)
+	if err != nil {
+		return "", err
+	}
+	request := &pbchats.PutChatRequest{Type: pbentities.Chat_GROUP.Enum(), Cid: goproto.String(cid), UserIds: users}
+	if len(chats) > 0 {
+		request.PickEntities = append(request.PickEntities, &pbchats.PickEntities{PickType: pbchats.PickType_CHAT.Enum(), PickIds: chats})
+	}
+	if len(departments) > 0 {
+		request.PickEntities = append(request.PickEntities, &pbchats.PickEntities{PickType: pbchats.PickType_DEPT.Enum(), PickIds: departments})
+	}
+	response := &pbchats.PutChatResponse{}
+	if _, err := c.gatewayProto(ctx, gatewayPutChat, request, response); err != nil {
+		return "", err
+	}
+	chat := response.GetChat()
+	if chat == nil || strings.TrimSpace(chat.GetId()) == "" {
+		return "", errors.New("Feishu did not confirm chat creation")
+	}
+	return chat.GetId(), nil
+}
+
 func (c *Client) createChat(ctx context.Context, chatType pbentities.Chat_Type, name string, userIDs []string) (*pbentities.Chat, error) {
 	cid, err := randomID(10)
 	if err != nil {

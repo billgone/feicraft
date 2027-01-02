@@ -36,6 +36,9 @@ type messageActionsClient struct {
 	// iter-043 建群转发能力记录。
 	createCalls    int
 	createUsers    []string
+	pickUsers      []string
+	pickChats      []string
+	pickDepts      []string
 	createErr      error
 	createdChatID  string
 	batchCalls     int
@@ -45,6 +48,8 @@ type messageActionsClient struct {
 	sendTargets    []string
 	sendTexts      []string
 	p2pCreateCalls []string
+	recentTransmit []feishu.RecentForwardTarget
+	recentVisit    []feishu.RecentForwardTarget
 	// chatInfos 非空时 PullChats 走自定义表（iter-043 几何测试注入成员数）。
 	chatInfos   map[string]coremodel.ChatInfo
 	pullBatch   coremodel.ReactionBatch
@@ -66,6 +71,26 @@ func newMessageActionsClient() *messageActionsClient {
 	}
 }
 
+func (c *messageActionsClient) TransmitMessage(ctx context.Context, messageID string, chatIDs []string) (map[string]string, error) {
+	return c.ForwardMessage(ctx, messageID, chatIDs, false, "zh-CN")
+}
+
+func (c *messageActionsClient) MergeForwardMessages(ctx context.Context, ids []string, chatIDs []string, _, _ string) (map[string]string, error) {
+	return c.ForwardMessages(ctx, ids, chatIDs, true, "zh-CN")
+}
+
+func (c *messageActionsClient) BatchTransmitMessages(context.Context, []string, []string) error {
+	return nil
+}
+
+func (c *messageActionsClient) GetRecentTransmitTargetsV2(context.Context, int32) ([]feishu.RecentForwardTarget, error) {
+	return c.recentTransmit, nil
+}
+
+func (c *messageActionsClient) GetRecentVisitTargetsV2(context.Context, int32) ([]feishu.RecentForwardTarget, error) {
+	return c.recentVisit, nil
+}
+
 // CreateUnnamedGroupChat iter-043 建群假实现：记录成员并返回新会话 id。
 func (c *messageActionsClient) CreateUnnamedGroupChat(_ context.Context, userIDs []string) (string, error) {
 	c.actionMu.Lock()
@@ -75,6 +100,20 @@ func (c *messageActionsClient) CreateUnnamedGroupChat(_ context.Context, userIDs
 	c.actionMu.Unlock()
 	if err != nil {
 		return "", err
+	}
+	return c.createdChatID, nil
+}
+
+// CreateGroupWithPicks iter-043 官方 USER/CHAT/DEPT 建群假实现。
+func (c *messageActionsClient) CreateGroupWithPicks(_ context.Context, userIDs, chatIDs, departmentIDs []string) (string, error) {
+	c.actionMu.Lock()
+	defer c.actionMu.Unlock()
+	c.createCalls++
+	c.pickUsers = append([]string(nil), userIDs...)
+	c.pickChats = append([]string(nil), chatIDs...)
+	c.pickDepts = append([]string(nil), departmentIDs...)
+	if c.createErr != nil {
+		return "", c.createErr
 	}
 	return c.createdChatID, nil
 }
@@ -636,4 +675,47 @@ func TestNativeStateProjectsMessageActions(t *testing.T) {
 	if s.activeReactions == nil || s.actionBusy == nil || s.actionStatus == "" || s.activeReply == nil || s.activeReply.MessageID != "om_action" {
 		t.Fatalf("nativeState 未完整投影动作字段: %+v", s)
 	}
+}
+
+func TestMessageActionHelperBranches(t *testing.T) {
+	if got := reactionNamesTooltip(messageReaction{names: "张三、李四"}); got != "成员：张三、李四" {
+		t.Fatalf("回应名称 = %q", got)
+	}
+	if got := reactionNamesTooltip(messageReaction{userIDs: []string{"ou_a"}}); got != "成员：ou_a" {
+		t.Fatalf("回应 ID = %q", got)
+	}
+	if got := reactionNamesTooltip(messageReaction{count: 2}); got != "成员：2 人回应" {
+		t.Fatalf("回应计数 = %q", got)
+	}
+	if got := reactionNamesTooltip(messageReaction{}); got != "成员：暂无成员" {
+		t.Fatalf("空回应 = %q", got)
+	}
+	if got := reactionSummary(messageReaction{names: "张三"}); got != "张三" {
+		t.Fatalf("回应摘要 = %q", got)
+	}
+	if got := reactionSummary(messageReaction{count: 3}); got != "3 人" {
+		t.Fatalf("计数摘要 = %q", got)
+	}
+	messages := []coremodel.Message{{ID: "om_a", Text: "正文"}}
+	if got := reactionMessageText(messages, "om_a"); got == "" {
+		t.Fatal("消息摘要不能为空")
+	}
+	if got := reactionMessageText(messages, "om_missing"); got != "" {
+		t.Fatalf("未知消息摘要 = %q", got)
+	}
+}
+
+func TestThreadDraftAndViewInChatHelpers(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_thread", "oc_a", "ou_a", "线程消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.setThreadDraftNow("草稿")
+	a.retryThreadNow()
+	a.viewThreadMessageInChat("")
+	a.viewThreadMessageInChat("om_thread")
+	tester.Frame()
 }

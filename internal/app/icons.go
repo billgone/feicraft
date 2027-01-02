@@ -145,11 +145,12 @@ var (
 	// （captures/ui-iter006/official-read-mark.png）。
 	IconReadCheck = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
 	// iter-043 转发弹窗三个小图标（官方 ⇄ 切换、⇒ 机器人名片、✓ 复选勾）。
-	IconForwardSwitch = iconSVG(`<path d="M4.5 8.5 h12.5"/><path d="M14.3 5.8 L17 8.5 l-2.7 2.7"/><path d="M19.5 15.5 H7"/><path d="M9.7 12.8 L7 15.5 l2.7 2.7"/>`)
-	IconForwardInfo   = iconSVG(`<circle cx="12" cy="12" r="8.2"/><path d="M12 11 v4.6"/><path d="M12 8.2 v0.1"/>`)
-	IconForwardCheck  = iconSVG(`<path d="M5.5 12.5 l4 4 L18.5 7.5"/>`)
+	IconForwardSwitch  = iconSVG(`<path d="M4.5 8.5 h12.5"/><path d="M14.3 5.8 L17 8.5 l-2.7 2.7"/><path d="M19.5 15.5 H7"/><path d="M9.7 12.8 L7 15.5 l2.7 2.7"/>`)
+	IconForwardInfo    = iconSVG(`<circle cx="12" cy="12" r="8.2"/><path d="M12 11 v4.6"/><path d="M12 8.2 v0.1"/>`)
+	IconForwardCheck   = iconSVG(`<path d="M5.5 12.5 l4 4 L18.5 7.5"/>`)
 	IconForwardBack    = iconSVG(`<path d="M14.5 5.5 L8 12 l6.5 6.5"/>`)
 	IconForwardChevron = iconSVG(`<path d="M9.5 6 L15.5 12 L9.5 18"/>`)
+	IconForwardClose   = iconSVG(`<path d="M6 6 L18 18"/><path d="M18 6 L6 18"/>`)
 	// IconSentCheck 是未读单勾占位（iter-010）：与 IconReadCheck 同勾形、
 	// 去掉外圈细圆。官方未读形态无证据的推断占位，校准只改此 SVG。
 	IconSentCheck = iconSVG(`<path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
@@ -178,11 +179,11 @@ var (
 	// 保存/复制，design/report 记录出处。官方图标为彩色系（AiSearchColorful
 	// 紫/AiExplainColorful 绿），工具条内按照片呈单色描边，故按官方形态
 	// 自绘单色近似）。
-	IconSelCopy = iconSVG(`<rect x="9" y="9" width="10.5" height="10.5" rx="2"/><path d="M6.5 15 H5.5 A1.5 1.5 0 0 1 4 13.5 V5.5 A1.5 1.5 0 0 1 5.5 4 H13.5 A1.5 1.5 0 0 1 15 5.5 V6.5"/>`)
-	IconSelAiSearch = iconSVG(`<circle cx="10.5" cy="10.5" r="6"/><path d="M15.2 15.2 L20 20"/><path d="M18.5 3.5 v4 M16.5 5.5 h4" stroke-width="1.4"/>`)
+	IconSelCopy      = iconSVG(`<rect x="9" y="9" width="10.5" height="10.5" rx="2"/><path d="M6.5 15 H5.5 A1.5 1.5 0 0 1 4 13.5 V5.5 A1.5 1.5 0 0 1 5.5 4 H13.5 A1.5 1.5 0 0 1 15 5.5 V6.5"/>`)
+	IconSelAiSearch  = iconSVG(`<circle cx="10.5" cy="10.5" r="6"/><path d="M15.2 15.2 L20 20"/><path d="M18.5 3.5 v4 M16.5 5.5 h4" stroke-width="1.4"/>`)
 	IconSelTranslate = iconSVG(`<circle cx="12" cy="12" r="8.2"/><path d="M8.6 15.5 L11.4 8.5 L14.2 15.5"/><path d="M9.6 13.2 h3.6"/>`)
-	IconSelExplain = iconSVG(`<path d="M4.5 7 a2.5 2.5 0 0 1 2.5 -2.5 h10 a2.5 2.5 0 0 1 2.5 2.5 v6.5 a2.5 2.5 0 0 1 -2.5 2.5 h-6.2 l-3.6 3 v-3 H7 a2.5 2.5 0 0 1 -2.5 -2.5 z"/><path d="M10.6 9.6 a1.5 1.5 0 1 1 2.1 1.5 c-0.5 0.2 -0.7 0.5 -0.7 1 v0.2"/><path d="M12 14.6 v0.1"/>`)
-	IconSelSave = iconSVG(`<path d="M6.5 4.5 h11 v15 l-5.5 -4.2 -5.5 4.2 z"/>`)
+	IconSelExplain   = iconSVG(`<path d="M4.5 7 a2.5 2.5 0 0 1 2.5 -2.5 h10 a2.5 2.5 0 0 1 2.5 2.5 v6.5 a2.5 2.5 0 0 1 -2.5 2.5 h-6.2 l-3.6 3 v-3 H7 a2.5 2.5 0 0 1 -2.5 -2.5 z"/><path d="M10.6 9.6 a1.5 1.5 0 1 1 2.1 1.5 c-0.5 0.2 -0.7 0.5 -0.7 1 v0.2"/><path d="M12 14.6 v0.1"/>`)
+	IconSelSave      = iconSVG(`<path d="M6.5 4.5 h11 v15 l-5.5 -4.2 -5.5 4.2 z"/>`)
 )
 
 // allIcons 汇集全部自绘图标，供锚定测试与渲染冒烟遍历。
