@@ -451,6 +451,27 @@ func TestCreateP2PAndGroupChat(t *testing.T) {
 			t.Fatalf("群聊 = %v, err = %v", chat, err)
 		}
 	})
+	t.Run("未命名群聊", func(t *testing.T) {
+		client := actionGateway(t,
+			[]actionExchange{{command: 13, validate: func(t *testing.T, payload []byte) {
+				var request pbchats.PutChatRequest
+				if err := goproto.Unmarshal(payload, &request); err != nil {
+					t.Error(err)
+				}
+				// 官方创建群组并转发不传 group_name（iter-043 研究 §4）。
+				if request.GetType() != pbentities.Chat_GROUP || !reflect.DeepEqual(request.GetUserIds(), []string{"ou_a"}) || request.GetGroupName() != "" || len(request.GetCid()) != 10 {
+					t.Errorf("未命名群创建请求 = %v", &request)
+				}
+			}}},
+			[]actionReply{{command: 13, message: &pbchats.PutChatResponse{Chat: &pbentities.Chat{Id: goproto.String("oc_new"), Type: pbentities.Chat_GROUP.Enum()}}}})
+		chatID, err := client.CreateUnnamedGroupChat(context.Background(), []string{"ou_a"})
+		if err != nil || chatID != "oc_new" {
+			t.Fatalf("未命名群 = %q, err = %v", chatID, err)
+		}
+		if _, err := client.CreateUnnamedGroupChat(context.Background(), nil); err == nil {
+			t.Fatal("空成员列表允许建群")
+		}
+	})
 }
 
 func TestGetChatsByIdsUsesGeneratedChatEntities(t *testing.T) {

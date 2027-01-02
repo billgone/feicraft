@@ -144,6 +144,12 @@ var (
 	// 截图为单勾、外侧一圈细圆描边、无文字
 	// （captures/ui-iter006/official-read-mark.png）。
 	IconReadCheck = iconSVG(`<circle cx="12" cy="12" r="8"/><path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)
+	// iter-043 转发弹窗三个小图标（官方 ⇄ 切换、⇒ 机器人名片、✓ 复选勾）。
+	IconForwardSwitch = iconSVG(`<path d="M4.5 8.5 h12.5"/><path d="M14.3 5.8 L17 8.5 l-2.7 2.7"/><path d="M19.5 15.5 H7"/><path d="M9.7 12.8 L7 15.5 l2.7 2.7"/>`)
+	IconForwardInfo   = iconSVG(`<circle cx="12" cy="12" r="8.2"/><path d="M12 11 v4.6"/><path d="M12 8.2 v0.1"/>`)
+	IconForwardCheck  = iconSVG(`<path d="M5.5 12.5 l4 4 L18.5 7.5"/>`)
+	IconForwardBack    = iconSVG(`<path d="M14.5 5.5 L8 12 l6.5 6.5"/>`)
+	IconForwardChevron = iconSVG(`<path d="M9.5 6 L15.5 12 L9.5 18"/>`)
 	// IconSentCheck 是未读单勾占位（iter-010）：与 IconReadCheck 同勾形、
 	// 去掉外圈细圆。官方未读形态无证据的推断占位，校准只改此 SVG。
 	IconSentCheck = iconSVG(`<path d="M8.6 12.1 l2.3 2.3 L15.3 9.9"/>`)

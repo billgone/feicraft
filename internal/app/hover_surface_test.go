@@ -369,9 +369,13 @@ func TestHoverToolbarCellsAccentHoverAndDisabledMark(t *testing.T) {
 	hoverSurfaceUnchanged(t, tester, hoverSurfacePixels(tester), "创建话题")
 }
 
-// TestForwardTargetHoverAndSelectedLayer 验证转发目标行未选中/选中两态。
-func TestForwardTargetHoverAndSelectedLayer(t *testing.T) {
-	a := &App{messageActions: messageActionsUIState{forwardOpen: true, forwardMessageID: "om_1", forwardTarget: "oc_b"}}
+// TestForwardDialogRowHoverLayer 验证 iter-043 官方转发弹窗行悬停整行
+// #383838（官方 option-container--active，研究文档 §5.1），弹窗底 #292929。
+func TestForwardDialogRowHoverLayer(t *testing.T) {
+	a := &App{}
+	a.initMessageActionsUI()
+	a.initForwardDialog()
+	a.messageActions.forwardDialog.reset("om_1", false)
 	state := nativeState{
 		activeChatID: "oc_active",
 		chats: []uimodel.ChatEntry{
@@ -380,15 +384,25 @@ func TestForwardTargetHoverAndSelectedLayer(t *testing.T) {
 			{ID: "oc_b", Name: "乙会话"},
 		},
 	}
-	tester := newHoverSurfaceTester(func(c *ui.Context) { a.viewMessageActionOverlays(c, state) }, darkUITheme)
+	tester := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Themed(c, darkUITheme).Fill().Children(func() { a.viewMessageActionOverlays(c, state) })
+	}, 600, 760, ui.TesterOptions{Dark: darkUITheme.Dark, Now: hoverNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.Frame()
-	assertHoverSurface(t, tester, darkPalette, "转发到 甲会话", darkPalette.BgDetail)
-	selected := hoverSurfaceAccess(t, tester, "转发到 乙会话")
-	want := hoverSurfaceMix(darkPalette.BgSelected, darkPalette.HoverFill)
-	tester.Move(selected.Bounds.X+selected.Bounds.W/2, selected.Bounds.Y+selected.Bounds.H/2)
+	row := hoverSurfaceAccess(t, tester, "转发目标 甲会话")
+	if n := countPixelsOfColor(tester.Image(), row.Bounds, forwardColorRowHover, 3); n >= 20 {
+		t.Fatalf("未悬停行不应出现悬停底色（匹配像素 = %d）", n)
+	}
+	tester.Move(row.Bounds.X+row.Bounds.W/2, row.Bounds.Y+row.Bounds.H/2)
 	tester.Frame()
-	if n := countPixelsOfColor(tester.Image(), selected.Bounds, want, 3); n < 50 {
-		t.Fatalf("选中转发目标应保留 BgSelected 并叠 HoverFill（匹配像素 = %d）", n)
+	if got := hoverSurfaceAccess(t, tester, "转发目标 甲会话").Bounds; got != row.Bounds {
+		t.Fatalf("悬停改变行 Bounds: 前=%+v 后=%+v", row.Bounds, got)
+	}
+	if n := countPixelsOfColor(tester.Image(), row.Bounds, forwardColorRowHover, 3); n < 50 {
+		t.Fatalf("悬停行应整行填充官方 #383838（匹配像素 = %d）", n)
+	}
+	// 弹窗底色为官方 bg-float #292929。
+	if n := countPixelsOfColor(tester.Image(), ui.Rect{X: row.Bounds.X - 8, Y: row.Bounds.Y - 30, W: 8, H: 8}, forwardColorBg, 2); n < 8 {
+		t.Fatalf("弹窗底色应为官方 #292929（匹配像素 = %d）", n)
 	}
 }
 

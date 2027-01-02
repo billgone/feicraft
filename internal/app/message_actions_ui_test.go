@@ -32,6 +32,20 @@ type messageActionsClient struct {
 	sendCalls       int
 	forwardTargets  []string
 	sendOptions     feishu.SendTextOptions
+	// iter-043 建群转发能力记录。
+	createCalls    int
+	createUsers    []string
+	createErr      error
+	createdChatID  string
+	batchCalls     int
+	batchIDs       [][]string
+	batchTargets   [][]string
+	batchMerge     []bool
+	sendTargets    []string
+	sendTexts      []string
+	p2pCreateCalls []string
+	// chatInfos 非空时 PullChats 走自定义表（iter-043 几何测试注入成员数）。
+	chatInfos map[string]coremodel.ChatInfo
 	pullBatch       coremodel.ReactionBatch
 	pullErr         error
 	putErr          error
@@ -47,7 +61,79 @@ func newMessageActionsClient() *messageActionsClient {
 	return &messageActionsClient{
 		messageListClient: &messageListClient{messages: make(chan coremodel.Message, 8), state: coremodel.Connected},
 		events:            make(chan coremodel.ReactionEvent, 4),
+		createdChatID:     "oc_new_group",
 	}
+}
+
+// CreateUnnamedGroupChat iter-043 建群假实现：记录成员并返回新会话 id。
+func (c *messageActionsClient) CreateUnnamedGroupChat(_ context.Context, userIDs []string) (string, error) {
+	c.actionMu.Lock()
+	c.createCalls++
+	c.createUsers = append([]string(nil), userIDs...)
+	err := c.createErr
+	c.actionMu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return c.createdChatID, nil
+}
+
+// CreateP2PChatID iter-043 建单聊假实现。
+func (c *messageActionsClient) CreateP2PChatID(_ context.Context, userID string) (string, error) {
+	c.actionMu.Lock()
+	c.p2pCreateCalls = append(c.p2pCreateCalls, userID)
+	c.actionMu.Unlock()
+	return "oc_p2p_" + userID, nil
+}
+
+// ForwardMessages iter-043 合并转发假实现（话题/建群链路）。
+func (c *messageActionsClient) ForwardMessages(_ context.Context, ids []string, chatIDs []string, merge bool, _ string) (map[string]string, error) {
+	c.actionMu.Lock()
+	c.batchCalls++
+	c.batchIDs = append(c.batchIDs, append([]string(nil), ids...))
+	c.batchTargets = append(c.batchTargets, append([]string(nil), chatIDs...))
+	c.batchMerge = append(c.batchMerge, merge)
+	err := c.forwardErr
+	c.actionMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, id := range chatIDs {
+		out[id] = "om_forwarded"
+	}
+	return out, nil
+}
+
+// PullChats 在 chatInfos 注入时优先使用（成员数/群形态投影）。
+func (c *messageActionsClient) PullChats(_ context.Context, ids []string) ([]coremodel.ChatInfo, error) {
+	c.actionMu.Lock()
+	custom := c.chatInfos
+	c.actionMu.Unlock()
+	if custom == nil {
+		return c.messageListClient.PullChats(context.Background(), ids)
+	}
+	out := make([]coremodel.ChatInfo, 0, len(ids))
+	for _, id := range ids {
+		if info, ok := custom[id]; ok {
+			out = append(out, info)
+			continue
+		}
+		out = append(out, coremodel.ChatInfo{ID: id, Name: id})
+	}
+	return out, nil
+}
+
+// GetReplies iter-025 详情回复假实现（空回复列表，根可开详情）。
+func (c *messageActionsClient) GetReplies(context.Context, string) ([]coremodel.Message, error) {
+	return nil, nil
+}
+
+// groupSnapshots 读取建群转发链路记录。
+func (c *messageActionsClient) groupSnapshots() (users []string, batchTargets [][]string, sends []string) {
+	c.actionMu.Lock()
+	defer c.actionMu.Unlock()
+	return append([]string(nil), c.createUsers...), c.batchTargets, append([]string(nil), c.sendTargets...)
 }
 
 func (c *messageActionsClient) PullReactions(context.Context, string) (coremodel.ReactionBatch, error) {
@@ -109,10 +195,12 @@ func (c *messageActionsClient) ForwardMessage(_ context.Context, _ string, chatI
 	}
 	return out, nil
 }
-func (c *messageActionsClient) SendTextWithOptions(_ context.Context, _, _ string, opts feishu.SendTextOptions) (string, error) {
+func (c *messageActionsClient) SendTextWithOptions(_ context.Context, chatID, text string, opts feishu.SendTextOptions) (string, error) {
 	c.actionMu.Lock()
 	c.sendCalls++
 	c.sendOptions = opts
+	c.sendTargets = append(c.sendTargets, chatID)
+	c.sendTexts = append(c.sendTexts, text)
 	err, gate := c.sendErr, c.sendGate
 	c.actionMu.Unlock()
 	if gate != nil {
@@ -134,6 +222,12 @@ func (c *messageActionsClient) typeCalls() (puts, dels []string) {
 }
 
 func newMessageActionsApp(t *testing.T, client *messageActionsClient) (*App, *ui.Tester) {
+	return newMessageActionsAppAtSize(t, client, 960, 640)
+}
+
+// newMessageActionsAppAtSize 允许指定视口尺寸（iter-043 创建群组弹窗 720×900
+// 需要更高窗口）。
+func newMessageActionsAppAtSize(t *testing.T, client *messageActionsClient, width, height int) (*App, *ui.Tester) {
 	t.Helper()
 	controller := uimodel.NewController(uimodel.ControllerConfig{
 		Authenticator: messageListAuth{},
@@ -149,7 +243,7 @@ func newMessageActionsApp(t *testing.T, client *messageActionsClient) (*App, *ui
 	if err != nil {
 		t.Fatal(err)
 	}
-	tester := ui.NewTesterWith(a.NativeView(), 960, 640, ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
+	tester := ui.NewTesterWith(a.NativeView(), width, height, ui.TesterOptions{Now: bubbleNow, Preferences: ui.Preferences{ReduceMotion: true}})
 	tester.UseScreenReader()
 	if err := controller.Connect(context.Background()); err != nil {
 		t.Fatal(err)
@@ -333,7 +427,9 @@ func TestMessageActionsComposerReplyFailureAndQuoteCard(t *testing.T) {
 	}
 }
 
-func TestMessageActionsForwardModalFailureRetryAndSingleFlight(t *testing.T) {
+// TestMessageActionsForwardDialogFailureRetry 官方转发弹窗（iter-043）：
+// 单选点击行立即转发；失败保留弹窗并红字；恢复后重试成功并关闭。
+func TestMessageActionsForwardDialogFailureRetry(t *testing.T) {
 	client := newMessageActionsClient()
 	client.forwardErr = errors.New("本地假转发失败")
 	a, tester := newMessageActionsApp(t, client)
@@ -348,36 +444,37 @@ func TestMessageActionsForwardModalFailureRetryAndSingleFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !tester.HasText("转发消息") {
-		t.Fatalf("转发 Modal 未打开: %v", tester.Texts())
+	if !tester.HasText("最近对话") {
+		t.Fatalf("官方转发弹窗未打开: %v", tester.Texts())
 	}
-	if err := tester.Click("转发到 乙会话"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("确认转发"); err != nil {
+	// 单选模式点击行立即转发（官方 multiSingle 语义）。
+	if err := tester.Click("转发目标 乙会话"); err != nil {
 		t.Fatal(err)
 	}
 	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "转发失败") })
-	if !tester.HasText("转发消息") {
+	if !tester.HasText("最近对话") {
 		t.Fatal("转发失败必须保留弹层")
 	}
+	if !tester.HasText("转发失败，请重试") {
+		t.Fatalf("失败应红字展示: %v", tester.Texts())
+	}
+	// 恢复后重试：先经 forwardGate 卡住请求，验证 pending 期间行禁用（单飞）。
 	client.actionMu.Lock()
 	client.forwardErr = nil
 	client.forwardGate = make(chan struct{})
 	client.actionMu.Unlock()
-	if err := tester.Click("确认转发"); err != nil {
+	if err := tester.Click("转发目标 乙会话"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	// 本地 pending 在视图线程同步置位，下一帧确认按钮即禁用。
-	confirm, _ := tester.AccessByRole(ui.RoleButton, "确认转发")
-	if !confirm.Disabled {
-		t.Fatal("busy 时确认按钮应禁用")
+	row, _ := tester.AccessByRole(ui.RoleButton, "转发目标 乙会话")
+	if !row.Disabled {
+		t.Fatal("busy 时转发行应禁用")
 	}
-	_ = tester.Click("确认转发")
+	_ = tester.Click("转发目标 乙会话")
 	close(client.forwardGate)
 	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "已转发到") })
-	if tester.HasText("转发消息") {
+	if tester.HasText("最近对话") {
 		t.Fatal("转发成功应关闭弹层")
 	}
 	_, _, _, forwards, _ := client.counts()
@@ -389,6 +486,104 @@ func TestMessageActionsForwardModalFailureRetryAndSingleFlight(t *testing.T) {
 	client.actionMu.Unlock()
 	if fmt.Sprint(targets) != "[oc_b]" {
 		t.Fatalf("转发目标错误: %v", targets)
+	}
+}
+
+// TestMessageActionsForwardDialogMultiSelect 多选模式：切换多选→勾选两目标
+// →确认按钮文案「分别发送」→一次多目标请求→成功关弹层。
+func TestMessageActionsForwardDialogMultiSelect(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_target", "oc_b", "ou_b", "目标会话消息")
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "多选转发")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	hoverActionsMessage(t, tester, "多选转发")
+	if err := tester.Click("转发"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("切换多选"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("切换单选") {
+		t.Fatalf("切换多选后链接文案未变: %v", tester.Texts())
+	}
+	if err := tester.Click("转发目标 甲会话"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("转发目标 乙会话"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("分别发送") {
+		t.Fatalf("多目标确认按钮文案应为分别发送: %v", tester.Texts())
+	}
+	// 再点一次取消勾选 → 回到单目标文案「发送」。
+	if err := tester.Click("转发目标 乙会话"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("发送") || tester.HasText("分别发送") {
+		t.Fatalf("取消勾选后确认按钮应回到发送: %v", tester.Texts())
+	}
+	// 重新勾选保持两目标。
+	if err := tester.Click("转发目标 乙会话"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("确认转发"); err != nil {
+		t.Fatal(err)
+	}
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "已转发到 2 个会话") })
+	if tester.HasText("最近对话") {
+		t.Fatal("转发成功应关闭弹层")
+	}
+	_, _, _, forwards, _ := client.counts()
+	if forwards != 1 {
+		t.Fatalf("多目标必须一次请求，实际 %d", forwards)
+	}
+	client.actionMu.Lock()
+	targets := append([]string(nil), client.forwardTargets...)
+	client.actionMu.Unlock()
+	if fmt.Sprint(targets) != "[oc_a oc_b]" {
+		t.Fatalf("多目标 = %v", targets)
+	}
+}
+
+// TestMessageActionsForwardDialogSearch 过滤最近会话（搜索词命中）。
+func TestMessageActionsForwardDialogSearch(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsApp(t, client)
+	deliverActionsMessage(t, a, tester, client, "om_target", "oc_b", "ou_b", "目标会话消息")
+	deliverActionsMessage(t, a, tester, client, "om_action", "oc_a", "ou_a", "搜索转发")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	hoverActionsMessage(t, tester, "搜索转发")
+	if err := tester.Click("转发"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	search, _ := tester.Find("搜索转发目标")
+	tester.ClickAt(search.X+40, search.Y+search.H/2)
+	tester.Type("乙")
+	tester.Frame()
+	if tester.HasText("转发目标 甲会话") {
+		t.Fatal("搜索词应过滤掉不匹配会话")
+	}
+	if !tester.HasText("转发目标 乙会话") {
+		t.Fatalf("搜索词应保留匹配会话: %v", tester.Texts())
+	}
+	tester.TypeKey(0, ui.KeyBackspace, "")
+	tester.TypeKey(0, ui.KeyBackspace, "")
+	tester.Frame()
+	if !tester.HasText("转发目标 甲会话") {
+		t.Fatal("清空搜索应恢复全部会话")
 	}
 }
 

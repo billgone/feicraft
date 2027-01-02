@@ -489,6 +489,19 @@ func contactsEntryAction(kind contacts.EntryKind) string {
 // StartP2PChatWith 按用户 ID 复用通讯录服务的 CreateP2PChat 回调发起私聊
 // （迭代 014 M1 资料卡"消息"按钮路径）。错误返回给调用方显式暴露
 // （AGENTS.md #19 禁止静默兜底），不写入窗格状态。
+// ForwardPickContacts 是 iter-043 转发弹窗的联系人只读访问器：拉取组织内
+// 联系人一页（失败显式返回错误，禁静默兜底）。
+func (p *ContactsPane) ForwardPickContacts(ctx context.Context, count int32) ([]contacts.Person, error) {
+	if p == nil || p.service == nil {
+		return nil, errors.New("联系人服务未挂载")
+	}
+	page, err := p.service.Contacts(ctx, contacts.ContactsPageRequest{Count: count})
+	if err != nil {
+		return nil, err
+	}
+	return page.People, nil
+}
+
 func (p *ContactsPane) StartP2PChatWith(userID string) (string, error) {
 	if p == nil || p.service == nil {
 		return "", errors.New("联系人服务未挂载")

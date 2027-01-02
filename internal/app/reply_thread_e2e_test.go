@@ -407,8 +407,8 @@ func TestReplyThreadFakeGatewayE2E(t *testing.T) {
 	// 8) 详情头部合并转发收集根 + 两条回复，保持 position 顺序。
 	clickNativeUI(t, tester, "转发")
 	tester.Frame()
-	clickNativeUI(t, tester, "转发到 转发目标")
-	clickNativeUI(t, tester, "确认转发")
+	// iter-043 官方弹窗单选即转发（multiSingle）。
+	clickNativeUI(t, tester, "转发目标 转发目标")
 	waitNativeUI(t, tester, controller, func(s uimodel.State) bool {
 		return strings.Contains(s.ActionStatus, "已转发到")
 	})

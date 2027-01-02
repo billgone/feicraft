@@ -1,0 +1,172 @@
+package app
+
+import (
+	"testing"
+	"time"
+
+	coremodel "github.com/billgone/feicraft/internal/model"
+	uimodel "github.com/billgone/feicraft/internal/ui/model"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// iter-043 官方「转发」弹窗几何/交互精度断言（研究文档 §5.1）。
+
+// forwardDialogBoundsForTest 通过列容器标签读取弹窗根 Bounds（列容器与标题
+// 同名“转发”，取可见尺寸最大且高大于 100 的匹配）。
+func (a *App) forwardDialogBoundsForTest(tester *ui.Tester) ui.Rect {
+	var best ui.Rect
+	for _, info := range tester.AccessAll() {
+		if info.Name == "转发" && info.Bounds.W >= best.W && info.Bounds.H > 100 {
+			best = info.Bounds
+		}
+	}
+	return best
+}
+
+
+func TestForwardDialogGeometry(t *testing.T) {
+	client := newMessageActionsClient()
+	client.actionMu.Lock()
+	client.chatInfos = map[string]coremodel.ChatInfo{
+		"oc_a": {ID: "oc_a", Name: "甲会话"},
+		"oc_g": {ID: "oc_g", Name: "研发群", Group: true, MemberCount: 23},
+	}
+	client.actionMu.Unlock()
+	a, tester := newMessageActionsAppAtSize(t, client, 900, 800)
+	deliverActionsMessage(t, a, tester, client, "om_1", "oc_a", "ou_a", "甲消息")
+	deliverActionsMessage(t, a, tester, client, "om_2", "oc_g", "ou_g", "群消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.openForwardNow("om_1")
+	tester.Frame()
+	if !tester.HasText("最近对话") {
+		t.Fatalf("弹窗未打开: %v", tester.Texts())
+	}
+	// 弹窗根 500×642（官方 rect.width=iP=500 与截图实测高）。
+	for _, info := range tester.AccessAll() {
+		name := info.Name
+		if len(name) > 8 {
+			name = name[:8]
+		}
+		t.Logf("ACC %-10q %+v role=%v", name, info.Bounds, info.Role)
+	}
+	dialog := a.forwardDialogBoundsForTest(tester)
+	if dialog.W != 500 || dialog.H != 642 {
+		t.Fatalf("弹窗尺寸 = %+v，期望 500×642", dialog)
+	}
+	// 搜索框 32 高（UD 输入标准）。
+	search, _ := tester.Find("搜索转发目标")
+	if h := search.H; h < 31 || h > 33 {
+		t.Fatalf("搜索框高 = %.2f，期望 32", h)
+	}
+	// 行高 40（截图头像中心距 90 设备 px ÷ K=2.25）。
+	row, ok := tester.AccessByRole(ui.RoleButton, "转发目标 甲会话")
+	if !ok {
+		t.Fatalf("目标行缺失: %v", tester.Texts())
+	}
+	if row.Bounds.H != 40 {
+		t.Fatalf("行高 = %.2f，期望 40", row.Bounds.H)
+	}
+	// 群会话行显示成员计数 (23)。
+	if !tester.HasText("(23)") {
+		t.Fatalf("群会话缺少成员计数: %v", tester.Texts())
+	}
+}
+
+func TestForwardDialogShiftEnterTogglesMulti(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsAppAtSize(t, client, 900, 800)
+	deliverActionsMessage(t, a, tester, client, "om_1", "oc_a", "ou_a", "切换消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.openForwardNow("om_1")
+	tester.Frame()
+	if !tester.HasText("最近对话") {
+		t.Fatalf("弹窗未打开: %v", tester.Texts())
+	}
+	if tester.HasText("切换单选") {
+		t.Fatal("初始应为单选模式")
+	}
+	// 官方键盘语义：Shift+Enter 切换多选（研究文档 §3）。
+	tester.TypeKey(ui.Shift, ui.KeyEnter, "")
+	tester.Frame()
+	if !tester.HasText("切换单选") {
+		t.Fatalf("Shift+Enter 未切换到多选: %v", tester.Texts())
+	}
+	// 复选框出现（多选行渲染复选框，行仍可交互）。
+	if !tester.HasText("转发目标 甲会话") {
+		t.Fatal("多选模式丢失目标行")
+	}
+	// 再按 Shift+Enter 切回单选。
+	tester.TypeKey(ui.Shift, ui.KeyEnter, "")
+	tester.Frame()
+	if tester.HasText("切换单选") {
+		t.Fatal("Shift+Enter 未切回单选")
+	}
+}
+
+func TestForwardDialogCtrlEnterConfirmsMulti(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsAppAtSize(t, client, 900, 800)
+	deliverActionsMessage(t, a, tester, client, "om_1", "oc_a", "ou_a", "甲消息")
+	deliverActionsMessage(t, a, tester, client, "om_2", "oc_b", "ou_b", "乙消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.openForwardNow("om_1")
+	tester.Frame()
+	if err := tester.Click("切换多选"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("转发目标 甲会话"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("转发目标 乙会话"); err != nil {
+		t.Fatal(err)
+	}
+	// Ctrl+Enter 提交（官方 primary-button-hot-key-text）。
+	tester.TypeKey(ui.Ctrl, ui.KeyEnter, "")
+	waitMessageListState(t, tester, a.Controller(), func(s uimodel.State) bool {
+		return s.ActionStatus == "已转发到 2 个会话"
+	})
+	_, _, _, forwards, _ := client.counts()
+	if forwards != 1 {
+		t.Fatalf("Ctrl+Enter 应一次提交，实际 %d 次", forwards)
+	}
+}
+
+func TestForwardDialogSearchTooltip(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newMessageActionsAppAtSize(t, client, 900, 800)
+	deliverActionsMessage(t, a, tester, client, "om_1", "oc_a", "ou_a", "提示消息")
+	if err := a.Controller().SelectChat("oc_a"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	a.openForwardNow("om_1")
+	tester.Frame()
+	// 悬停搜索框出现模式切换提示（官方输入框悬浮提示）。
+	search, _ := tester.Find("搜索转发目标")
+	tester.Move(search.X+search.W/2, search.Y+search.H/2)
+	// TooltipBase 悬停 0.6s 出现（vendor 默认 TooltipDelay）。
+	tester.Advance(600 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("切换多选 (Shift+Enter)") {
+		t.Fatalf("悬停搜索框应显示切换多选提示: %v", tester.Texts())
+	}
+	// 指针保持在搜索框上，Shift+Enter 切到多选后提示文案同步（官方同一
+	// tooltip 双文案；键盘切换不移动指针，悬停持续）。
+	tester.TypeKey(ui.Shift, ui.KeyEnter, "")
+	tester.Advance(600 * time.Millisecond)
+	tester.Frame()
+	if !tester.HasText("切换单选 (Shift+Enter)") {
+		t.Fatalf("多选模式提示未切换: %v", tester.Texts())
+	}
+}

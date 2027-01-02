@@ -1510,10 +1510,8 @@ func TestMessageActionsFakeGatewayE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if err := tester.Click("转发到 转发目标"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tester.Click("确认转发"); err != nil {
+	// iter-043 官方弹窗单选即转发（multiSingle）：点击目标行立即 cmd51。
+	if err := tester.Click("转发目标 转发目标"); err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, controller, func(s uimodel.State) bool { return strings.Contains(s.ActionStatus, "已转发到") })

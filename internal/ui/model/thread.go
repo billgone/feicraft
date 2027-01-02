@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -500,19 +501,35 @@ func (c *Controller) SendThread(ctx context.Context) error {
 
 // ForwardThread 收集根与未撤回回复，按 position 升序执行一次合并转发。
 func (c *Controller) ForwardThread(ctx context.Context, targetChatID string) error {
-	targetChatID = strings.TrimSpace(targetChatID)
+	return c.ForwardThreadToChats(ctx, []string{targetChatID})
+}
+
+// ForwardThreadToChats 一次合并转发到多个已登记会话（iter-043：cmd 1201 单请求 to_chat_ids 多目标）。
+func (c *Controller) ForwardThreadToChats(ctx context.Context, targetChatIDs []string) error {
+	targets := make([]string, 0, len(targetChatIDs))
+	for _, id := range targetChatIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			targets = append(targets, id)
+		}
+	}
 	c.mu.Lock()
 	thread := c.state.ActiveThread
 	if thread == nil || thread.Root == nil {
 		c.mu.Unlock()
 		return errors.New("详情页未打开或根消息不存在")
 	}
-	if _, found := c.chats[targetChatID]; !found {
+	client := c.client
+	forwarder, capable := client.(ThreadForwardClient)
+	targetNames := make(map[string]string, len(targets))
+	for _, id := range targets {
+		if target, ok := c.chats[id]; ok && target != nil {
+			targetNames[id] = target.name
+		}
+	}
+	if len(targets) == 0 || len(targetNames) != len(targets) {
 		c.mu.Unlock()
 		return errors.New("请选择已登记的转发会话")
 	}
-	client := c.client
-	forwarder, capable := client.(ThreadForwardClient)
 	if !capable || client == nil || client.State() != coremodel.Connected {
 		c.mu.Unlock()
 		return errors.New("连接不可用或当前客户端不支持合并转发")
@@ -543,9 +560,15 @@ func (c *Controller) ForwardThread(ctx context.Context, targetChatID string) err
 		c.mu.Unlock()
 		c.changed()
 	}()
-	result, err := forwarder.ForwardMessages(ctx, ids, []string{targetChatID}, true, "zh-CN")
-	if err == nil && (strings.TrimSpace(result[targetChatID]) == "" || strings.HasPrefix(result[targetChatID], "-")) {
-		err = errors.New("转发结果未确认")
+	result, err := forwarder.ForwardMessages(ctx, ids, targets, true, "zh-CN")
+	if err == nil {
+		for _, id := range targets {
+			resultID := strings.TrimSpace(result[id])
+			if resultID == "" || strings.HasPrefix(resultID, "-") {
+				err = errors.New("转发结果未确认")
+				break
+			}
+		}
 	}
 	if err != nil {
 		c.setActionStatus("转发失败，请重试")
@@ -554,7 +577,15 @@ func (c *Controller) ForwardThread(ctx context.Context, targetChatID string) err
 	c.mu.Lock()
 	current := c.connectionCurrentLocked(client, accountID, generation)
 	if current {
-		c.state.ActionStatus = "已转发到 " + targetChatID
+		if len(targets) == 1 {
+			targetName := targetNames[targets[0]]
+			if strings.TrimSpace(targetName) == "" {
+				targetName = targets[0]
+			}
+			c.state.ActionStatus = "已转发到 " + targetName
+		} else {
+			c.state.ActionStatus = fmt.Sprintf("已转发到 %d 个会话", len(targets))
+		}
 	}
 	c.mu.Unlock()
 	if !current {

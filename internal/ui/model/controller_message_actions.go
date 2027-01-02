@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/billgone/feicraft/internal/logging"
@@ -99,18 +100,36 @@ func (c *Controller) CancelReply() {
 
 // ForwardMessage 转发到已登记会话；失败不创建任何目标消息。
 func (c *Controller) ForwardMessage(ctx context.Context, messageID, targetChatID string) error {
-	messageID, targetChatID = strings.TrimSpace(messageID), strings.TrimSpace(targetChatID)
+	return c.ForwardMessageToChats(ctx, messageID, []string{targetChatID})
+}
+
+// ForwardMessageToChats 一次逐条转发到多个已登记会话（iter-043 官方
+// 「分别发送」语义：cmd 51 单请求 chat_ids 多目标）。任一目标未确认即
+// 整体失败，不产生部分成功状态。
+func (c *Controller) ForwardMessageToChats(ctx context.Context, messageID string, targetChatIDs []string) error {
+	messageID = strings.TrimSpace(messageID)
+	targets := make([]string, 0, len(targetChatIDs))
+	for _, id := range targetChatIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			targets = append(targets, id)
+		}
+	}
 	c.mu.Lock()
 	client := c.client
 	forwardClient, capable := client.(ForwardClient)
 	_, _, _, found := c.lookupActionMessageLocked(messageID)
-	_, targetFound := c.chats[targetChatID]
+	targetNames := make(map[string]string, len(targets))
+	for _, id := range targets {
+		if target, ok := c.chats[id]; ok && target != nil {
+			targetNames[id] = target.name
+		}
+	}
 	accountID, generation := c.accountID, c.generation
 	if !found {
 		c.mu.Unlock()
 		return errors.New("消息不存在，无法转发")
 	}
-	if !targetFound {
+	if len(targets) == 0 || len(targetNames) != len(targets) {
 		c.mu.Unlock()
 		return errors.New("请选择已登记的转发会话")
 	}
@@ -137,11 +156,14 @@ func (c *Controller) ForwardMessage(ctx context.Context, messageID, targetChatID
 		c.mu.Unlock()
 		c.changed()
 	}()
-	result, err := forwardClient.ForwardMessage(ctx, messageID, []string{targetChatID}, false, "zh-CN")
+	result, err := forwardClient.ForwardMessage(ctx, messageID, targets, false, "zh-CN")
 	if err == nil {
-		resultID := strings.TrimSpace(result[targetChatID])
-		if resultID == "" || strings.HasPrefix(resultID, "-") {
-			err = errors.New("转发结果未确认")
+		for _, id := range targets {
+			resultID := strings.TrimSpace(result[id])
+			if resultID == "" || strings.HasPrefix(resultID, "-") {
+				err = errors.New("转发结果未确认")
+				break
+			}
 		}
 	}
 	if err != nil {
@@ -152,11 +174,15 @@ func (c *Controller) ForwardMessage(ctx context.Context, messageID, targetChatID
 	c.mu.Lock()
 	current := c.connectionCurrentLocked(client, accountID, generation)
 	if current {
-		targetName := targetChatID
-		if target := c.chats[targetChatID]; target != nil && strings.TrimSpace(target.name) != "" {
-			targetName = target.name
+		if len(targets) == 1 {
+			targetName := targetNames[targets[0]]
+			if strings.TrimSpace(targetName) == "" {
+				targetName = targets[0]
+			}
+			c.state.ActionStatus = "已转发到 " + targetName
+		} else {
+			c.state.ActionStatus = fmt.Sprintf("已转发到 %d 个会话", len(targets))
 		}
-		c.state.ActionStatus = "已转发到 " + targetName
 	}
 	c.mu.Unlock()
 	if !current {

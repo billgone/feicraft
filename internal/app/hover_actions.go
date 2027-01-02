@@ -89,7 +89,7 @@ func hoverToolbar(c *ui.Context, a *App, state nativeState, message coremodel.Me
 	if a != nil && a.messageActions.reactionPending[messageID] {
 		reactionBusy = true
 	}
-	forwardBusy := state.actionBusy["forward:"+messageID] || (a != nil && a.messageActions.forwardPending)
+	forwardBusy := state.actionBusy["forward:"+messageID] || (a != nil && a.messageActions.forwardDialog != nil && a.messageActions.forwardDialog.pending)
 	bar := ui.Row(c).Height(hoverBarHeight).Radius(8).
 		Background(pal(c).HoverBar).Border(1, pal(c).HoverLine).
 		AlignItems(ui.Center).Label("消息操作").Children(func() {

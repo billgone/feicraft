@@ -80,6 +80,18 @@ type ForwardClient interface {
 	ForwardMessage(context.Context, string, []string, bool, string) (map[string]string, error)
 }
 
+// GroupChatCreator 是可选的未命名建群能力（iter-043 创建群组并转发）；
+// 官方建群允许不传群名，feishu.Client 直接满足。
+type GroupChatCreator interface {
+	CreateUnnamedGroupChat(ctx context.Context, userIDs []string) (string, error)
+}
+
+// P2PChatCreator 是可选的单聊创建能力（iter-043 转发弹窗搜索命中联系人时
+// 先建单聊再转发）；feishu.Client 直接满足。
+type P2PChatCreator interface {
+	CreateP2PChatID(ctx context.Context, userID string) (string, error)
+}
+
 // ChatSettingClient 是可选的会话设置能力（iter-020 M1 免打扰，cmd 60）；
 // feishu.Client 直接满足，基础 Client 不强制实现。
 type ChatSettingClient interface {

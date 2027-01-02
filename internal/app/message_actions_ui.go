@@ -45,12 +45,11 @@ type messageActionsUIState struct {
 	reactionPickerSuppressed bool
 	reactionLikeCell         ui.Element
 	reactionEmojiList        ui.ListState
-	forwardOpen              bool
-	forwardMessageID         string
-	forwardThread            bool
-	forwardTarget            string
-	forwardPending           bool
-	forwardDone              chan error
+	// forwardDialog 是 iter-043 官方「转发」弹窗状态（forward_dialog.go）。
+	forwardDialog *forwardDialogState
+	// forwardGroup 是 iter-043「创建群组并转发」弹窗状态
+	// （forward_group_dialog.go）。
+	forwardGroup *forwardGroupState
 	moreOpen                 bool
 	moreMessageID            string
 	moreText                 string
@@ -198,29 +197,7 @@ func (a *App) cancelReplyNow() {
 	a.invalidateWindow()
 }
 
-func (a *App) openForwardNow(messageID string) {
-	a.messageActions.moreOpen = false
-	a.messageActions.notice = ""
-	a.messageActions.forwardOpen = true
-	a.messageActions.forwardMessageID = messageID
-	a.messageActions.forwardThread = false
-	a.messageActions.forwardTarget = ""
-	a.messageActions.forwardPending = false
-	a.messageActions.forwardDone = nil
-	a.invalidateWindow()
-}
 
-func (a *App) openThreadForwardNow(rootID string) {
-	a.messageActions.moreOpen = false
-	a.messageActions.notice = ""
-	a.messageActions.forwardOpen = true
-	a.messageActions.forwardMessageID = rootID
-	a.messageActions.forwardThread = true
-	a.messageActions.forwardTarget = ""
-	a.messageActions.forwardPending = false
-	a.messageActions.forwardDone = nil
-	a.invalidateWindow()
-}
 
 func threadErrorNotice(err error) (string, bool) {
 	if err == nil || errors.Is(err, context.Canceled) {
@@ -287,29 +264,6 @@ func (a *App) viewThreadMessageInChat(messageID string) {
 	a.closeThreadNow()
 }
 
-func (a *App) confirmForwardNow() {
-	state := a.nativeState()
-	messageID := a.messageActions.forwardMessageID
-	if !a.messageActions.forwardOpen || messageID == "" || a.messageActions.forwardTarget == "" ||
-		a.messageActions.forwardPending || state.actionBusy["forward:"+messageID] || !state.connected {
-		return
-	}
-	a.messageActions.forwardPending = true
-	a.messageActions.notice = ""
-	done := make(chan error, 1)
-	a.messageActions.forwardDone = done
-	target := a.messageActions.forwardTarget
-	forwardThread := a.messageActions.forwardThread
-	go func() {
-		if forwardThread {
-			done <- a.controller.ForwardThread(context.Background(), target)
-			return
-		}
-		done <- a.controller.ForwardMessage(context.Background(), messageID, target)
-	}()
-	a.invalidateWindow()
-}
-
 func (a *App) copyMessageTextNow(c *ui.Context, text string) {
 	a.messageActions.moreOpen = false
 	if strings.TrimSpace(text) == "" {
@@ -342,19 +296,7 @@ func (a *App) drainMessageActionResults() {
 		default:
 		}
 	}
-	if done := a.messageActions.forwardDone; done != nil {
-		select {
-		case err := <-done:
-			a.messageActions.forwardPending = false
-			a.messageActions.forwardDone = nil
-			if err == nil {
-				a.messageActions.forwardOpen = false
-				a.messageActions.forwardMessageID = ""
-				a.messageActions.forwardTarget = ""
-			}
-		default:
-		}
-	}
+
 }
 
 func (a *App) actionStatusText(state nativeState) string {
@@ -366,45 +308,10 @@ func (a *App) actionStatusText(state nativeState) string {
 
 func (a *App) viewMessageActionOverlays(c *ui.Context, state nativeState) {
 	a.drainMessageActionResults()
-	if !a.messageActions.forwardOpen {
-		return
-	}
-	open := &a.messageActions.forwardOpen
-	modal := ui.Modal(c, open, func() {
-		ui.Column(c).Gap(8).Width(320).Label("转发消息").Children(func() {
-			ui.Text(c, "选择转发会话").FontSize(FontDetailTitle).FontWeight(600).TextColor(pal(c).TextPrimary)
-			for _, chat := range state.chats {
-				if chat.ID == state.activeChatID || chat.ID == "" {
-					continue
-				}
-				selected := a.messageActions.forwardTarget == chat.ID
-				option := ui.ButtonBase(c).FillWidth().Height(34).Label("转发到 " + chat.Name).Disabled(a.messageActions.forwardPending)
-				base := ui.Transparent
-				if selected {
-					base = pal(c).BgSelected
-				}
-				applyHoverBackground(c, option, base, !a.messageActions.forwardPending)
-				option.Checked(selected)
-				if option.Clicked() {
-					a.messageActions.forwardTarget = chat.ID
-				}
-			}
-			if status := a.actionStatusText(state); status != "" {
-				ui.Text(c, status).FontSize(FontAux).TextColor(pal(c).TextMuted).SingleLine()
-			}
-			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "取消").Disabled(a.messageActions.forwardPending).Clicked() {
-					a.messageActions.forwardOpen = false
-				}
-				busy := a.messageActions.forwardPending || state.actionBusy["forward:"+a.messageActions.forwardMessageID]
-				confirm := ui.PrimaryButton(c, "确认转发").Disabled(busy || !state.connected || a.messageActions.forwardTarget == "")
-				if confirm.Clicked() {
-					a.confirmForwardNow()
-				}
-			})
-		})
-	})
-	_ = modal.Dismissed()
+	// iter-043：官方「转发」与「创建群组并转发」双弹窗（forward_dialog.go /
+	// forward_group_dialog.go），替代旧占位弹窗。
+	a.viewForwardDialog(c, state)
+	a.viewForwardGroupDialog(c, state)
 }
 
 func hasSelfOKReaction(state nativeState, messageID string) bool {

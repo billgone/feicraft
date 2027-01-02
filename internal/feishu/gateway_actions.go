@@ -313,6 +313,35 @@ func (c *Client) CreateGroupChat(ctx context.Context, name string, userIDs []str
 	return c.createChat(ctx, pbentities.Chat_GROUP, name, ids)
 }
 
+// CreateP2PChatID 按 cmd 13 创建单聊并仅返回会话 id（open_id 入参）。
+// iter-043 转发弹窗搜索命中联系人时先建单聊再转发。
+func (c *Client) CreateP2PChatID(ctx context.Context, userID string) (string, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return "", errors.New("user ID is required")
+	}
+	chat, err := c.createChat(ctx, pbentities.Chat_P2P, "", []string{userID})
+	if err != nil {
+		return "", err
+	}
+	return chat.GetId(), nil
+}
+
+// CreateUnnamedGroupChat 按 cmd 13 创建未命名群聊并仅返回会话 id。
+// 官方「创建群组并转发」不传 group_name（官方 createNewAndTransmitModal
+// 直接建未命名群）；ids 为空仍拒绝。
+func (c *Client) CreateUnnamedGroupChat(ctx context.Context, userIDs []string) (string, error) {
+	ids := normalizeActionIDs(userIDs)
+	if len(ids) == 0 {
+		return "", errors.New("user IDs are required")
+	}
+	chat, err := c.createChat(ctx, pbentities.Chat_GROUP, "", ids)
+	if err != nil {
+		return "", err
+	}
+	return chat.GetId(), nil
+}
+
 func (c *Client) createChat(ctx context.Context, chatType pbentities.Chat_Type, name string, userIDs []string) (*pbentities.Chat, error) {
 	cid, err := randomID(10)
 	if err != nil {
