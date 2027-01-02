@@ -5,8 +5,10 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/billgone/feicraft/internal/contacts"
+	coremodel "github.com/billgone/feicraft/internal/model"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -62,12 +64,13 @@ type forwardGroupState struct {
 	managedGroups   []forwardOption
 	unselectable    map[string]bool
 	// selected 是勾选的联系人（插入序 = selOrder），chips 按勾选顺序展示。
-	selected map[string]forwardContact
-	selOrder []string
-	remark   string
-	pending  bool
-	done     chan forwardGroupResult
-	scroll   ui.ListState
+	selected    map[string]forwardContact
+	selOrder    []string
+	remark      string
+	previewOpen bool
+	pending     bool
+	done        chan forwardGroupResult
+	scroll      ui.ListState
 }
 
 type forwardGroupResult struct {
@@ -91,6 +94,7 @@ func (s *forwardGroupState) reset() {
 	s.selected = map[string]forwardContact{}
 	s.selOrder = nil
 	s.remark = ""
+	s.previewOpen = false
 	s.pending = false
 	s.done = nil
 	s.categoryLoading = false
@@ -685,14 +689,129 @@ func (a *App) viewForwardGroupRight(c *ui.Context, group *forwardGroupState, sta
 				}
 			})
 		})
-		// 预览行（右栏底部，官方 preview-slot）。
-		preview := ui.Row(c).FillWidth().Height(32).Radius(4).Background(forwardGroupPreviewBg(c)).
-			PaddingX(10).AlignItems(ui.Center).Gap(6)
+		// 预览行（官方 preview-slot）：hover 手型 + 点击打开消息预览浮层。
+		preview := ui.ButtonBase(c).FillWidth().Height(32).Radius(4).Label("查看待转发消息").
+			Background(forwardGroupPreviewBg(c)).PaddingX(10).AlignItems(ui.Center).Gap(6)
+		if preview.Hovered() {
+			preview.Background(forwardRowHover(c))
+		}
 		preview.Children(func() {
 			ui.Text(c, a.forwardPreviewLabel()).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
 			ui.Icon(c, IconForwardChevron).FontSize(14).TextColor(forwardGroupChevron(c))
 		})
+		if preview.Clicked() {
+			group.previewOpen = !group.previewOpen
+		}
+		if group.previewOpen {
+			popover := ui.PopoverBase(c, preview, &group.previewOpen, func(panel ui.Element) {
+				panel.Width(360).Radius(8).Background(forwardBg(c)).Border(1, forwardBorderIdle(c))
+				panel.AttachTo(preview, ui.AnchorTopEnd, ui.AnchorTopStart).MarginStart(8)
+				a.viewForwardMessagePreview(c, group, panel)
+			})
+			if popover.Dismissed() {
+				group.previewOpen = false
+			}
+		}
 	})
+}
+
+// forwardPreviewMessage 返回当前待转发消息；多选时取第一条。
+func (a *App) forwardPreviewMessage() (coremodel.Message, bool) {
+	dialog := a.messageActions.forwardDialog
+	if dialog == nil {
+		return coremodel.Message{}, false
+	}
+	messageID := dialog.messageID
+	if len(dialog.messageIDs) > 0 {
+		messageID = dialog.messageIDs[0]
+	}
+	if messageID == "" {
+		return coremodel.Message{}, false
+	}
+	state := a.nativeState()
+	chatID := state.activeChatID
+	if a.messageActions.messageSelectChat != "" {
+		chatID = a.messageActions.messageSelectChat
+	}
+	for _, message := range a.Controller().ChatMessages(chatID) {
+		if message.ID == messageID {
+			return message, true
+		}
+	}
+	return coremodel.Message{}, false
+}
+
+func (a *App) viewForwardMessagePreview(c *ui.Context, group *forwardGroupState, panel ui.Element) {
+	message, ok := a.forwardPreviewMessage()
+	panel.Children(func() {
+		if !ok {
+			ui.Text(c, "暂无消息预览").FontSize(FontBody).TextColor(forwardCount(c)).Padding(16)
+			return
+		}
+		state := a.nativeState()
+		chatID := state.activeChatID
+		if a.messageActions.messageSelectChat != "" {
+			chatID = a.messageActions.messageSelectChat
+		}
+		name := message.SenderName
+		if strings.TrimSpace(name) == "" {
+			for _, chat := range state.chats {
+				if chat.ID == chatID {
+					name = chat.Name
+					break
+				}
+			}
+		}
+		ui.Row(c).FillWidth().Height(68).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
+			avatarBox(c, name, 32, true)
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Text(c, name).FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c)).SingleLine()
+				ui.Text(c, forwardPreviewTime(message.CreatedAt, a.now)).FontSize(FontAux).TextColor(forwardCount(c)).SingleLine()
+			})
+		})
+		ui.Box(c).FillWidth().Height(1).Background(forwardBorderIdle(c))
+		ui.Column(c).FillWidth().Padding(16).Gap(8).Children(func() {
+			if summary := safeCardSummary(message.CardSummary); summary != "" {
+				ui.Column(c).FillWidth().Radius(6).Background(forwardGroupPreviewBg(c)).Padding(12).Gap(6).Children(func() {
+					ui.Text(c, summary).FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c)).SingleLine()
+					if body := strings.TrimSpace(messageListBody(message)); body != "" && body != summary {
+						ui.Text(c, body).FontSize(FontAux).TextColor(forwardLabel(c)).SingleLine()
+					}
+				})
+			} else {
+				ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(forwardTitle(c))
+			}
+		})
+		ui.Row(c).FillWidth().Padding(8, 16).Justify(ui.End).Children(func() {
+			if ui.Button(c, "查看详情").Clicked() {
+				group.previewOpen = false
+				a.closeForwardGroupNow()
+				a.messageActions.forwardDialog.open = false
+				a.selectChatNow(chatID)
+				a.messageList.revealMessage(chatID, message.ID)
+			}
+		})
+	})
+}
+
+func forwardPreviewTime(at time.Time, now func() time.Time) string {
+	if at.IsZero() {
+		return ""
+	}
+	current := time.Now()
+	if now != nil {
+		current = now()
+	}
+	y, m, d := at.Date()
+	cy, cm, cd := current.Date()
+	switch {
+	case y == cy && m == cm && d == cd:
+		return "今天 " + at.Format("15:04")
+	case y == cy && m == cm && d == cd-1:
+		return "昨天 " + at.Format("15:04")
+	default:
+		return at.Format("01/02 15:04")
+	}
 }
 
 // viewForwardGroupChip 渲染已选 chip（头像 + 名称 + ×，无卡片底）。

@@ -479,3 +479,23 @@ func TestForwardGroupDialogManagedGroupPickSubmit(t *testing.T) {
 		t.Fatalf("群组 pick 未进入建群请求: users=%v chats=%v", client.pickUsers, client.pickChats)
 	}
 }
+
+func TestForwardGroupPendingMessagePreviewClickable(t *testing.T) {
+	client := newMessageActionsClient()
+	a, tester := newForwardGroupApp(t, client)
+	openForwardGroupFromToolbar(t, a, tester, client)
+	if err := tester.Click("查看待转发消息"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("查看详情") {
+		t.Fatalf("待转发消息预览未打开: %v", tester.Texts())
+	}
+	if err := tester.Click("查看详情"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if a.messageActions.forwardGroup.open || a.messageActions.forwardDialog.open {
+		t.Fatal("查看详情后应关闭转发弹窗并定位消息")
+	}
+}
