@@ -10,6 +10,10 @@ on:
       release_tag:
         required: true
         type: string
+  # iter-040：nightly 三平台安装生命周期 + GUI 验收。UTC 18:30 = 北京 02:30，
+  # 刻意避开整点（schedule 高负载时段会延迟/丢弃）；长期无 push 会停用。
+  schedule:
+    - cron: '30 18 * * *'
 
 permissions:
   contents: read
@@ -43,6 +47,14 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: GUI 驱动脚本静态检查
+        # 语法错误必须在 45 分钟构建前红灯（iter-040 设计 §6.3）。
+        run: |
+          set -euo pipefail
+          bash -n scripts/gui_e2e_linux.sh scripts/gui_e2e_linux_probe.sh \
+            scripts/gui_e2e_macos.sh scripts/gui_e2e_macos_probe.sh
+          shellcheck scripts/gui_e2e_linux.sh scripts/gui_e2e_linux_probe.sh \
+            scripts/gui_e2e_macos.sh scripts/gui_e2e_macos_probe.sh
       - name: 校验发布提交与版本
         id: version
         run: |
@@ -94,6 +106,20 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
+      - name: GUI 驱动脚本语法检查
+        # PowerShell 驱动的语法错误必须在耗时步骤前红灯（iter-040 设计 §6.3）。
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($script in @('scripts/gui_e2e_windows.ps1', 'scripts/gui_e2e_windows_probe.ps1')) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path (Get-Location) $script), [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              throw ('{0} 语法错误：{1}' -f $script, (($parseErrors | ForEach-Object { $_.Message }) -join '; '))
+            }
+          }
       - name: 下载安装器候选
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -195,6 +221,14 @@ jobs:
               throw ('同版本重建拒绝后登记 PackageCode 发生变化：' + ($state | ConvertTo-Json -Compress) + ' MSI=' + $identity.PackageCode)
             }
 
+            # gui-e2e:begin —— 安装后的真窗口验收（iter-040）。
+            # 驱动内部完成：基线截图→正常窗口启动→等待/断言→矩形差分守卫→强制终止。
+            # 必须位于升级/卸载之前（MSI 升级与卸载要求应用已关闭）；失败即红灯。
+            $guiWork = Join-Path $env:RUNNER_TEMP 'gui-e2e-windows'
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/gui_e2e_windows.ps1 -ExePath $exe -WorkDir $guiWork
+            if ($LASTEXITCODE -ne 0) { throw ('Windows GUI E2E 失败：exit=' + $LASTEXITCODE) }
+            # gui-e2e:end
+
             Invoke-MsiNoConsole @('/i', "`"$msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', '/qn', '/norestart', '/L*v', 'reinstall.log')
 
             $nextVersion = [version]$version
@@ -236,6 +270,16 @@ jobs:
             Remove-Item -LiteralPath @($localSentinel, $roamingSentinel) -Force -ErrorAction SilentlyContinue
           }
 
+      - name: 上传 Windows GUI E2E 证据
+        # 失败也必须留证据；驱动目录由驱动脚本首步创建，缺失时 warn 不掩盖主失败。
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gui-e2e-windows-${{ inputs.release_tag || 'candidate' }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/gui-e2e-windows
+
   linux-verify:
     needs: build
     runs-on: ubuntu-24.04
@@ -261,6 +305,23 @@ jobs:
       - name: Linux 安装生命周期验收
         run: |
           set -euo pipefail
+          # GUI E2E 前置（iter-040 设计 §7）：deb 不声明 Depends，MyGo GUI 启动
+          # 是 GTK/GLib/epoxy/X11 的第一个消费者；缺失即红灯，不静默跳过 GUI 段。
+          sudo apt-get update
+          sudo apt-get install -y openbox xdotool imagemagick fonts-noto-cjk xvfb
+          for pkg in libgtk-3-0t64 libglib2.0-0t64 libepoxy0 libx11-6; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt-get install -y "$pkg"
+          done
+          Xvfb :99 -screen 0 1280x800x24 >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          xvfb_ok=false
+          for _ in $(seq 1 20); do
+            sleep 0.5
+            if DISPLAY=:99 xdotool getdisplaygeometry >/dev/null 2>&1; then xvfb_ok=true; break; fi
+          done
+          [ "$xvfb_ok" = true ] || { cat "$RUNNER_TEMP/xvfb.log"; exit 1; }
+          DISPLAY=:99 openbox >"$RUNNER_TEMP/openbox.log" 2>&1 &
+          sleep 1
+          export DISPLAY=:99
           source=$(grep -E 'Version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' internal/app/app.go | head -n1 | cut -d'"' -f2)
           deb="candidate/feicraft_${source}_amd64.deb"
           test -f "$deb"
@@ -280,11 +341,23 @@ jobs:
           test -f /usr/share/applications/feicraft.desktop
           test "$(feicraft --version)" = "FeiCraft $source"
           feicraft --smoke-test
+          # GUI E2E（iter-040）：安装后的真窗口验收；必须位于重装/卸载之前，
+          # 失败即红灯（禁止降级为 headless 冒烟）。
+          bash scripts/gui_e2e_linux.sh /opt/feicraft/feicraft "$RUNNER_TEMP/gui-e2e-linux"
           sudo dpkg -i "$deb"
           sudo dpkg --purge feicraft
           test ! -e /opt/feicraft/feicraft
           test "$(cat "$data_dir/e2e-preserve.txt")" = linux-data
           test "$(cat "$config_dir/e2e-preserve.txt")" = linux-config
+
+      - name: 上传 Linux GUI E2E 证据
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gui-e2e-linux-${{ inputs.release_tag || 'candidate' }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/gui-e2e-linux
 
   macos-verify:
     needs: build
@@ -327,3 +400,32 @@ jobs:
           test "$("$exe" --version)" = "FeiCraft $source"
           "$exe" --smoke-test
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$RUNNER_TEMP/FeiCraft.app/Contents/Info.plist" | grep -x 'com.wxcount.feicraft'
+          # GUI E2E（iter-040）：安装后的真窗口验收（CGWindowList 探针不需要
+          # TCC；窗口断言失败红灯）；位于 step 内，卸载/清理前完成。
+          bash scripts/gui_e2e_macos.sh "$exe" "$RUNNER_TEMP/gui-e2e-macos"
+
+      - name: 上传 macOS GUI E2E 证据
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gui-e2e-macos-${{ inputs.release_tag || 'candidate' }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/gui-e2e-macos
+
+  summary:
+    # iter-040：nightly 无人值守的聚合可见性——任一平台失败即整体红。
+    needs: [windows-verify, linux-verify, macos-verify]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 汇总三平台验收结果
+        run: |
+          set -euo pipefail
+          echo "windows-verify=${{ needs.windows-verify.result }}"
+          echo "linux-verify=${{ needs.linux-verify.result }}"
+          echo "macos-verify=${{ needs.macos-verify.result }}"
+          test "${{ needs.windows-verify.result }}" = success
+          test "${{ needs.linux-verify.result }}" = success
+          test "${{ needs.macos-verify.result }}" = success

@@ -1,0 +1,2 @@
+# Shell 脚本必须保持 LF；Windows 检出 autocrlf=true 时转 CRLF 会破坏 bash。
+*.sh text eol=lf
