@@ -484,18 +484,27 @@ func TestForwardGroupPendingMessagePreviewClickable(t *testing.T) {
 	client := newMessageActionsClient()
 	a, tester := newForwardGroupApp(t, client)
 	openForwardGroupFromToolbar(t, a, tester, client)
+	preview, _ := tester.Find("查看待转发消息")
+	tester.Move(preview.X+preview.W/2, preview.Y+preview.H/2)
+	tester.Frame()
+	if got := tester.Cursor(); got != ui.CursorPointer {
+		t.Fatalf("官方预览行必须显示手型光标，实际 %v", got)
+	}
 	if err := tester.Click("查看待转发消息"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !tester.HasText("查看详情") {
-		t.Fatalf("待转发消息预览未打开: %v", tester.Texts())
+	if !tester.HasText("消息详情") {
+		t.Fatalf("待转发消息详情未打开: %v", tester.Texts())
 	}
-	if err := tester.Click("查看详情"); err != nil {
+	if err := tester.Click("关闭消息详情"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if a.messageActions.forwardGroup.open || a.messageActions.forwardDialog.open {
-		t.Fatal("查看详情后应关闭转发弹窗并定位消息")
+	if a.messageActions.forwardGroup.messageViewerOpen {
+		t.Fatal("关闭按钮未关闭消息详情")
+	}
+	if !a.messageActions.forwardGroup.open {
+		t.Fatal("关闭消息详情后应保留创建群组弹窗")
 	}
 }

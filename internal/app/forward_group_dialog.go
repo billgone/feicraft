@@ -64,13 +64,13 @@ type forwardGroupState struct {
 	managedGroups   []forwardOption
 	unselectable    map[string]bool
 	// selected 是勾选的联系人（插入序 = selOrder），chips 按勾选顺序展示。
-	selected    map[string]forwardContact
-	selOrder    []string
-	remark      string
-	previewOpen bool
-	pending     bool
-	done        chan forwardGroupResult
-	scroll      ui.ListState
+	selected          map[string]forwardContact
+	selOrder          []string
+	remark            string
+	messageViewerOpen bool
+	pending           bool
+	done              chan forwardGroupResult
+	scroll            ui.ListState
 }
 
 type forwardGroupResult struct {
@@ -94,7 +94,7 @@ func (s *forwardGroupState) reset() {
 	s.selected = map[string]forwardContact{}
 	s.selOrder = nil
 	s.remark = ""
-	s.previewOpen = false
+	s.messageViewerOpen = false
 	s.pending = false
 	s.done = nil
 	s.categoryLoading = false
@@ -689,28 +689,20 @@ func (a *App) viewForwardGroupRight(c *ui.Context, group *forwardGroupState, sta
 				}
 			})
 		})
-		// 预览行（官方 preview-slot）：hover 手型 + 点击打开消息预览浮层。
-		preview := ui.ButtonBase(c).FillWidth().Height(32).Radius(4).Label("查看待转发消息").
-			Background(forwardGroupPreviewBg(c)).PaddingX(10).AlignItems(ui.Center).Gap(6)
+		// 官方 previewMessage__label/thread：cursor:pointer、text-caption、
+		// bg-float-base；单击打开 700×650 merge-message-viewer，而不是小浮层。
+		preview := ui.ButtonBase(c).FillWidth().Height(32).Radius(6).Label("查看待转发消息").
+			Cursor(ui.CursorPointer).Background(forwardGroupPreviewBg(c)).Padding(5, 12).
+			AlignItems(ui.Center).Gap(4)
 		if preview.Hovered() {
 			preview.Background(forwardRowHover(c))
 		}
 		preview.Children(func() {
-			ui.Text(c, a.forwardPreviewLabel()).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
+			ui.Text(c, a.forwardPreviewLabel()).FontSize(FontBody).TextColor(forwardLabel(c)).Grow(1).SingleLine()
 			ui.Icon(c, IconForwardChevron).FontSize(14).TextColor(forwardGroupChevron(c))
 		})
 		if preview.Clicked() {
-			group.previewOpen = !group.previewOpen
-		}
-		if group.previewOpen {
-			popover := ui.PopoverBase(c, preview, &group.previewOpen, func(panel ui.Element) {
-				panel.Width(360).Radius(8).Background(forwardBg(c)).Border(1, forwardBorderIdle(c))
-				panel.AttachTo(preview, ui.AnchorTopEnd, ui.AnchorTopStart).MarginStart(8)
-				a.viewForwardMessagePreview(c, group, panel)
-			})
-			if popover.Dismissed() {
-				group.previewOpen = false
-			}
+			group.messageViewerOpen = true
 		}
 	})
 }
@@ -741,55 +733,54 @@ func (a *App) forwardPreviewMessage() (coremodel.Message, bool) {
 	return coremodel.Message{}, false
 }
 
-func (a *App) viewForwardMessagePreview(c *ui.Context, group *forwardGroupState, panel ui.Element) {
-	message, ok := a.forwardPreviewMessage()
-	panel.Children(func() {
-		if !ok {
-			ui.Text(c, "暂无消息预览").FontSize(FontBody).TextColor(forwardCount(c)).Padding(16)
-			return
-		}
-		state := a.nativeState()
-		chatID := state.activeChatID
-		if a.messageActions.messageSelectChat != "" {
-			chatID = a.messageActions.messageSelectChat
-		}
-		name := message.SenderName
-		if strings.TrimSpace(name) == "" {
-			for _, chat := range state.chats {
-				if chat.ID == chatID {
-					name = chat.Name
-					break
+// viewForwardMessageViewer 复刻官方 merge-message-viewer：700×650 消息
+// 详情窗口，头部 68px 头像/名称/时间，正文使用正式消息渲染器。
+func (a *App) viewForwardMessageViewer(c *ui.Context, state nativeState) {
+	group := a.messageActions.forwardGroup
+	if group == nil || !group.messageViewerOpen {
+		return
+	}
+	open := &group.messageViewerOpen
+	ui.Modal(c, open, func() {
+		ui.Column(c).Size(700, 650).Background(forwardBg(c)).Radius(8).Label("消息详情").Children(func() {
+			message, ok := a.forwardPreviewMessage()
+			if !ok {
+				ui.Text(c, "暂无消息预览").FontSize(FontBody).TextColor(forwardCount(c)).Padding(16)
+				return
+			}
+			chatID := state.activeChatID
+			if a.messageActions.messageSelectChat != "" {
+				chatID = a.messageActions.messageSelectChat
+			}
+			name := message.SenderName
+			if strings.TrimSpace(name) == "" {
+				for _, chat := range state.chats {
+					if chat.ID == chatID {
+						name = chat.Name
+						break
+					}
 				}
 			}
-		}
-		ui.Row(c).FillWidth().Height(68).PaddingX(16).Gap(10).AlignItems(ui.Center).Children(func() {
-			avatarBox(c, name, 32, true)
-			ui.Column(c).Gap(2).Children(func() {
-				ui.Text(c, name).FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c)).SingleLine()
-				ui.Text(c, forwardPreviewTime(message.CreatedAt, a.now)).FontSize(FontAux).TextColor(forwardCount(c)).SingleLine()
-			})
-		})
-		ui.Box(c).FillWidth().Height(1).Background(forwardBorderIdle(c))
-		ui.Column(c).FillWidth().Padding(16).Gap(8).Children(func() {
-			if summary := safeCardSummary(message.CardSummary); summary != "" {
-				ui.Column(c).FillWidth().Radius(6).Background(forwardGroupPreviewBg(c)).Padding(12).Gap(6).Children(func() {
-					ui.Text(c, summary).FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c)).SingleLine()
-					if body := strings.TrimSpace(messageListBody(message)); body != "" && body != summary {
-						ui.Text(c, body).FontSize(FontAux).TextColor(forwardLabel(c)).SingleLine()
-					}
+			ui.Row(c).FillWidth().Height(68).PaddingX(20).Gap(10).AlignItems(ui.Center).Children(func() {
+				avatarBox(c, name, 32, true)
+				ui.Column(c).Gap(2).Children(func() {
+					ui.Text(c, name).FontSize(FontBody).FontWeight(600).TextColor(forwardTitle(c)).SingleLine()
+					ui.Text(c, forwardPreviewTime(message.CreatedAt, a.now)).FontSize(FontAux).TextColor(forwardCount(c)).SingleLine()
 				})
-			} else {
-				ui.Text(c, messageListBody(message)).FontSize(FontBody).TextColor(forwardTitle(c))
-			}
-		})
-		ui.Row(c).FillWidth().Padding(8, 16).Justify(ui.End).Children(func() {
-			if ui.Button(c, "查看详情").Clicked() {
-				group.previewOpen = false
-				a.closeForwardGroupNow()
-				a.messageActions.forwardDialog.open = false
-				a.selectChatNow(chatID)
-				a.messageList.revealMessage(chatID, message.ID)
-			}
+				ui.Box(c).Grow(1)
+				close := ui.ButtonBase(c).Size(28, 28).Center().Label("关闭消息详情").Cursor(ui.CursorPointer)
+				close.Children(func() {
+					ui.Icon(c, IconForwardClose).FontSize(16).TextColor(forwardCount(c))
+				})
+				if close.Clicked() {
+					group.messageViewerOpen = false
+				}
+			})
+			ui.Box(c).FillWidth().Height(1).Background(forwardBorderIdle(c))
+			ui.Column(c).FillWidth().Grow(1).Background(forwardBg(c)).Children(func() {
+				list := &messageListState{chatID: chatID, selfID: state.accountID, app: a}
+				list.bubbleBody(c, message, message.SenderID == state.accountID, "preview:"+message.ID)
+			})
 		})
 	})
 }
