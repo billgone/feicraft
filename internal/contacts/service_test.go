@@ -457,3 +457,15 @@ func TestMergePersonFillsMissingFieldsFromFallback(t *testing.T) {
 		t.Fatalf("资料已有字段被快照覆盖: %+v", merged)
 	}
 }
+
+func TestServiceMyManagedGroupChatsDefaultsManageKind(t *testing.T) {
+	gateway := &serviceGateway{groupPage: GroupPage{Groups: []Group{{ID: "oc_managed", Name: "管理群"}}}}
+	service := NewService(gateway, nil, nil)
+	page, err := service.MyManagedGroupChats(context.Background(), GroupPageRequest{Count: 200})
+	if err != nil || len(page.Groups) != 1 {
+		t.Fatalf("我管理的群组 = %+v err=%v", page, err)
+	}
+	if gateway.groupRequest.Kind != GroupCreated {
+		t.Fatalf("我管理的群组必须使用 MANAGE/GroupCreated，实际 %v", gateway.groupRequest.Kind)
+	}
+}

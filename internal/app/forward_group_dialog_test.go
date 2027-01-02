@@ -464,6 +464,9 @@ func TestForwardGroupDialogManagedGroupPickSubmit(t *testing.T) {
 	if !tester.HasText("已选：1 人") {
 		t.Fatalf("群组勾选未计数: %v", tester.Texts())
 	}
+	if !tester.HasText("(5)") {
+		t.Fatalf("群组行缺少成员数: %v", tester.Texts())
+	}
 	if err := tester.Click("创建群组并发送"); err != nil {
 		t.Fatal(err)
 	}

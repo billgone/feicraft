@@ -297,6 +297,8 @@ func (s *Service) ExternContactsCombineAuthInfo(ctx context.Context, request Ext
 // MyManagedGroupChats 的 HTTP 适配使用已仲裁命令 82 + cmd 64；Web SDK
 // 2037 不在 pb_server.desc。
 func (s *Service) MyManagedGroupChats(ctx context.Context, request GroupPageRequest) (GroupPage, error) {
+	// 调用方只传分页参数；官方“我管理的群组”固定为 MANAGE/GroupCreated。
+	request.Kind = GroupCreated
 	return s.MyGroupChats(ctx, request)
 }
 

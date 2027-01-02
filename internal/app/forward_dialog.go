@@ -58,6 +58,7 @@ type forwardContact struct {
 	Alias string
 	// Kind 对应官方 PickType：1=USER，2=CHAT，3=DEPT。
 	Kind           int
+	memberCount    int32
 	disabledReason string
 }
 

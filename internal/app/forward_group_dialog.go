@@ -528,7 +528,7 @@ func (a *App) viewForwardGroupLeft(c *ui.Context, group *forwardGroupState, stat
 						if group.query != "" && !strings.Contains(strings.ToLower(option.name), strings.ToLower(group.query)) {
 							continue
 						}
-						contact := forwardContact{ID: option.id, Name: option.name, Kind: 2}
+						contact := forwardContact{ID: option.id, Name: option.name, Kind: 2, memberCount: option.memberCount}
 						if option.crossTenant {
 							contact.disabledReason = "无法选择外部群"
 						}
@@ -650,8 +650,18 @@ func (a *App) viewForwardGroupPersonRow(c *ui.Context, group *forwardGroupState,
 			if contact.Alias != "" {
 				name += "（" + contact.Alias + "）"
 			}
-			avatarBox(c, contact.Name, forwardGroupAvatarSize, true)
+			if contact.Kind == 2 {
+				ui.Box(c).Size(forwardGroupAvatarSize, forwardGroupAvatarSize).Radius(forwardGroupAvatarSize / 2).
+					Background(ui.RGB(0x6E, 0x5A, 0xC8)).Center().Shrink(0).Children(func() {
+					ui.Icon(c, IconContactsGroups).FontSize(18).TextColor(ui.RGB(0xFF, 0xFF, 0xFF))
+				})
+			} else {
+				avatarBox(c, contact.Name, forwardGroupAvatarSize, true)
+			}
 			ui.Text(c, name).FontSize(FontBody).TextColor(forwardTitle(c)).Grow(1).SingleLine()
+			if contact.Kind == 2 && contact.memberCount > 0 {
+				ui.Text(c, "("+strconv.Itoa(int(contact.memberCount))+")").FontSize(FontAux).TextColor(forwardCount(c)).SingleLine()
+			}
 		})
 	})
 	applyForwardHover(c, row)
