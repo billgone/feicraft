@@ -469,3 +469,18 @@ func TestServiceMyManagedGroupChatsDefaultsManageKind(t *testing.T) {
 		t.Fatalf("我管理的群组必须使用 MANAGE/GroupCreated，实际 %v", gateway.groupRequest.Kind)
 	}
 }
+
+func TestServiceDepartmentCombineChatUsesMemberStructure(t *testing.T) {
+	gateway := &serviceGateway{departmentPage: DepartmentPage{People: []Person{{ID: "ou_a", Name: "张三"}}}}
+	service := NewService(gateway, nil, nil)
+	page, err := service.DepartmentCombineChat(context.Background(), DepartmentPageRequest{DepartmentID: "0", Count: 200})
+	if err != nil || len(page.People) != 1 {
+		t.Fatalf("部门联系人 = %+v err=%v", page, err)
+	}
+	if gateway.departmentReq.ChatterCount != 200 || gateway.departmentReq.DepartmentID != "0" {
+		t.Fatalf("应使用 cmd80 并显式请求成员: %+v", gateway.departmentReq)
+	}
+	if gateway.visibleReq.DepartmentID != "" {
+		t.Fatalf("不得使用只返回部门结构的 1104013: %+v", gateway.visibleReq)
+	}
+}

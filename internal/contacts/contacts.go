@@ -283,9 +283,13 @@ func (s *Service) VisibleDepartment(ctx context.Context, request DepartmentPageR
 }
 
 // DepartmentCombineChat 是官方成员选择器的 HTTP 传输适配：Web SDK 命令
-// 2297 不在 pb_server.desc，FeiCraft 使用已仲裁的可见部门命令 1104013。
+// 2297 不在 pb_server.desc；1104013 只返回部门结构，成员需用 cmd 80 的
+// chatter_count/chatters 字段。
 func (s *Service) DepartmentCombineChat(ctx context.Context, request DepartmentPageRequest) (DepartmentPage, error) {
-	return s.VisibleDepartment(ctx, request)
+	if request.ChatterCount <= 0 {
+		request.ChatterCount = request.Count
+	}
+	return s.Department(ctx, request)
 }
 
 // ExternContactsCombineAuthInfo 的 HTTP 适配使用已仲裁命令 1100303；
